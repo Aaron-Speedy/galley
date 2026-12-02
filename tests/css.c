@@ -102,8 +102,26 @@ static J *jparse(void)
     return jnum(v);
 }
 
+static int colormode;
+// Strings equal with numbers within a tolerance (color serializations).
+static int strnear(J *a, J *b)
+{
+    char const *x = a->str, *y = b->str;
+    while (*x && *y) {
+        if ((*x >= '0' && *x <= '9') || ((*x == '-' || *x == '.') && ((x[1] >= '0' && x[1] <= '9') || x[1] == '.'))) {
+            char *ex, *ey;
+            double u = strtod(x, &ex), v = strtod(y, &ey);
+            if (ey == y || fabs(u - v) > 0.02 * fmax(1, fabs(v) / 100)) return 0;
+            x = ex; y = ey;
+            continue;
+        }
+        if (*x++ != *y++) return 0;
+    }
+    return !*x && !*y;
+}
 static int jeq(J *a, J *b)
 {
+    if (colormode && a->type == J_STR && b->type == J_STR) return strnear(a, b);
     if (a->type != b->type) return 0;
     switch (a->type) {
     case J_NULL: return 1;
@@ -328,11 +346,14 @@ static void runfile(char const *dir, char const *name, int *tp, int *tt)
             if (gal_css_anb(ts, 0, ts->n - 1, &a, &b)) { got = jnew(J_ARR); jpush(got, jnum(a)); jpush(got, jnum(b)); }
             else got = jnew(J_NULL);
         } else if (!strncmp(name, "color_", 6)) {
+            colormode = 1;
             got = colortest(in->str, in->len);
         }
         if (!got) continue;
         total++;
-        if (jeq(got, want)) pass++;
+        int eq = jeq(got, want);
+        colormode = 0;
+        if (eq) pass++;
         else if (verbose) {
             printf("FAIL %s: ", name); jprint(stdout, in); printf("\n  want: "); jprint(stdout, want);
             printf("\n  got:  "); jprint(stdout, got); printf("\n");
@@ -368,5 +389,24 @@ int main(int argc, char **argv)
     return tp == tt ? 0 : 1;
 }
 
-// Until colors exist: no result (the tests are not counted).
-J *colortest(char const *in, long n) { (void)in; (void)n; return 0; }
+// Colors: the serialization, or null when invalid; light-dark() gives
+// the pair [light, dark].
+static J *color1(char const *in, long n, int dark)
+{
+    char buf[256];
+    ptrdiff_t ns = dark ? -1 : 0;
+    gal_color c;
+    gal_str s = {in, n};
+    if (!gal_parse_color(cx, s, &c, buf, sizeof buf, &ns)) return jnew(J_NULL);
+    return jstr(buf, ns < (ptrdiff_t)sizeof buf ? ns : (long)sizeof buf);
+}
+J *colortest(char const *in, long n)
+{
+    if (n >= 11 && !strncmp(in, "light-dark(", 11)) {
+        J *a = jnew(J_ARR);
+        jpush(a, color1(in, n, 0));
+        jpush(a, color1(in, n, 1));
+        return a;
+    }
+    return color1(in, n, 0);
+}
