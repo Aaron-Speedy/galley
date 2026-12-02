@@ -178,6 +178,9 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        // a height min- or max-height changed keeps its last child's bottom
+        // margin from collapsing through it (and that margin is dropped)
+        if (cbottom && h != auto_h) cbottom = 0;
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
@@ -1350,6 +1353,18 @@ int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_clippath const *c = x->style ? x->style->clip_path : 0;
+    if (!c && x->style && !(x->style->clip_auto & 0x10) && (x->flags & GAL_BF_ABS) && x->kind != GAL_BOX_TEXT) {
+        // clip: rect() on an absolutely positioned box, from its border
+        // box's top left; auto sides are the border box's edges
+        gal_cstyle const *s = x->style;
+        f32 e[4];
+        for (i32 q = 0; q < 4; q++) e[q] = (s->clip_auto >> q & 1) ? (q == 1 ? x->w : q == 2 ? x->h : 0) : s->clip_rect[q].px;
+        out->x = x->x + e[3]; out->y = x->y + e[0];
+        out->w = e[1] - e[3]; out->h = e[2] - e[0];
+        if (out->w < 0) out->w = 0;
+        if (out->h < 0) out->h = 0;
+        return GAL_CLIP_INSET;
+    }
     if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;

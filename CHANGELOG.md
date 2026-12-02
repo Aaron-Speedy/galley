@@ -37,6 +37,9 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- `clip: rect()` on absolutely positioned boxes (through `gal_box_clip`),
+  `-webkit-gradient(linear, ...)`, legacy `-webkit-linear-gradient()`
+  directions and angles, and `-webkit-calc()`.
 - `object-position` (computed, for hosts that paint `object-fit`).
 - Relative color syntax (CSS Color 5): `rgb(from <color> r g b / alpha)`
   and the same for hsl, hwb, lab, lch, oklab, oklch and color(), with
@@ -149,6 +152,9 @@ The first release. Everything below is new.
 - Absolutely positioned boxes: a block-level static position goes beside
   floats (and at the right in rtl); an inline containing block (a
   relative `<span>`) is found again for every absolute child.
+- A last child's bottom margin collapses through a parent with
+  min-height, unless min- or max-height changed the parent's height:
+  then it is dropped (as in Chromium).
 - Line ends: collapsible spaces hanging at a line's end are left out
   of the inline boxes closed there and put a `<br>` after the content;
   inline boxes closing right after a `<br>` end on its line; in quirks

@@ -3252,6 +3252,16 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_CLIPRECT:
+        if (s->clip_auto & 0x10) { gal_outz_(o, "auto"); break; }
+        gal_outz_(o, "rect(");
+        for (i32 q = 0; q < 4; q++) {
+            if (q) gal_outz_(o, ", ");
+            if (s->clip_auto >> q & 1) gal_outz_(o, "auto");
+            else gal_outlen_(o, &s->clip_rect[q]);
+        }
+        gal_outz_(o, ")");
+        break;
     case GAL_PT_POSITION: {
         gal_len const *l = (gal_len const *)f;
         gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
