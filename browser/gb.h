@@ -198,6 +198,11 @@ void pt_fill(gb_canvas *, uint32_t argb);
 void pt_rect(gb_canvas *, float x0, float y0, float x1, float y1, uint32_t argb);
 // A rounded rectangle; r[corner][axis], corners tl tr br bl.
 void pt_rrect(gb_canvas *, float x0, float y0, float x1, float y1, float const r[4][2], uint32_t argb);
+// A border ring: widths top right bottom left, radii, colors and
+// GAL_BORDERSTYLE_ styles per side.
+void pt_border(gb_canvas *, float x0, float y0, float x1, float y1, float const bw[4],
+               float const r[4][2], uint32_t const col[4], uint8_t const sty[4]);
+void pt_poly(gb_canvas *, float const *xy, int n, uint32_t argb);
 void pt_frame(gb_canvas *, float x0, float y0, float x1, float y1, float t, uint32_t argb);
 void pt_image(gb_canvas *, gb_image const *, float x0, float y0, float x1, float y1, float alpha);
 // Text in a Galley font handle, pen at (x, baseline) in device px.

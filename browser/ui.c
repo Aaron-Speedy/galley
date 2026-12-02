@@ -898,13 +898,40 @@ static void paint_toolbar(gb_app *a)
     pt_noclip(c);
     pt_rect(c, 0, 0, (float)a->w, TOOLBAR * d, BG);
     pt_rect(c, 0, TOOLBAR * d - d, (float)a->w, TOOLBAR * d, LINE);
-    char const *glyph[3] = {"\xe2\x86\x90", "\xe2\x86\x92", a->job ? "\xe2\x9c\x95" : "\xe2\x86\xbb"};
     int enabled[3] = {a->hcur > 0, a->hcur < a->nhist - 1, 1};
     for (int i = 0; i < 3; i++) {
         rect r = tb_button(a, i);
         if (inside(r, a->mx, a->my) && enabled[i]) rrect_u(c, r, 15 * d, 0xffdfe1e5u);
-        float w = tw_u(a, a->uifont, 18, glyph[i], (ptrdiff_t)strlen(glyph[i]));
-        text_u(a, a->uifont, 18, (r.x0 + r.x1) / 2 - w / 2, r.y0 + 21 * d, glyph[i], enabled[i] ? TXT : 0xffb0b3b8u);
+        uint32_t col = enabled[i] ? 0xff474747u : 0xffb0b3b8u;
+        float cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2, k = d;
+        if (i < 2) {   // an arrow: shaft and head
+            float s = i == 0 ? -1.f : 1.f;
+            float ar[] = {cx - 6 * s * k, cy - .9f * k, cx + 1 * s * k, cy - .9f * k, cx + 1 * s * k, cy - 5 * k,
+                          cx + 7 * s * k, cy, cx + 1 * s * k, cy + 5 * k, cx + 1 * s * k, cy + .9f * k, cx - 6 * s * k, cy + .9f * k};
+            pt_poly(c, ar, 7, col);
+        } else if (a->job) {   // stop: a cross
+            float w = 1.f * k, l = 5.5f * k;
+            float p1[] = {cx - l, cy - l + w, cx - l + w, cy - l, cx + l, cy + l - w, cx + l - w, cy + l};
+            float p2[] = {cx + l - w, cy - l, cx + l, cy - l + w, cx - l + w, cy + l, cx - l, cy + l - w};
+            pt_poly(c, p1, 4, col);
+            pt_poly(c, p2, 4, col);
+        } else {   // reload: a ring with a gap and an arrow head
+            float R = 6.5f * k, w = 1.7f * k, bw[4] = {w, w, w, w};
+            float rr[4][2] = {{R, R}, {R, R}, {R, R}, {R, R}};
+            uint32_t cols[4] = {col, col, col, col};
+            uint8_t sty[4] = {GAL_BORDERSTYLE_SOLID, GAL_BORDERSTYLE_SOLID, GAL_BORDERSTYLE_SOLID, GAL_BORDERSTYLE_SOLID};
+            gb_canvas save = *c;
+            pt_clip(c, (int)(cx - R - 1), (int)(cy - R - 1), (int)(cx + R + 2), (int)(cy + R + 2));
+            // leave the top-right quarter open
+            int gx0 = (int)cx, gy1 = (int)cy;
+            gb_canvas left = *c; left.cx1 = gx0 + 1;
+            pt_border(&left, cx - R, cy - R, cx + R, cy + R, bw, rr, cols, sty);
+            gb_canvas low = *c; low.cx0 = gx0 + 1; low.cy0 = gy1;
+            pt_border(&low, cx - R, cy - R, cx + R, cy + R, bw, rr, cols, sty);
+            *c = save;
+            float hd[] = {cx + R + 2.6f * k, cy - 1.5f * k, cx + R - 3.4f * k, cy - 1.5f * k, cx + R - .4f * k, cy + 2.8f * k};
+            pt_poly(c, hd, 3, col);
+        }
     }
     rect f = tb_addr(a);
     int foc = a->focus == F_ADDR;

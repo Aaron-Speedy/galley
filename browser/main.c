@@ -24,6 +24,8 @@ static void usage(FILE *f)
         "       galley-browser --script FILE [--size WxH] [--dpr D]\n"
         "       galley-browser --layout URL [--size WxH]\n"
         "       galley-browser --times URL [--size WxH]\n"
+        "       galley-browser --diff A.png B.png [--tol T] [--max-pct P] [--diff-out OUT.png]\n"
+        "       galley-browser --selftest\n"
         "       galley-browser --version | --help\n"
         "Keys: Ctrl+K opens the command palette; F1 shows every key.\n");
 }
@@ -158,6 +160,90 @@ static int dump(char const *url, int w, int h, int layout)
     if (bad) fprintf(stderr, "galley-browser: %s\n", p->err);
     page_free(p);
     return bad;
+}
+
+// Compare two PNGs: pixels whose channels differ by more than tol.
+// Prints "diff N/M pixels (P%) max D" and returns 0 when at most maxpct
+// percent differ (and the sizes match); writes a picture of the
+// differences when out is given.
+static int diff(char const *pa, char const *pb, char const *out, int tol, double maxpct)
+{
+    gb_fetch fa, fb;
+    gb_image a = {0}, b = {0};
+    char *ua = url_from_input(pa), *ub = url_from_input(pb);
+    int ok = net_get(ua, &fa, 1 << 28) && image_decode(fa.body.data, fa.body.len, "image/png", &a);
+    ok = ok && net_get(ub, &fb, 1 << 28) && image_decode(fb.body.data, fb.body.len, "image/png", &b);
+    free(ua); free(ub);
+    if (!ok || !a.px || !b.px) { fprintf(stderr, "galley-browser: cannot read %s or %s\n", pa, pb); return 2; }
+    int w = a.w < b.w ? a.w : b.w, h = a.h < b.h ? a.h : b.h;
+    long n = 0, maxd = 0;
+    gb_canvas c = {0};
+    if (out) { c.w = w; c.h = h; c.stride = w; c.px = gb_xalloc((ptrdiff_t)w * h * 4); }
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            uint32_t p = a.px[(ptrdiff_t)y * a.w + x], q = b.px[(ptrdiff_t)y * b.w + x];
+            long d = 0;
+            for (int sh = 0; sh < 24; sh += 8) { long e = labs((long)(p >> sh & 255) - (long)(q >> sh & 255)); if (e > d) d = e; }
+            if (d > maxd) maxd = d;
+            if (d > tol) n++;
+            if (out) {
+                uint32_t g = ((p >> 16 & 255) + (p >> 8 & 255) + (p & 255)) / 3 / 3 + 170;
+                c.px[(ptrdiff_t)y * w + x] = d > tol ? 0xffff0000u : 0xff000000u | g << 16 | g << 8 | g;
+            }
+        }
+    long total = (long)a.w * a.h > (long)b.w * b.h ? (long)a.w * a.h : (long)b.w * b.h;
+    n += total - (long)w * h;   // pixels outside the common area all differ
+    double pct = total ? 100.0 * (double)n / (double)total : 0;
+    printf("diff %ld/%ld pixels (%.3f%%) max %ld%s\n", n, total, pct, maxd, a.w != b.w || a.h != b.h ? " (sizes differ)" : "");
+    if (out) { pt_png(&c, out); free(c.px); }
+    image_free(&a); image_free(&b);
+    net_free(&fa); net_free(&fb);
+    return pct <= maxpct ? 0 : 1;
+}
+
+// Checks of the parts with no pixels: URL resolution (RFC 3986's
+// examples), input to URL, charsets.
+static int selftest(void)
+{
+    static char const *const rfc[][2] = {
+        {"g:h", "g:h"}, {"g", "http://a/b/c/g"}, {"./g", "http://a/b/c/g"}, {"g/", "http://a/b/c/g/"},
+        {"/g", "http://a/g"}, {"//g", "http://g"}, {"?y", "http://a/b/c/d;p?y"}, {"g?y", "http://a/b/c/g?y"},
+        {"#s", "http://a/b/c/d;p?q#s"}, {"g#s", "http://a/b/c/g#s"}, {"g?y#s", "http://a/b/c/g?y#s"},
+        {";x", "http://a/b/c/;x"}, {"g;x", "http://a/b/c/g;x"}, {"", "http://a/b/c/d;p?q"}, {".", "http://a/b/c/"},
+        {"./", "http://a/b/c/"}, {"..", "http://a/b/"}, {"../", "http://a/b/"}, {"../g", "http://a/b/g"},
+        {"../..", "http://a/"}, {"../../", "http://a/"}, {"../../g", "http://a/g"}, {"../../../g", "http://a/g"},
+        {"/./g", "http://a/g"}, {"/../g", "http://a/g"}, {"g.", "http://a/b/c/g."}, {".g", "http://a/b/c/.g"},
+        {"g..", "http://a/b/c/g.."}, {"..g", "http://a/b/c/..g"}, {"./../g", "http://a/b/g"}, {"./g/.", "http://a/b/c/g/"},
+        {"g/./h", "http://a/b/c/g/h"}, {"g/../h", "http://a/b/c/h"}, {"g;x=1/./y", "http://a/b/c/g;x=1/y"},
+        {"g;x=1/../y", "http://a/b/c/y"}, {" \tg\n ", "http://a/b/c/g"},
+    };
+    int bad = 0;
+    for (size_t i = 0; i < sizeof rfc / sizeof rfc[0]; i++) {
+        char *r = url_resolve("http://a/b/c/d;p?q", rfc[i][0]);
+        if (strcmp(r, rfc[i][1])) { printf("url_resolve(%s) = %s, want %s\n", rfc[i][0], r, rfc[i][1]); bad++; }
+        free(r);
+    }
+    static char const *const typed[][2] = {
+        {"example.com", "https://example.com"}, {"http://x.org/a", "http://x.org/a"}, {"about:help", "about:help"},
+        {"/etc/hostname", "file:///etc/hostname"}, {"  example.com/a b ", "https://example.com/a b"},
+    };
+    for (size_t i = 0; i < sizeof typed / sizeof typed[0]; i++) {
+        char *r = url_from_input(typed[i][0]);
+        if (strcmp(r, typed[i][1])) { printf("url_from_input(%s) = %s, want %s\n", typed[i][0], r, typed[i][1]); bad++; }
+        free(r);
+    }
+    gb_buf b = {0};
+    buf_puts(&b, "caf\xe9 \x93q\x94");
+    net_to_utf8(&b, "windows-1252", 0);
+    if (strcmp(b.data, "caf\xc3\xa9 \xe2\x80\x9cq\xe2\x80\x9d")) { printf("windows-1252: %s\n", b.data); bad++; }
+    buf_free(&b);
+    gb_fetch f;
+    if (!net_get("data:text/plain;base64,aGVsbG8=", &f, 100) || strcmp(f.body.data, "hello")) { printf("data: URL\n"); bad++; }
+    net_free(&f);
+    if (net_get("gopher://x/", &f, 100) || !f.err[0]) { printf("unsupported scheme accepted\n"); bad++; }
+    net_free(&f);
+    printf("selftest: %s\n", bad ? "FAILED" : "ok");
+    return bad != 0;
 }
 
 // ------------------------------------------------------------ the window
@@ -305,7 +391,9 @@ int main(int argc, char **argv)
     net_init();
     int w = 1024, h = 768, full = 0, chrome = 0, dark = 0;
     float zoom = 1, dpr = 1;
-    char const *mode = 0, *a1 = 0, *a2 = 0, *url = 0;
+    char const *mode = 0, *a1 = 0, *a2 = 0, *url = 0, *diffout = 0;
+    int tol = 8;
+    double maxpct = 0.5;
     for (int i = 1; i < argc; i++) {
         char const *s = argv[i];
         if (!strcmp(s, "--help") || !strcmp(s, "-h")) { usage(stdout); return 0; }
@@ -320,6 +408,11 @@ int main(int argc, char **argv)
         else if (!strcmp(s, "--script") && i + 1 < argc) { mode = "script"; a1 = argv[++i]; }
         else if (!strcmp(s, "--layout") && i + 1 < argc) { mode = "layout"; a1 = argv[++i]; }
         else if (!strcmp(s, "--times") && i + 1 < argc) { mode = "times"; a1 = argv[++i]; }
+        else if (!strcmp(s, "--diff") && i + 2 < argc) { mode = "diff"; a1 = argv[++i]; a2 = argv[++i]; }
+        else if (!strcmp(s, "--diff-out") && i + 1 < argc) diffout = argv[++i];
+        else if (!strcmp(s, "--tol") && i + 1 < argc) tol = atoi(argv[++i]);
+        else if (!strcmp(s, "--max-pct") && i + 1 < argc) maxpct = atof(argv[++i]);
+        else if (!strcmp(s, "--selftest")) mode = "selftest";
         else if (s[0] == '-' && s[1]) { fprintf(stderr, "galley-browser: unknown option %s\n", s); usage(stderr); return 2; }
         else url = s;
     }
@@ -329,5 +422,7 @@ int main(int argc, char **argv)
     if (mode && !strcmp(mode, "script")) return script(a1, w, h, dpr);
     if (mode && !strcmp(mode, "layout")) return dump(a1, w, h, 1);
     if (mode && !strcmp(mode, "times")) return dump(a1, w, h, 0);
+    if (mode && !strcmp(mode, "diff")) return diff(a1, a2, diffout, tol, maxpct);
+    if (mode && !strcmp(mode, "selftest")) return selftest();
     return window(url);
 }

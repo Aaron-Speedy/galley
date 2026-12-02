@@ -151,8 +151,8 @@ static void dedot(gb_buf *out, char const *src, ptrdiff_t n)
         else if (r >= 3 && !strncmp(s, "/./", 3)) i += 2;
         else if (r == 2 && !strncmp(s, "/.", 2)) { i += 1; in[i] = '/'; }
         else if ((r >= 4 && !strncmp(s, "/../", 4)) || (r == 3 && !strncmp(s, "/..", 3))) {
-            i += 2;
-            in[i] = '/';
+            if (r >= 4) i += 3;
+            else { i += 2; in[i] = '/'; }
             while (o.len > 0 && o.data[o.len - 1] != '/') o.len--;
             if (o.len > 0) o.len--;
             o.data[o.len] = 0;

@@ -120,6 +120,37 @@ void pt_frame(gb_canvas *c, float x0, float y0, float x1, float y1, float t, uin
     pt_rect(c, x1 - t, y0 + t, x1, y1 - t, argb);
 }
 
+// A polygon (nonzero winding), antialiased by 4x4 sampling. For icons.
+void pt_poly(gb_canvas *c, float const *xy, int n, uint32_t argb)
+{
+    if (n < 3) return;
+    float x0 = xy[0], x1 = xy[0], y0 = xy[1], y1 = xy[1];
+    for (int i = 1; i < n; i++) {
+        x0 = minf(x0, xy[2 * i]); x1 = maxf(x1, xy[2 * i]);
+        y0 = minf(y0, xy[2 * i + 1]); y1 = maxf(y1, xy[2 * i + 1]);
+    }
+    int ax, bx, ay, by;
+    if (!span(x0, x1, c->cx0, c->cx1, &ax, &bx) || !span(y0, y1, c->cy0, c->cy1, &ay, &by)) return;
+    for (int y = ay; y < by; y++)
+        for (int x = ax; x < bx; x++) {
+            int hits = 0;
+            for (int j = 0; j < 4; j++)
+                for (int i = 0; i < 4; i++) {
+                    float px = (float)x + (i + .5f) / 4, py = (float)y + (j + .5f) / 4;
+                    int wind = 0;
+                    for (int k = 0; k < n; k++) {
+                        float ax_ = xy[2 * k], ay_ = xy[2 * k + 1], bx_ = xy[2 * ((k + 1) % n)], by_ = xy[2 * ((k + 1) % n) + 1];
+                        if ((ay_ <= py) != (by_ <= py)) {
+                            float t = (py - ay_) / (by_ - ay_);
+                            if (px < ax_ + t * (bx_ - ax_)) wind += by_ > ay_ ? 1 : -1;
+                        }
+                    }
+                    hits += wind != 0;
+                }
+            if (hits) blend(c->px + (ptrdiff_t)y * c->stride + x, argb, hits * 16);
+        }
+}
+
 // Coverage of pixel (x, y) by a rounded rectangle, 0..1.
 static float rr_cover(int x, int y, float x0, float y0, float x1, float y1, float const r[4][2])
 {
@@ -182,16 +213,22 @@ static void inner_radii(float const r[4][2], float const bw[4], float out[4][2])
     out[3][0] = maxf(0, r[3][0] - bw[3]); out[3][1] = maxf(0, r[3][1] - bw[2]);
 }
 
-static uint32_t shade(uint32_t c, float k)
+// Chromium's darker and lighter shades for 3D border styles: scale the
+// color so its brightest channel moves by a third (black becomes grey).
+static uint32_t shade(uint32_t c, int lighter)
 {
-    uint32_t r = (uint32_t)((c >> 16 & 255) * k), g = (uint32_t)((c >> 8 & 255) * k), b = (uint32_t)((c & 255) * k);
-    return (c & 0xff000000u) | r << 16 | g << 8 | b;
+    float r = (float)(c >> 16 & 255), g = (float)(c >> 8 & 255), b = (float)(c & 255);
+    float v = maxf(r, maxf(g, b)) / 255;
+    if (v <= 0) return (c & 0xff000000u) | (lighter ? 0x545454u : 0x545454u);
+    float k = lighter ? (v + .33f) / v : maxf(0, (v - .33f) / v);
+    uint32_t R = (uint32_t)clampf(r * k, 0, 255), G = (uint32_t)clampf(g * k, 0, 255), B = (uint32_t)clampf(b * k, 0, 255);
+    return (c & 0xff000000u) | R << 16 | G << 8 | B;
 }
 
 // Borders: the ring between the outer rounded rectangle and the inner one,
 // each pixel colored by its nearest side (which splits corners along the
 // miter), with dotted, dashed, double and 3D styles.
-static void pt_border(gb_canvas *c, float x0, float y0, float x1, float y1, float const bw[4],
+void pt_border(gb_canvas *c, float x0, float y0, float x1, float y1, float const bw[4],
                       float const r[4][2], uint32_t const col[4], uint8_t const sty[4])
 {
     float ir[4][2];
@@ -229,34 +266,38 @@ static void pt_border(gb_canvas *c, float x0, float y0, float x1, float y1, floa
             uint32_t col1 = col[s];
             switch (sty[s]) {
             case GAL_BORDERSTYLE_DOTTED: case GAL_BORDERSTYLE_DASHED: {
+                // whole dashes or dots, one at each end of the side
                 float along = (s == 0 || s == 2) ? px - x0 : py - y0;
                 float len = (s == 0 || s == 2) ? x1 - x0 : y1 - y0;
                 if (sty[s] == GAL_BORDERSTYLE_DASHED) {
-                    float dash = maxf(w * 3, 3), per = 2 * dash;
-                    int n = (int)floorf(len / per + .5f);
-                    if (n > 0) per = len / n;   // whole dashes along the side
+                    float dash = w < 3 ? 3 * w : 2 * w + 1 > 3 * w ? 3 * w : 2 * w + (w > 3 ? w : 1);
+                    if (dash < 2) dash = 2;
+                    int n = (int)floorf((len + dash) / (2 * dash) + .5f);
+                    if (n < 2) break;
+                    float per = (len - dash) / (float)(n - 1);
                     float ph = fmodf(along, per);
-                    if (ph > per / 2) cv *= 0;
+                    if (ph > dash) cv = 0;
                 } else {
-                    float per = maxf(w * 2, 2);
-                    int n = (int)floorf(len / per + .5f);
-                    if (n > 0) per = len / n;
-                    float ph = fmodf(along, per) - per / 2, dc = depth - w / 2;
-                    float rr = w / 2;
+                    int n = (int)floorf((len + w) / (2 * w) + .5f);
+                    if (n < 2) break;
+                    float per = (len - w) / (float)(n - 1);
+                    float k = floorf((along - w / 2) / per + .5f);
+                    float ph = along - (w / 2 + k * per), dc = depth - w / 2;
                     float dd = sqrtf(ph * ph + dc * dc);
-                    cv *= clampf(rr - dd + .5f, 0, 1);
+                    cv *= clampf(w / 2 - dd + .5f, 0, 1);
                 }
                 break;
             }
             case GAL_BORDERSTYLE_DOUBLE:
                 if (w >= 3 && depth > w / 3 && depth < w - w / 3) cv = 0;
                 break;
-            case GAL_BORDERSTYLE_INSET: if (s == 0 || s == 3) col1 = shade(col1, .6f); break;
-            case GAL_BORDERSTYLE_OUTSET: if (s == 1 || s == 2) col1 = shade(col1, .6f); break;
+            case GAL_BORDERSTYLE_INSET: col1 = shade(col1, !(s == 0 || s == 3)); break;
+            case GAL_BORDERSTYLE_OUTSET: col1 = shade(col1, s == 0 || s == 3); break;
             case GAL_BORDERSTYLE_GROOVE: case GAL_BORDERSTYLE_RIDGE: {
-                int outer = depth < w / 2, darkside = s == 0 || s == 3;
-                if (sty[s] == GAL_BORDERSTYLE_RIDGE) darkside = !darkside;
-                if (outer == darkside) col1 = shade(col1, .6f);
+                int outer = depth < w / 2, topleft = s == 0 || s == 3;
+                int dark = outer == topleft;
+                if (sty[s] == GAL_BORDERSTYLE_RIDGE) dark = !dark;
+                col1 = shade(col1, !dark);
                 break;
             }
             default: break;
@@ -365,6 +406,32 @@ float pt_text(gb_canvas *c, int32_t font, float size, float scale, float x, floa
     font_unlock();
     if (gl != g) free(gl);
     return w * scale;
+}
+
+// Blur a one-channel mask in place: three box blurs approximating a
+// Gaussian of deviation sigma, horizontal then vertical.
+static void blur_mask(uint8_t *m, int w, int h, float sigma)
+{
+    int r = (int)floorf(sqrtf(4 * sigma * sigma + 1) / 2 + .5f);
+    if (r < 1) return;
+    int n = w > h ? w : h;
+    uint8_t *tmp = malloc((size_t)n);
+    for (int pass = 0; pass < 6; pass++) {
+        int horiz = pass % 2 == 0, len = horiz ? w : h, lines = horiz ? h : w, step = horiz ? 1 : w;
+        for (int l = 0; l < lines; l++) {
+            uint8_t *p = horiz ? m + (ptrdiff_t)l * w : m + l;
+            int acc = 0;
+            for (int i = -r; i <= r; i++) acc += i >= 0 && i < len ? p[(ptrdiff_t)i * step] : 0;
+            for (int i = 0; i < len; i++) {
+                tmp[i] = (uint8_t)(acc / (2 * r + 1));
+                int out = i - r, in = i + r + 1;
+                if (out >= 0) acc -= p[(ptrdiff_t)out * step];
+                if (in < len) acc += p[(ptrdiff_t)in * step];
+            }
+            for (int i = 0; i < len; i++) p[(ptrdiff_t)i * step] = tmp[i];
+        }
+    }
+    free(tmp);
 }
 
 // ------------------------------------------------------------ PNG
@@ -732,7 +799,6 @@ static void paint_decor(P *P_, int32_t b, gal_cstyle const *s, float const bb[4]
         uint32_t col[4];
         uint8_t sty[4];
         for (int i = 0; i < 4; i++) { col[i] = pt_color(s->border_color[i], op); sty[i] = s->border_style[i]; }
-        if (P_->d->boxes[b].kind == GAL_BOX_TABLE && s->border_collapse == GAL_BORDERCOLLAPSE_COLLAPSE) {}
         pt_border(P_->c, bb[0], bb[1], bb[2], bb[3], bw, r, col, sty);
     }
 }
@@ -763,7 +829,25 @@ static void paint_box_decor(P *P_, int32_t b, float op)
     if (!clip_for(P_, b)) return;
     float bb[4];
     box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
-    paint_decor(P_, b, x->style, bb, x->border, 0, 0, op);
+    gal_cstyle const *s = x->style;
+    if (s->border_collapse == GAL_BORDERCOLLAPSE_COLLAPSE &&
+        (s->display == GAL_DISPLAY_TABLE_CELL || s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE)) {
+        // collapsed borders: Galley gives each cell half of every border;
+        // the cell paints the whole border centred on its edge, and the
+        // table paints none (its cells cover its edges)
+        float none[4] = {0, 0, 0, 0};
+        paint_decor(P_, b, s, bb, none, 0, 0, op);
+        if (s->display != GAL_DISPLAY_TABLE_CELL || s->visibility != GAL_VISIBILITY_VISIBLE) return;
+        float sc = P_->scale, bw[4], ob[4] = {bb[0] - x->border[3] * sc, bb[1] - x->border[0] * sc,
+                                               bb[2] + x->border[1] * sc, bb[3] + x->border[2] * sc};
+        uint32_t col[4];
+        uint8_t sty[4];
+        float r[4][2] = {{0}};
+        for (int i = 0; i < 4; i++) { bw[i] = 2 * x->border[i] * sc; col[i] = pt_color(s->border_color[i], op); sty[i] = s->border_style[i]; }
+        pt_border(P_->c, ob[0], ob[1], ob[2], ob[3], bw, r, col, sty);
+        return;
+    }
+    paint_decor(P_, b, s, bb, x->border, 0, 0, op);
 }
 
 // Inline box fragments: each line's piece gets the background; borders
@@ -823,6 +907,9 @@ static void paint_run(P *P_, int32_t r, float op)
     gal_cstyle const *s = x->style;
     if (!s || s->visibility != GAL_VISIBILITY_VISIBLE) return;
     if (!clip_for(P_, u->box)) return;
+    int ink = 0;   // tabs (Galley gives them their own runs) draw nothing
+    for (ptrdiff_t i = 0; i < u->text.len && !ink; i++) ink = (uint8_t)u->text.data[i] >= 0x20;
+    if (!ink) return;
     gb_canvas *c = P_->c;
     float sc = P_->scale, ox = ox_of(P_, u->box), oy = oy_of(P_, u->box);
     char const *t = u->text.data;
@@ -857,7 +944,7 @@ static void paint_run(P *P_, int32_t r, float op)
             font_metrics(0, u->font, u->size, &m);
             float dia = roundf(u->size * sc * .3f + .2f), right;
             if (s->list_style_position == GAL_LISTPOS_OUTSIDE) right = ox + u->x * sc - u->size * sc * .6f;
-            else right = ox + startx * sc + dia + u->size * sc * .2f;
+            else right = ox + startx * sc + dia + u->size * sc * .1f;
             float x0 = roundf(right - dia), y0 = roundf(base - m.xheight * sc / 2 - dia / 2 - .3f * sc);
             float r[4][2];
             for (int k = 0; k < 4; k++) r[k][0] = r[k][1] = square ? 0 : dia / 2;
@@ -873,13 +960,32 @@ static void paint_run(P *P_, int32_t r, float op)
     // shadows first, then the text
     for (int pass = s->ntext_shadow; pass >= 0; pass--) {
         uint32_t pc = col;
-        float dx = 0, dy = 0;
+        float dx = 0, dy = 0, sigma = 0;
         if (pass > 0) {
             gal_shadow const *sh = &s->text_shadow[pass - 1];
-            pc = pt_color(sh->color, op * (sh->blur > 0 ? .6f : 1));
-            dx = sh->x * sc; dy = sh->y * sc;
+            pc = pt_color(sh->color, op);
+            dx = sh->x * sc; dy = sh->y * sc; sigma = sh->blur * sc / 2;
         }
-        float pen = ox + startx * sc;
+        gb_canvas *dst = c, mask = {0};
+        float mx = 0, my = 0;
+        if (sigma > .3f) {
+            // draw the run white on black into a mask, blur it, then blend
+            float m3 = ceilf(3 * sigma);
+            float bx0 = ox + startx * sc + dx - m3, bx1 = ox + (startx + u->w) * sc + dx + m3 + u->size * sc;
+            float by0 = base + dy - u->size * sc * 1.3f - m3, by1 = base + dy + u->size * sc * .5f + m3;
+            bx0 = maxf(bx0, (float)c->cx0 - m3); by0 = maxf(by0, (float)c->cy0 - m3);
+            bx1 = minf(bx1, (float)c->cx1 + m3); by1 = minf(by1, (float)c->cy1 + m3);
+            if (bx1 <= bx0 || by1 <= by0 || (bx1 - bx0) * (by1 - by0) > 4e6f) continue;
+            mx = floorf(bx0); my = floorf(by0);
+            mask.w = (int)ceilf(bx1 - mx); mask.h = (int)ceilf(by1 - my); mask.stride = mask.w;
+            mask.px = calloc((size_t)mask.w * mask.h, 4);
+            if (!mask.px) continue;
+            pt_noclip(&mask);
+            dst = &mask;
+            dx -= mx; dy -= my;
+        }
+        float pen = ox + startx * sc, by = base + dy;   // dx, dy hold the mask's offset too
+        uint32_t tc = dst == c ? pc : 0xffffffffu;
         for (ptrdiff_t i = 0; i < n;) {
             ptrdiff_t j = i;
             int sp = t[i] == ' ';
@@ -888,17 +994,33 @@ static void paint_run(P *P_, int32_t r, float op)
                 float w = font_width(u->font, u->size, sc, t + i, j - i);
                 pen += (w + (ls + ws + extra) * (float)(j - i)) * sc;
             } else if (ls == 0) {
-                pen += pt_text(c, u->font, u->size, sc, pen + dx, base + dy, t + i, j - i, pc);
+                pen += pt_text(dst, u->font, u->size, sc, pen + dx, by, t + i, j - i, tc);
             } else {
                 // letter-spacing: each cluster drawn on its own
                 for (ptrdiff_t k = i; k < j;) {
                     ptrdiff_t e = k + 1;
                     while (e < j && ((uint8_t)t[e] & 0xc0) == 0x80) e++;
-                    pen += pt_text(c, u->font, u->size, sc, pen + dx, base + dy, t + k, e - k, pc) + ls * sc;
+                    pen += pt_text(dst, u->font, u->size, sc, pen + dx, by, t + k, e - k, tc) + ls * sc;
                     k = e;
                 }
             }
             i = j;
+        }
+        if (dst != c) {
+            uint8_t *m = malloc((size_t)mask.w * mask.h);
+            for (ptrdiff_t q = 0; q < (ptrdiff_t)mask.w * mask.h; q++) m[q] = (uint8_t)(mask.px[q] >> 16);
+            blur_mask(m, mask.w, mask.h, sigma);
+            int X0 = (int)mx, Y0 = (int)my;
+            for (int yy = 0; yy < mask.h; yy++) {
+                int Y = Y0 + yy;
+                if (Y < c->cy0 || Y >= c->cy1) continue;
+                for (int xx = 0; xx < mask.w; xx++) {
+                    int X = X0 + xx, v = m[(ptrdiff_t)yy * mask.w + xx];
+                    if (v && X >= c->cx0 && X < c->cx1) blend(c->px + (ptrdiff_t)Y * c->stride + X, pc, v + (v >> 7));
+                }
+            }
+            free(m);
+            free(mask.px);
         }
         if (u->hyphen && pass == 0) pt_text(c, u->font, u->size, sc, pen, base, "-", 1, pc);
     }
