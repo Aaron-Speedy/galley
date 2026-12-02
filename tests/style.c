@@ -21,6 +21,16 @@ static tcase const cases[] = {
     {"<center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},
     {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},   // reset on the table in both modes (Chromium measured: tests/layout/inline/text-align-center)
     {"<!doctype html><style>p:-internal-quirks{color:red} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
+    // quirks mode: hashless colors and unitless lengths (standards mode: invalid)
+    {"<style>p{color:ff0000;width:200}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<p id=t style='border:2 solid 00ff00;margin:0 10'>", "t", "border-top-color", "rgb(0, 255, 0)"},
+    {"<p id=t style='border:2 solid 00ff00;margin:0 10'>", "t", "margin-left", "10px"},
+    {"<p id=t style='background-color:1e3e3e'>", "t", "background-color", "rgb(30, 62, 62)"},
+    {"<!doctype html><style>p{color:ff0000;width:200}</style><p id=t>", "t", "width", "auto"},
+    {"<!doctype html><p id=t style='color:ff0000'>", "t", "color", "rgb(0, 0, 0)"},
+    {"<!doctype html><div popover id=t>x</div>", "t", "display", "none"},
+    {"<!doctype html><div popover id=t>x</div>", "t", "position", "fixed"},
+    {"<marquee id=t>x</marquee>", "t", "display", "inline-block"},
     {"<del id=t>x</del>", "t", "text-decoration-line", "line-through"},
     {"<div id=t style='-webkit-line-clamp:3'>x</div>", "t", "line-clamp", "3"},
     {"<div id=t style='line-clamp:0'>x</div>", "t", "line-clamp", "none"},

@@ -16299,7 +16299,88 @@ static i32 gal_wide_(gal_ctoks const *ts, i32 beg, i32 end)
 
 // Parse one declaration node into longhand declarations. Returns 0 when
 // it is invalid or unknown (nothing added).
+// Quirks mode: the hashless hex color quirk and the unitless length quirk
+// (quirks.spec.whatwg.org), for the properties listed there. 1: colors
+// only, 2: lengths, 3: both (shorthands mixing them).
+static gal_str gal_qz_(char const *z)
+{
+    iz n = 0;
+    while (z[n]) n++;
+    gal_str r = {z, n};
+    return r;
+}
+static i32 gal_quirkprop_(gal_str name)
+{
+    static char const *const col[] = {"color", "background-color", "border-color", "border-top-color",
+        "border-right-color", "border-bottom-color", "border-left-color"};
+    static char const *const both[] = {"background", "border", "border-top", "border-right", "border-bottom", "border-left"};
+    static char const *const len[] = {"background-position", "border-spacing", "border-width", "border-top-width",
+        "border-right-width", "border-bottom-width", "border-left-width", "bottom", "clip", "font-size", "height",
+        "left", "letter-spacing", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "max-height", "max-width", "min-height", "min-width", "padding", "padding-top", "padding-right",
+        "padding-bottom", "padding-left", "right", "text-indent", "top", "vertical-align", "width", "word-spacing"};
+    for (iz q = 0; q < (iz)(sizeof(col) / sizeof(col[0])); q++) if (gal_strieq_(name, gal_qz_(col[q]))) return 1;
+    for (iz q = 0; q < (iz)(sizeof(len) / sizeof(len[0])); q++) if (gal_strieq_(name, gal_qz_(len[q]))) return 2;
+    for (iz q = 0; q < (iz)(sizeof(both) / sizeof(both[0])); q++) if (gal_strieq_(name, gal_qz_(both[q]))) return 3;
+    return 0;
+}
+
+// The declaration's tokens [beg, end) with the quirks applied (top level
+// only): a number becomes px; 3 or 6 hex digits written without "#" (an
+// ident, a number or a dimension) become a hash. Null: nothing changed.
+static gal_ctoks *gal_quirktoks_(gal_t *t, gal_ctoks const *ts, i32 beg, i32 end, i32 kind)
+{
+    i32 n = end - beg;
+    gal_ctoks *q = NEW(t, 1, gal_ctoks);
+    q->src = ts->src;
+    q->n = n + 1;
+    q->t = NEW(t, n + 1, gal_ctok);
+    b32 changed = 0;
+    i32 depth = 0, close = -1;
+    for (i32 k = 0; k < n; k++) {
+        gal_ctok z = ts->t[beg + k];
+        b32 opener = z.type == GAL_T_FUNCTION || z.type == GAL_T_LPAREN || z.type == GAL_T_LBRACKET || z.type == GAL_T_LBRACE;
+        if (opener) z.match -= beg;
+        if (depth == 0 && !opener) {
+            gal_str raw = {ts->src.data + z.pos, z.len};
+            b32 hex = (raw.len == 3 || raw.len == 6);
+            for (iz i = 0; i < raw.len && hex; i++) hex = gal_ishex_((u8)raw.data[i]);
+            b32 num = z.type == GAL_T_NUMBER;
+            if ((kind & 1) && hex && (z.type == GAL_T_IDENT || z.type == GAL_T_DIMENSION || (num && kind == 1))) {
+                z.type = GAL_T_HASH;
+                z.flags = 0;
+                z.s = raw;
+                changed = 1;
+            } else if ((kind & 2) && num) {
+                z.type = GAL_T_DIMENSION;
+                z.s = S("px");
+                changed = 1;
+            }
+        }
+        if (opener && depth == 0) { depth = 1; close = z.match; }
+        else if (depth && k == close) depth = 0;
+        q->t[k] = z;
+    }
+    q->t[n].type = GAL_T_EOF;
+    q->t[n].pos = n ? q->t[n - 1].pos + q->t[n - 1].len : 0;
+    return changed ? q : 0;
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o);
 static b32 gal_parsedecl_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
+{
+    if (gal_parsedecl1_(t, cx, ts, c, o)) return 1;
+    if (!t->doc || t->doc->mode != GAL_QUIRKS) return 0;
+    i32 kind = gal_quirkprop_(c->name);
+    if (!kind) return 0;
+    gal_ctoks *q = gal_quirktoks_(t, ts, c->pre, c->pre + c->npre, kind);
+    if (!q) return 0;
+    gal_cssnode c2 = *c;
+    c2.pre = 0;
+    return gal_parsedecl1_(t, cx, q, &c2, o);
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
 {
     gal_str name = c->name;
     i32 beg = c->pre, end = c->pre + c->npre;
