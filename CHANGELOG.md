@@ -72,6 +72,9 @@ The first release. Everything below is new.
   a box with clear that gets clearance keeps its margin out of its
   parents'; an empty cleared box's margins collapse with what follows
   from above its top margin. All as in Chromium.
+- The static position of an absolutely positioned child of a flex or
+  grid container is aligned as the sole item (justify-content,
+  align-items, justify-self, align-self; reversed directions).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

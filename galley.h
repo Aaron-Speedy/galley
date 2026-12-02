@@ -22612,6 +22612,57 @@ static i32 gal_abscb_(gal_L *L, i32 b)
     return -1;
 }
 
+// Where a value of justify-content or *-self puts a box of size sz in
+// free room: 0 start, 1 centre, 2 end (flex reversed: flex-start is the
+// far end). For the static position of absolutely positioned children of
+// flex and grid containers.
+static f32 gal_staticalign_(i32 a, f32 free, b32 rev)
+{
+    a &= 0x1f;
+    switch (a) {
+    case GAL_ALIGN_CENTER: case GAL_ALIGN_SPACE_AROUND: case GAL_ALIGN_SPACE_EVENLY: return free / 2;
+    case GAL_ALIGN_FLEX_END: return rev ? 0 : free;
+    case GAL_ALIGN_FLEX_START: return rev ? free : 0;
+    case GAL_ALIGN_END: case GAL_ALIGN_SELF_END: case GAL_ALIGN_RIGHT: return free;
+    default: return 0;
+    }
+}
+
+// The offset of an absolutely positioned child's static position inside
+// its flex or grid container p (CSS Flexbox 4.1, Grid 10.2: placed as the
+// sole item, aligned), from the start the container's layout recorded:
+// its content box for flex, its padding box for grid.
+static void gal_staticoff_(gal_L *L, i32 b, i32 p, f32 *dx, f32 *dy)
+{
+    gal_box const *x = &L->B[b], *y = &L->B[p];
+    gal_cstyle const *s = x->style, *ps = y->style;
+    f32 mw = x->margin[3] + x->w + x->margin[1], mh = x->margin[0] + x->h + x->margin[2];
+    *dx = *dy = 0;
+    if (y->kind == GAL_BOX_FLEX) {
+        f32 cw = y->w - gal_pbh_(y), ch = y->h - gal_pbv_(y);
+        b32 row = ps->flex_direction == GAL_FLEXDIR_ROW || ps->flex_direction == GAL_FLEXDIR_ROW_REVERSE;
+        b32 rev = ps->flex_direction == GAL_FLEXDIR_ROW_REVERSE || ps->flex_direction == GAL_FLEXDIR_COLUMN_REVERSE;
+        i32 as = s->align_self & 0x1f;
+        if (as == GAL_ALIGN_AUTO) as = ps->align_items & 0x1f;
+        // normal and stretch act as flex-start (which reversing flips)
+        i32 jc = ps->justify_content & 0x1f;
+        if (jc == GAL_ALIGN_NORMAL || jc == GAL_ALIGN_STRETCH) jc = GAL_ALIGN_FLEX_START;
+        if (as == GAL_ALIGN_NORMAL || as == GAL_ALIGN_STRETCH) as = GAL_ALIGN_FLEX_START;
+        f32 m = gal_staticalign_(jc, (row ? cw - mw : ch - mh), rev);
+        f32 c = gal_staticalign_(as, (row ? ch - mh : cw - mw), ps->flex_wrap == GAL_FLEXWRAP_WRAP_REVERSE);
+        *dx = row ? m : c;
+        *dy = row ? c : m;
+    } else if (y->kind == GAL_BOX_GRID) {
+        f32 pw = y->w - y->border[1] - y->border[3], ph = y->h - y->border[0] - y->border[2];
+        i32 js = s->justify_self & 0x1f, as = s->align_self & 0x1f;
+        if (js == GAL_ALIGN_AUTO) js = ps->justify_items & 0x1f;
+        if (as == GAL_ALIGN_AUTO) as = ps->align_items & 0x1f;
+        // the grid recorded its content box start; the area is the padding box
+        *dx = gal_staticalign_(js, pw - mw, 0) - y->padding[3];
+        *dy = gal_staticalign_(as, ph - mh, 0) - y->padding[0];
+    }
+}
+
 static void gal_labs_(gal_L *L, i32 b)
 {
     gal_box *x = &L->B[b];
@@ -22712,6 +22763,15 @@ static void gal_labs_(gal_L *L, i32 b)
     }
     gal_lbox_(L, b, &c);
     x = &L->B[b];
+    if ((la && ra) || (ta && ba)) {
+        i32 p = x->parent;
+        if (p >= 0 && X->srel == p && (L->B[p].kind == GAL_BOX_FLEX || L->B[p].kind == GAL_BOX_GRID)) {
+            f32 dx, dy;
+            gal_staticoff_(L, b, p, &dx, &dy);
+            if (la && ra) xx += dx;
+            if (ta && ba) sy += dy;
+        }
+    }
     f32 h = x->h, yy;
     if (ta && ba) yy = sy + x->margin[0];
     else if (ta) yy = cbh - bottom - x->margin[2] - h;
