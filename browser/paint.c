@@ -903,7 +903,7 @@ static void paint_decor(P *P_, int32_t b, gal_cstyle const *s, float const bb[4]
     }
     // an overflow clip with rounded corners clips its content to the
     // padding box's curve: fixed up when the stacking context is done
-    if (has_radius(r) && (s->overflow_x != GAL_OVERFLOW_VISIBLE || s->overflow_y != GAL_OVERFLOW_VISIBLE) &&
+    if (has_radius(r) && (x->flags & GAL_BF_SCROLL) && (s->overflow_x != GAL_OVERFLOW_VISIBLE || s->overflow_y != GAL_OVERFLOW_VISIBLE) &&
         !skipleft && !skipright) {
         float pb[4] = {bb[0] + bw[3], bb[1] + bw[0], bb[2] - bw[1], bb[3] - bw[2]}, pr[4][2];
         inner_radii(r, bw, pr);
