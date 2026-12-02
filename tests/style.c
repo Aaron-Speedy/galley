@@ -25,6 +25,21 @@ static tcase const cases[] = {
     {"<abbr title=a id=t>x</abbr>", "t", "text-decoration-style", "dotted"},
     {"<style>:root,:host{--c:red}:host(.x) p, p{color:var(--c,blue)}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
     {"<style>:host-context(a) p{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    // Chromium-only selectors that are valid there: they never match but
+    // must not void the list they are in
+    {"<style>p:-webkit-autofill,::-webkit-scrollbar-button:vertical:start:decrement,::selection:window-inactive,"
+     "::target-text,:-webkit-full-screen p,:state(x),#t{color:red}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>a:-webkit-any-link{color:red}</style><a href=x id=t>x</a>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>::before:vertical,#t{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    // sheets that do not apply: inert template contents, non-CSS types
+    {"<template><style>#t{color:red}</style></template><style type=text/x-template>#t{color:red}</style>"
+     "<style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    {"<template><style>#t{color:red}</style></template><style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style type=' text/css'>#t{color:red}</style><style title=a>#t{width:5px}</style><style title=b>#t{width:9px}</style>"
+     "<style>#t{height:3px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style>div:has(.x),div:has(> b),div:has(i + b, b ~ i){color:red}</style><div id=t><template><b class=x></b><i id=u></i></template></div>",
+     "t", "color", "rgb(0, 0, 0)"},
+    {"<style title=a>#t{width:5px}</style><style title=b>#t{height:9px}</style><style>#t{height:3px}</style><p id=t>x", "t", "height", "3px"},
     {"<body link=#800080><a href=x id=t>x</a>", "t", "color", "rgb(128, 0, 128)"},
     {"<table background=\"a b.gif\" id=t>", "t", "background-image", "url(\"a b.gif\")"},
     {"<img width=200 height=100 id=t>", "t", "aspect-ratio", "auto 2 / 1"},

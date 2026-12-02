@@ -66,6 +66,21 @@ The first release. Everything below is new.
   percentage table columns, cell heights as minimums, compressible
   replaced elements, `<img width height>` aspect ratios, `<body link>`
   and `background` attributes.
+- Selectors Chromium accepts are valid and never match instead of
+  voiding their whole list: `:-webkit-autofill`, `:-webkit-full-screen`,
+  scrollbar states after `::-webkit-scrollbar-*` (`:vertical`,
+  `:decrement`...), `::target-text` and other newer pseudo-elements,
+  `:state()`; `:-webkit-any-link` is `:any-link`.
+- Resolved URLs are cleaned as the URL parser does: surrounding white
+  space trimmed, tabs and newlines dropped, spaces, quotes and
+  non-ASCII bytes percent-encoded (an image named "Content Area.jpg").
+- Style sheets apply as in Chromium: none inside `<template>` contents
+  (declarative shadow roots' styles leaked into the page on stanford.edu),
+  none with a non-CSS `type`, no `rel="alternate stylesheet"`, and only
+  the preferred (first) title among titled sheets.
+- A `<template>`'s contents are a fragment of their own for selectors:
+  `:has()` no longer finds elements inside templates, and template
+  contents match no ancestor combinators.
 - Replaced natural sizes as Chromium: `<svg>` width and height are CSS
   presentation attributes and its viewBox gives the ratio (an svg with
   only a viewBox fills its line); `<canvas>` attributes are its natural
