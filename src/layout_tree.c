@@ -146,6 +146,16 @@ static b32 gal_isoof_(gal_box const *b) { return (b->flags & (GAL_BF_FLOAT | GAL
 
 // The element is replaced: its content is outside CSS (images, form
 // controls, embedded documents).
+// A positive integer attribute (HTML's rules, roughly), or the default.
+static i32 gal_posattr_(gal_doc *d, i32 node, i32 name, i32 def)
+{
+    gal_str v = gal_trim_(gal_attr_get(d, node, name));
+    i32 k = 0;
+    iz i = 0;
+    for (; i < v.len && gal_isdigit_((u8)v.data[i]) && k < 100000; i++) k = k * 10 + (v.data[i] - '0');
+    return i && k > 0 ? k : def;
+}
+
 static b32 gal_isreplaced_(gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
@@ -214,13 +224,24 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     } else if (a == GAL_A_input || a == GAL_A_select || a == GAL_A_textarea || a == GAL_A_meter || a == GAL_A_progress) {
         // form controls: their size from their font, roughly as browsers
         f32 fs = x->style->font_size;
-        if (a == GAL_A_textarea) { w = fs * 10.f; h = fs * 2.4f; }
+        gal_metrics fm;
+        gal_hostmetrics_(L->cx, x->style->font, fs, &fm);
+        f32 lh = fm.ascent + fm.descent + fm.linegap;
+        if (a == GAL_A_textarea) {
+            // cols (20) characters by rows (2) lines
+            i32 cols = gal_posattr_(d, node, GAL_A_cols, 20), rows = gal_posattr_(d, node, GAL_A_rows, 2);
+            w = fm.zero * (f32)cols; h = lh * (f32)rows;
+        }
         else if (a == GAL_A_meter) { w = 80; h = 16; }
         else if (a == GAL_A_progress) { w = 160; h = 16; }
         else {
             gal_str ty = gal_attr_get(d, node, GAL_A_type);
             if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; }
-            else { w = fs * 9.5f; h = fs * 1.15f; }
+            else {
+                // size (20) characters of the font's "0", one line high
+                w = fm.zero * (f32)gal_posattr_(d, node, GAL_A_size, 20);
+                h = lh;
+            }
         }
     } else if (a == GAL_A_audio) {
         w = 300; h = 54;

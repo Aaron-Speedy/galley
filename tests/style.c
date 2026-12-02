@@ -12,6 +12,18 @@
 typedef struct { char const *html, *id, *prop, *want; } tcase;
 
 static tcase const cases[] = {
+    // found on real pages by the browser
+    {"<style>@media screen and (max-width:calc(1120px - 1px)){#t{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@media (min-width:calc(50vw + 10em)){#t{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<p>a <code id=t>x</code>", "t", "font-size", "13px"},
+    {"<pre><span id=t style='font-family:serif'>x</span></pre>", "t", "font-size", "16px"},
+    {"<code style='font-size:20px'><b id=t>x</b></code>", "t", "font-size", "20px"},
+    {"<del id=t>x</del>", "t", "text-decoration-line", "line-through"},
+    {"<abbr title=a id=t>x</abbr>", "t", "text-decoration-style", "dotted"},
+    {"<input id=t>", "t", "font-size", "13.333px"},
+    {"<span id=t style='-webkit-mask:url(i.svg) center / 16px no-repeat'>", "t", "mask-size", "16px auto"},
+    {"<span id=t style='background:url(i.svg) 50% 50% / 16px no-repeat'>", "t", "background-repeat", "no-repeat no-repeat"},
+    {"<span id=t style='-webkit-mask-image:url(i.svg)'>", "t", "mask-image", "url(\"i.svg\")"},
     // selectors
     {"<style>#t{color:red}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
     {"<style>.a.b{color:red}.a{color:blue}</style><p id=t class='a b'>", "t", "color", "rgb(255, 0, 0)"},
