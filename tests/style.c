@@ -1,0 +1,161 @@
+// Style tests: selectors, the cascade and computed values. Each case is
+// a page, an element (by id), a property and its expected computed value
+// as gal_dump_style writes it.
+#define GALLEY_IMPLEMENTATION
+#define GALLEY_HOSTED
+#include "../galley.h"
+#include <stdio.h>
+#include <string.h>
+
+typedef struct { char const *html, *id, *prop, *want; } tcase;
+
+static tcase const cases[] = {
+    // selectors
+    {"<style>#t{color:red}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>.a.b{color:red}.a{color:blue}</style><p id=t class='a b'>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>div > p{color:red} p{color:blue}</style><div><p id=t></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>div p{color:red}</style><div><span><p id=t></span></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>h1 + p{color:red}</style><h1></h1><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>h1 ~ p{color:red}</style><h1></h1><div></div><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>li:nth-child(2n+1){color:red}</style><ul><li><li><li id=t></ul>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>li:nth-last-child(1){color:red}</style><ul><li><li id=t></ul>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>li:nth-child(2 of .x){color:red}</style><ul><li class=x><li><li class=x id=t></ul>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:nth-of-type(2){color:red}</style><div><p><span></span><p id=t></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:not(.x){color:red}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:not(.x){color:red}</style><p id=t class=x>", "t", "color", "rgb(0, 0, 0)"},
+    {"<style>:is(h1, p).x{color:red}</style><p id=t class=x>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>:where(#t){color:red} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>div:has(> p.x){color:red}</style><div id=t><p class=x></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>div:has(.x){color:red}</style><div id=t><span><b class=x></b></span></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>h1:has(+ p){color:red}</style><h1 id=t></h1><p>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>div:has(.y){color:red}</style><div id=t><p class=x></div>", "t", "color", "rgb(0, 0, 0)"},
+    {"<style>[data-x]{color:red}</style><p id=t data-x>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>[lang|=en]{color:red}</style><p id=t lang=en-US>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>[class~=b]{color:red}</style><p id=t class='a b c'>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>[href^=http]{color:red}</style><a id=t href=https://x>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>[href$='.pdf' i]{color:red}</style><a id=t href=A.PDF>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>[title*=mid]{color:red}</style><p id=t title=amidst>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>:root{color:red}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:empty{color:red}</style><p id=t></p>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:first-child{color:red}</style><div><p id=t><p></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p:only-of-type{color:red}</style><div><span></span><p id=t></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>input:checked{color:red}</style><input id=t type=checkbox checked>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>button:disabled{color:red}</style><fieldset disabled><button id=t></button></fieldset>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>:lang(fr){color:red}</style><div lang=fr-CA><p id=t></div>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>svg|circle{color:red}</style><svg><circle id=t /></svg>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>foreignObject{color:red}</style><svg><foreignObject id=t /></svg>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>P{color:red}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    // the cascade: specificity, order, importance, layers, origins
+    {"<style>p{color:red!important} #t{color:blue}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>#t{color:blue}</style><p id=t style='color:red'>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>#t{color:blue!important}</style><p id=t style='color:red'>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>@layer a{#t{color:red}} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>@layer a, b; @layer b{p{color:blue}} @layer a{#t{color:red}}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>@layer a{p{color:red!important}} p{color:blue!important}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p{display:revert}</style><p id=t>", "t", "display", "block"},
+    {"<style>p{color:red} p{color:unset}</style><div style='color:blue'><p id=t></div>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>p{margin-top:5px} p{margin-top:initial}</style><p id=t>", "t", "margin-top", "0px"},
+    {"<style>div{padding-left:7px} p{padding-left:inherit}</style><div><p id=t></div>", "t", "padding-left", "7px"},
+    // conditions
+    {"<style>@media (min-width:600px){p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@media (max-width:600px){p{color:red}}</style><p id=t>", "t", "color", "rgb(0, 0, 0)"},
+    {"<style>@media screen and (400px < width <= 900px){p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@media not print{p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@media (prefers-color-scheme:dark){p{color:red}}</style><p id=t>", "t", "color", "rgb(0, 0, 0)"},
+    {"<style>@supports (display:grid){p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@supports not (display:frobnicate){p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>@supports selector(:has(a)){p{color:red}}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style media='(max-width:10px)'>p{color:red}</style><p id=t>", "t", "color", "rgb(0, 0, 0)"},
+    // values
+    {"<style>p{width:calc(50% - 2em)}</style><p id=t>", "t", "width", "calc(50% + -32px)"},
+    {"<style>p{width:min(10px, 2em)}</style><p id=t>", "t", "width", "10px"},
+    {"<style>p{width:clamp(10px, 50px, 20px)}</style><p id=t>", "t", "width", "20px"},
+    {"<style>p{width:calc(2 * 3px + 1rem)}</style><p id=t>", "t", "width", "22px"},
+    {"<style>p{width:calc(sin(90deg) * 10px)}</style><p id=t>", "t", "width", "10px"},
+    {"<style>p{width:round(up, 13px, 5px)}</style><p id=t>", "t", "width", "15px"},
+    {"<style>p{width:calc(10px + 5)}</style><p id=t>", "t", "width", "auto"},
+    {"<style>html{font-size:20px} p{margin-top:1.5rem; font-size:10px}</style><p id=t>", "t", "margin-top", "30px"},
+    {"<style>p{font-size:2em}</style><div style='font-size:12px'><p id=t></div>", "t", "font-size", "24px"},
+    {"<style>p{width:10vw;height:10vh}</style><p id=t>", "t", "width", "80px"},
+    {"<style>p{width:1in}</style><p id=t>", "t", "width", "96px"},
+    {"<style>p{line-height:1.5;font-size:10px}</style><p id=t>", "t", "line-height", "1.5"},
+    {"<style>p{line-height:150%;font-size:10px}</style><p id=t>", "t", "line-height", "15px"},
+    {"<style>p{color:hsl(120 100% 25%)}</style><p id=t>", "t", "color", "rgb(0, 128, 0)"},
+    {"<style>p{color:#0f08}</style><p id=t>", "t", "color", "rgba(0, 255, 0, 0.533)"},
+    {"<style>p{color:oklch(62.8% 0.2577 29.23)}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p{border:2px solid currentColor;color:blue}</style><p id=t>", "t", "border-top-color", "rgb(0, 0, 255)"},
+    {"<style>p{font-weight:bolder}</style><div style='font-weight:400'><p id=t></div>", "t", "font-weight", "700"},
+    // var()
+    {"<style>:root{--c:red} p{color:var(--c)}</style><p id=t>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>p{color:var(--nope, green)}</style><p id=t>", "t", "color", "rgb(0, 128, 0)"},
+    {"<style>p{--a:var(--b);--b:var(--a);color:var(--a, blue)}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
+    {"<style>p{--w:10px;width:calc(var(--w) * 3)}</style><p id=t>", "t", "width", "30px"},
+    {"<style>p{--m:1px 2px 3px 4px;margin:var(--m)}</style><p id=t>", "t", "margin-left", "4px"},
+    {"<style>p{--x:5;width:var(--x)px}</style><p id=t>", "t", "width", "auto"},
+    {"<style>div{--c:red} p{--c:initial;color:var(--c, blue)}</style><div><p id=t></div>", "t", "color", "rgb(0, 0, 255)"},
+    // shorthands
+    {"<style>p{margin:1px 2px}</style><p id=t>", "t", "margin-left", "2px"},
+    {"<style>p{border:thick dashed}</style><p id=t>", "t", "border-left-width", "5px"},
+    {"<style>p{flex:2}</style><p id=t>", "t", "flex-basis", "0px"},
+    {"<style>p{flex:none}</style><p id=t>", "t", "flex-shrink", "0"},
+    {"<style>p{font:italic bold 12px/2 Ahem, serif}</style><p id=t>", "t", "font-family", "Ahem, serif"},
+    {"<style>p{font:italic bold 12px/2 Ahem, serif}</style><p id=t>", "t", "line-height", "2"},
+    {"<style>p{white-space:pre-wrap}</style><p id=t>", "t", "white-space-collapse", "preserve"},
+    {"<style>p{grid-area:a}</style><p id=t>", "t", "grid-column-end", "a"},
+    {"<style>p{grid-template:'a b' 10px / 1fr 2fr}</style><p id=t>", "t", "grid-template-columns", "1fr 2fr"},
+    {"<style>p{grid-template-columns:repeat(2, [x] 10px)}</style><p id=t>", "t", "grid-template-columns", "[x] 10px [x] 10px"},
+    {"<style>p{place-items:center end}</style><p id=t>", "t", "justify-items", "end"},
+    {"<style>p{list-style:none}</style><p id=t>", "t", "list-style-type", "none"},
+    {"<style>p{background:url(x.png) no-repeat #123456}</style><p id=t>", "t", "background-color", "rgb(18, 52, 86)"},
+    {"<style>p{inset:1px 2px}</style><p id=t>", "t", "left", "2px"},
+    // computed-value fixups
+    {"<style>span{float:left}</style><span id=t>", "t", "display", "block"},
+    {"<style>span{position:absolute;float:left}</style><span id=t>", "t", "float", "none"},
+    {"<div style='display:flex'><span id=t>", "t", "display", "block"},
+    {"<style>p{overflow-x:hidden}</style><p id=t>", "t", "overflow-y", "auto"},
+    {"<style>p{border-width:5px}</style><p id=t>", "t", "border-top-width", "0px"},
+    {"<style>p{border:0.5px solid}</style><p id=t>", "t", "border-top-width", "1px"},
+    // the UA sheet
+    {"<h1 id=t>", "t", "font-size", "32px"},
+    {"<ul><li id=t></ul>", "t", "display", "list-item"},
+    {"<ol><li><ul id=t></ul></ol>", "t", "list-style-type", "circle"},
+    {"<p id=t hidden>", "t", "display", "none"},
+    {"<b id=t>", "t", "font-weight", "700"},
+    {"<table><tr><td id=t></table>", "t", "padding-left", "1px"},
+};
+
+int main(void)
+{
+    int pass = 0, n = (int)(sizeof cases / sizeof *cases);
+    static char buf[1 << 16];
+    for (int i = 0; i < n; i++) {
+        tcase const *c = &cases[i];
+        gal_arena a = gal_newarena(1 << 16);
+        gal_ctx *cx = gal_new(&a, 0);
+        gal_str src = {c->html, (ptrdiff_t)strlen(c->html)};
+        gal_doc *d = gal_parse(cx, &a, src);
+        gal_media m = gal_screen(800, 600);
+        gal_style(d, &m);
+        int node = 0;
+        gal_atom idatom = GAL_A_id;
+        for (int k = 0; k < d->nnodes && !node; k++) {
+            gal_str v = gal_attr_get(d, k, idatom);
+            if (v.data && v.len == (ptrdiff_t)strlen(c->id) && !memcmp(v.data, c->id, v.len)) node = k;
+        }
+        char want[256];
+        snprintf(want, sizeof want, "\n%s: %s;\n", c->prop, c->want);
+        buf[0] = '\n';
+        ptrdiff_t len = node ? gal_dump_style(d, node, 1, buf + 1, sizeof buf - 2) : 0;
+        buf[len + 1 < (ptrdiff_t)sizeof buf ? len + 1 : (ptrdiff_t)sizeof buf - 1] = 0;
+        if (node && strstr(buf, want)) pass++;
+        else {
+            char const *p = strstr(buf, c->prop);
+            char got[128] = "(missing)";
+            if (p) { int k = 0; while (p[k] && p[k] != '\n' && k < 127) { got[k] = p[k]; k++; } got[k] = 0; }
+            printf("FAIL %d: %s\n  want %s: %s\n  got  %s\n", i, c->html, c->prop, c->want, got);
+        }
+        gal_freechain(&a);
+    }
+    printf("style: %d/%d\n", pass, n);
+    return pass != n;
+}
