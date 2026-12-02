@@ -169,6 +169,9 @@ The first release. Everything below is new.
 - Text runs and inline fragments are grouped by box: text after an
   inline-block on the same line is no longer lost to the inline-block's
   own runs (slashdot story titles).
+- A line beside floats must fit the band over its whole height: a line
+  holding a tall or wide inline-block, or a word wider than the room
+  left, moves down to where the floats in the way end, as in Chromium.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

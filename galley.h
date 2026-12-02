@@ -22887,6 +22887,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_ipos p = pos;
         b32 blockline = 0;
         i32 blockk = -1;
+        f32 tallest = guessh;   // the strut, or the tallest atomic's margin box
         while (gal_ipos_ok_(L, b, p)) {
             gal_iitem *it = gal_iat_(L, b, p.k);
             if (it->kind == GAL_II_TEXT) {
@@ -23011,6 +23012,11 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 w += aw;
                 wnohang = w;
                 any = 1;
+                {
+                    gal_box const *ab = &L->B[it->box];
+                    f32 ah = ab->margin[0] + ab->h + ab->margin[2];
+                    if (ah > tallest) tallest = ah;
+                }
                 p.k++; p.p = 0;
                 if (wrap) { brk = p; wbrk = wnohang; }
                 continue;
@@ -23111,7 +23117,28 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
         gal_ipos e = p;
         b32 atend = !gal_ipos_ok_(L, b, p);
-        if (!forced && !atend && brk.k >= 0 && (p.k != brk.k || p.p != brk.p)) {
+        b32 rewind = !forced && !atend && brk.k >= 0 && (p.k != brk.k || p.p != brk.p);
+        if (F && F->n && any) {
+            // beside floats the line must fit its band over its whole
+            // height; else it moves down to where floats end (Chromium:
+            // the next layout opportunity), a wide word or atomic too
+            f32 need = rewind ? wbrk : wnohang;
+            f32 l2, r2;
+            gal_band_(F, c->by + I.y, c->by + I.y + tallest, c->bx + I.cl, c->bx + I.cr, &l2, &r2);
+            l2 -= c->bx;
+            r2 -= c->bx;
+            f32 st2 = l2 + (I.first ? indent : 0);
+            if ((l2 > I.cl + 0.01f || r2 < I.cr - 0.01f) && need > r2 - st2 + 0.01f) {
+                f32 nb = gal_nextfloatbottom_(F, c->by + I.y, c->by + I.y + tallest);
+                if (nb < GAL_INF && nb - c->by > I.y) {
+                    I.y = nb - c->by;
+                    continue;
+                }
+            }
+            startx = st2;
+            avr = r2;
+        }
+        if (rewind) {
             // break at the last opportunity: rewind the open stack
             e = brk;
             w = wbrk;
