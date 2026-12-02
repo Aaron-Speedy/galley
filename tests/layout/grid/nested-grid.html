@@ -1,5 +1,8 @@
 <!doctype html>
 <title>grid/nested-grid: nested grid</title>
 <link rel=stylesheet href=../ahem.css>
-<style>section{display:grid;width:400px;border:1px solid}section{grid-template-columns:1fr 1fr}article{display:grid;grid-template-columns:1fr 1fr}</style>
+<style>section{display:grid;width:400px;border:1px solid}section{grid-template-columns:1fr 1fr}article{display:grid;grid-template-columns:1fr 1fr}
+.f{display:flex;width:500px}.f>article{flex:1;gap:10px}.f>aside{width:200px}</style>
 <section><article><div>A</div><div>B</div></article><div>C</div></section>
+<!-- a 1fr grid's min-content width keeps its fr tracks at their base sizes: the flex item may shrink to 300px -->
+<div class=f><article><div>XXXXXXXXXXXXXXXXXXXXXXXX</div><div>X</div></article><aside>A</aside></div>

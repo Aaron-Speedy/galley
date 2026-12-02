@@ -127,6 +127,13 @@ The first release. Everything below is new.
 - A grid item with an aspect-ratio and a percentage height takes its
   width through the ratio, and an image in an inline inside it sizes
   again when the item is stretched to its row.
+- Grid track sizing: rows size again into a height clamped by
+  min-height or max-height (percentages resolved), min-width wins over
+  max-width for auto-repeat counts, an automatic minimum is clamped by
+  fixed maximums, images with a percentage width are compressible, fr
+  tracks keep their base under a min-content constraint, collapsed
+  auto-fit tracks drop their gutters, rtl grids mirror their columns,
+  and align-self: baseline lines up items in a row.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
