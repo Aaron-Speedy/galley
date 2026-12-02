@@ -19285,14 +19285,23 @@ typedef struct { i32 k, p; } gal_ipos;
 static f32 gal_istart_(gal_box const *x) { return x->margin[3] + x->border[3] + x->padding[3]; }
 static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x->padding[1]; }
 
+// The height a block container b gives its children as a containing
+// block: its content height when definite, else -1.
+static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
+{
+    gal_box *x = &L->B[b];
+    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
+}
+
 // The margin-box width of an atomic inline (laid out on demand).
-static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw)
+static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw, f32 cbh)
 {
     gal_box *x = &L->B[b];
     gal_lc c;
     gal_zero_(&c, (iz)sizeof(c));
     c.cbw = cbw;
-    c.cbh = -1;
+    c.cbh = cbh;
     if (!(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
         gal_lbox_(L, b, &c);
         L->X[b].hasintr = 2;   // laid out
@@ -19512,7 +19521,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 continue;
             }
             if (it->kind == GAL_II_ATOMIC) {
-                f32 aw = gal_atomicw_(L, it->box, cw);
+                f32 aw = gal_atomicw_(L, it->box, cw, gal_childcbh_(L, b, c->cbh));
                 gal_cstyle const *ps = L->B[L->B[it->box].parent].style;
                 b32 wrap = ps->text_wrap != GAL_TEXTWRAP_NOWRAP;
                 if (any && wrap) { brk = p; wbrk = wnohang; }
@@ -19538,7 +19547,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     gal_lc fc;
                     gal_zero_(&fc, (iz)sizeof(fc));
                     fc.cbw = cw;
-                    fc.cbh = c->cbh;
+                    fc.cbh = gal_childcbh_(L, b, c->cbh);
                     gal_lbox_(L, fb, &fc);
                     L->X[fb].hasintr |= 4;
                 }
@@ -20528,8 +20537,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     f32 lastbase = -1;
     f32 cbh = c->cbh;
     // the content box height, for percentages of children
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
-    f32 ccbh = h0 >= 0 ? h0 - gal_pbv_(x) : (X->hset ? x->h - gal_pbv_(x) : -1);
+    f32 ccbh = gal_childcbh_(L, b, cbh);
     for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
         gal_box *y = &L->B[ch];
         if (y->kind == GAL_BOX_MARKER) continue;
@@ -21819,7 +21827,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 mn, mx;
                 gal_intrinsic_(L, f->box, &mn, &mx);
-                base = fb->kind == GAL_L_CONTENT ? L->X[f->box].cmaxc : mx;
+                // the content's max-content size: the item's own min and
+                // max sizes apply later, to the hypothetical size
+                (void)mx;
+                base = L->X[f->box].cmaxc;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);

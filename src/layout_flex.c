@@ -134,7 +134,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 mn, mx;
                 gal_intrinsic_(L, f->box, &mn, &mx);
-                base = fb->kind == GAL_L_CONTENT ? L->X[f->box].cmaxc : mx;
+                // the content's max-content size: the item's own min and
+                // max sizes apply later, to the hypothetical size
+                (void)mx;
+                base = L->X[f->box].cmaxc;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
