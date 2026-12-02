@@ -22184,6 +22184,11 @@ static void gal_buildboxes_(gal_L *L)
         gal_box *b = gal_bnew_(L, node, kind, s, e.pbox);
         i32 bi = L->nb - 1;
         gal_boxflags_(b);
+        if (n->ns == GAL_NS_HTML && n->name == GAL_A_body && e.pbox == 0 && L->B[0].style &&
+            L->B[0].style->overflow_x == GAL_OVERFLOW_VISIBLE && L->B[0].style->overflow_y == GAL_OVERFLOW_VISIBLE)
+            // the root is visible: body's overflow goes to the viewport and
+            // body itself is used as visible (no clip, no scroller)
+            b->flags &= (u16)~GAL_BF_SCROLL;
         if (rep) { L->X[bi].replaced = 1; gal_replacedsize_(L, bi); }
         if (br) { b->flags |= GAL_BF_INLINE; b->flags &= (u16)~(GAL_BF_FLOAT | GAL_BF_ABS); }
         if (rep || br) continue;

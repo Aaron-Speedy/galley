@@ -37,6 +37,9 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- Body's overflow goes to the viewport when the root's is visible: body
+  is then used as visible (no clip, no formatting context), as in
+  Chromium (wix.com came out one viewport tall).
 - `clip: rect()` on absolutely positioned boxes (through `gal_box_clip`),
   `-webkit-gradient(linear, ...)`, legacy `-webkit-linear-gradient()`
   directions and angles, and `-webkit-calc()`.
