@@ -19285,14 +19285,23 @@ typedef struct { i32 k, p; } gal_ipos;
 static f32 gal_istart_(gal_box const *x) { return x->margin[3] + x->border[3] + x->padding[3]; }
 static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x->padding[1]; }
 
+// The height a block container b gives its children as a containing
+// block: its content height when definite, else -1.
+static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
+{
+    gal_box *x = &L->B[b];
+    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
+}
+
 // The margin-box width of an atomic inline (laid out on demand).
-static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw)
+static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw, f32 cbh)
 {
     gal_box *x = &L->B[b];
     gal_lc c;
     gal_zero_(&c, (iz)sizeof(c));
     c.cbw = cbw;
-    c.cbh = -1;
+    c.cbh = cbh;
     if (!(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
         gal_lbox_(L, b, &c);
         L->X[b].hasintr = 2;   // laid out
@@ -19512,7 +19521,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 continue;
             }
             if (it->kind == GAL_II_ATOMIC) {
-                f32 aw = gal_atomicw_(L, it->box, cw);
+                f32 aw = gal_atomicw_(L, it->box, cw, gal_childcbh_(L, b, c->cbh));
                 gal_cstyle const *ps = L->B[L->B[it->box].parent].style;
                 b32 wrap = ps->text_wrap != GAL_TEXTWRAP_NOWRAP;
                 if (any && wrap) { brk = p; wbrk = wnohang; }
@@ -19538,7 +19547,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     gal_lc fc;
                     gal_zero_(&fc, (iz)sizeof(fc));
                     fc.cbw = cw;
-                    fc.cbh = c->cbh;
+                    fc.cbh = gal_childcbh_(L, b, c->cbh);
                     gal_lbox_(L, fb, &fc);
                     L->X[fb].hasintr |= 4;
                 }
@@ -20528,8 +20537,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     f32 lastbase = -1;
     f32 cbh = c->cbh;
     // the content box height, for percentages of children
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
-    f32 ccbh = h0 >= 0 ? h0 - gal_pbv_(x) : (X->hset ? x->h - gal_pbv_(x) : -1);
+    f32 ccbh = gal_childcbh_(L, b, cbh);
     for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
         gal_box *y = &L->B[ch];
         if (y->kind == GAL_BOX_MARKER) continue;
@@ -21790,7 +21798,9 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_cstyle const *ys = y->style;
         gal_edges_(y, cw);
         // margins in main and cross terms (top right bottom left)
+        // (main-start is the physical end when the direction is reversed)
         i32 ms = row ? 3 : 0, me = row ? 1 : 2, cs0 = row ? 0 : 3, ce = row ? 2 : 1;
+        if (rev) { i32 tmp = ms; ms = me; me = tmp; }
         f->mstart = y->margin[ms]; f->mend = y->margin[me];
         f->cstart = y->margin[cs0]; f->cend = y->margin[ce];
         f->amstart = ys->margin[ms].kind == GAL_L_AUTO;
@@ -21819,7 +21829,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 mn, mx;
                 gal_intrinsic_(L, f->box, &mn, &mx);
-                base = fb->kind == GAL_L_CONTENT ? L->X[f->box].cmaxc : mx;
+                // the content's max-content size: the item's own min and
+                // max sizes apply later, to the hypothetical size
+                (void)mx;
+                base = L->X[f->box].cmaxc;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
@@ -22065,6 +22078,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         i32 ac = s->align_content & 0x1f;
         if (ac == GAL_ALIGN_NORMAL) ac = GAL_ALIGN_STRETCH;
         if (!wrap) ac = GAL_ALIGN_FLEX_START, freec = csz - sumcross;
+        // lines are laid out from cross-start, mirrored below for
+        // wrap-reverse; start and end are physical, so swap them first
+        if (wraprev && ac == GAL_ALIGN_START) ac = GAL_ALIGN_FLEX_END;
+        else if (wraprev && ac == GAL_ALIGN_END) ac = GAL_ALIGN_FLEX_START;
         if (ac == GAL_ALIGN_STRETCH && freec > 0 && nl) {
             for (i32 l = 0; l < nl; l++) lcross[l] += freec / (f32)nl;
             freec = 0;
@@ -22147,7 +22164,9 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             } else {
                 i32 al = f->align;
                 if (wraprev) {
-                    if (al == GAL_ALIGN_FLEX_START) al = GAL_ALIGN_FLEX_END;
+                    // flex-start (and stretch falling back to it) is the
+                    // line's physical end under wrap-reverse
+                    if (al == GAL_ALIGN_FLEX_START || al == GAL_ALIGN_STRETCH || al == GAL_ALIGN_NORMAL) al = GAL_ALIGN_FLEX_END;
                     else if (al == GAL_ALIGN_FLEX_END) al = GAL_ALIGN_FLEX_START;
                 }
                 switch (al) {
@@ -22855,27 +22874,38 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     // row sizing wants each item's area width: pass it by item through a
     // column-size table indexed by item (gal_gcontrib_ reads colsize[c1])
+    // gal_gcontrib_ reads an item's area width as colsize[c1]: point each
+    // item's c1 at its own slot past the columns while rows are sized
     f32 *bycol = NEW(L->t, G.nc + G.ni + 2, f32);
-    for (i32 q = 0; q < G.ni; q++) {
-        // remap c1 to a unique slot holding the area width
-        G.it[q].c1 += 0;
-    }
-    // simple approach: give gal_gcontrib_ the area width through a table
-    // keyed by the item's c1, after making c1 unique per item temporarily
     i32 *savec1 = NEW(L->t, G.ni + 1, i32);
     for (i32 q = 0; q < G.ni; q++) { savec1[q] = G.it[q].c1; bycol[G.nc + q] = areaw[q]; }
-    {
-        // rows use r0/r1 only, and colsize[c1] for the width: point c1 at the slot
-        for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = G.nc + q;
-        gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, ch, rowgap, bycol, cw, 0, s->align_content & 0x1f);
-        for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = savec1[q];
+    // percentage rows in an indefinite height size as auto first; then they
+    // resolve against the height found and the rows are sized again
+    gal_len *rmin = 0, *rmax = 0;
+    if (ch < 0) {
+        b32 pct = 0;
+        for (i32 k = 0; k < G.nr; k++) pct |= G.rows[k].min.haspct || G.rows[k].max.haspct;
+        if (pct) {
+            rmin = NEW(L->t, G.nr + 1, gal_len);
+            rmax = NEW(L->t, G.nr + 1, gal_len);
+            for (i32 k = 0; k < G.nr; k++) { rmin[k] = G.rows[k].min; rmax[k] = G.rows[k].max; }
+        }
     }
+    for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = G.nc + q;
+    gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, ch, rowgap, bycol, cw, 0, s->align_content & 0x1f);
     f32 usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
     for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
     f32 gh = ch;
     if (gh < 0) {
         gh = gal_clamph_(x, usedr + gal_pbv_(x), c->cbh) - gal_pbv_(x);
+        if (rmin) {
+            for (i32 k = 0; k < G.nr; k++) { G.rows[k].min = rmin[k]; G.rows[k].max = rmax[k]; }
+            gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, gh, rowgap, bycol, cw, 0, s->align_content & 0x1f);
+            usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
+            for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
+        }
     }
+    for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = savec1[q];
     f32 *rowy = NEW(L->t, G.nr + 2, f32);
     f32 rstart = 0, rbetween = rowgap;
     {

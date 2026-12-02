@@ -681,27 +681,38 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     // row sizing wants each item's area width: pass it by item through a
     // column-size table indexed by item (gal_gcontrib_ reads colsize[c1])
+    // gal_gcontrib_ reads an item's area width as colsize[c1]: point each
+    // item's c1 at its own slot past the columns while rows are sized
     f32 *bycol = NEW(L->t, G.nc + G.ni + 2, f32);
-    for (i32 q = 0; q < G.ni; q++) {
-        // remap c1 to a unique slot holding the area width
-        G.it[q].c1 += 0;
-    }
-    // simple approach: give gal_gcontrib_ the area width through a table
-    // keyed by the item's c1, after making c1 unique per item temporarily
     i32 *savec1 = NEW(L->t, G.ni + 1, i32);
     for (i32 q = 0; q < G.ni; q++) { savec1[q] = G.it[q].c1; bycol[G.nc + q] = areaw[q]; }
-    {
-        // rows use r0/r1 only, and colsize[c1] for the width: point c1 at the slot
-        for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = G.nc + q;
-        gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, ch, rowgap, bycol, cw, 0, s->align_content & 0x1f);
-        for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = savec1[q];
+    // percentage rows in an indefinite height size as auto first; then they
+    // resolve against the height found and the rows are sized again
+    gal_len *rmin = 0, *rmax = 0;
+    if (ch < 0) {
+        b32 pct = 0;
+        for (i32 k = 0; k < G.nr; k++) pct |= G.rows[k].min.haspct || G.rows[k].max.haspct;
+        if (pct) {
+            rmin = NEW(L->t, G.nr + 1, gal_len);
+            rmax = NEW(L->t, G.nr + 1, gal_len);
+            for (i32 k = 0; k < G.nr; k++) { rmin[k] = G.rows[k].min; rmax[k] = G.rows[k].max; }
+        }
     }
+    for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = G.nc + q;
+    gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, ch, rowgap, bycol, cw, 0, s->align_content & 0x1f);
     f32 usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
     for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
     f32 gh = ch;
     if (gh < 0) {
         gh = gal_clamph_(x, usedr + gal_pbv_(x), c->cbh) - gal_pbv_(x);
+        if (rmin) {
+            for (i32 k = 0; k < G.nr; k++) { G.rows[k].min = rmin[k]; G.rows[k].max = rmax[k]; }
+            gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, gh, rowgap, bycol, cw, 0, s->align_content & 0x1f);
+            usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
+            for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
+        }
     }
+    for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = savec1[q];
     f32 *rowy = NEW(L->t, G.nr + 2, f32);
     f32 rstart = 0, rbetween = rowgap;
     {

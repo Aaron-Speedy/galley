@@ -1,0 +1,7 @@
+<!doctype html>
+<title>inline/percent-height-atomic: definite containing block heights inside inline content</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.w { height: 100px; width: 200px } .ib { display: inline-block; height: 50%; width: 20px } .f { float: left; height: 30%; width: 10px; margin: 2px }</style>
+<div class=w>X<span class=ib></span>X</div>
+<div class=w><div class=f></div>XX<span class=ib style="height:25%"></span></div>
+<div style="display:inline-block;width:100px;height:60px"><div class=f style="height:500px;max-height:calc(100% - 4px)"></div></div>
