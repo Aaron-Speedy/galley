@@ -345,6 +345,7 @@ static gal_str gal_doctype_part_(gal_doc *d, i32 node, i32 which, i32 *present)
     gal_str s = d->nodes[node].text;
     iz i = 0;
     for (i32 k = 0; k < which; k++) {
+        i++;   // the presence byte, which may be 0
         while (i < s.len && s.data[i]) i++;
         i++;
     }
@@ -387,6 +388,24 @@ static char const *gal_nsprefix_(i32 ns)
     case GAL_NS_XMLNS: return "xmlns ";
     }
     return "";
+}
+
+// Order attributes by their html5lib name: "xlink href", "xml:base".
+static i32 gal_attrcmp_(gal_doc *d, gal_attr const *x, gal_attr const *y)
+{
+    char const *xp = x->ns >= GAL_NS_XLINK ? gal_nsprefix_(x->ns) : "";
+    char const *yp = y->ns >= GAL_NS_XLINK ? gal_nsprefix_(y->ns) : "";
+    gal_str xs = gal_atom_name(d, x->name), ys = gal_atom_name(d, y->name);
+    iz xl = 0, yl = 0;
+    while (xp[xl]) xl++;
+    while (yp[yl]) yl++;
+    iz xn = xl + xs.len, yn = yl + ys.len;
+    for (iz k = 0; k < xn && k < yn; k++) {
+        u8 a = (u8)(k < xl ? xp[k] : xs.data[k - xl]);
+        u8 b = (u8)(k < yl ? yp[k] : ys.data[k - yl]);
+        if (a != b) return a < b ? -1 : 1;
+    }
+    return xn < yn ? -1 : xn > yn ? 1 : 0;
 }
 
 ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
@@ -435,17 +454,7 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
             for (i32 i = 1; i < na; i++) {   // insertion sort, na is small
                 i32 k = order[i], j = i;
                 for (; j > 0; j--) {
-                    gal_attr *x = &A[order[j-1]], *y = &A[k];
-                    gal_str xs = gal_atom_name(d, x->name), ys = gal_atom_name(d, y->name);
-                    char const *xp = x->ns >= GAL_NS_XLINK ? gal_nsprefix_(x->ns) : "";
-                    char const *yp = y->ns >= GAL_NS_XLINK ? gal_nsprefix_(y->ns) : "";
-                    // compare prefix then name, bytewise
-                    i32 cmp = 0;
-                    iz pi = 0;
-                    while (!cmp && (xp[pi] || yp[pi])) { cmp = (u8)xp[pi] - (u8)yp[pi]; if (xp[pi] && yp[pi]) pi++; else break; }
-                    for (iz q = 0; !cmp && q < xs.len && q < ys.len; q++) cmp = (u8)xs.data[q] - (u8)ys.data[q];
-                    if (!cmp) cmp = (i32)(xs.len - ys.len);
-                    if (cmp <= 0) break;
+                    if (gal_attrcmp_(d, &A[order[j-1]], &A[k]) <= 0) break;
                     order[j] = order[j-1];
                 }
                 order[j] = k;
@@ -460,12 +469,15 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
             if (n->flags & GAL_N_TEMPLATE) {
                 gal_outindent_(&o, depth + 1);
                 gal_outz_(&o, "content\n");
-                depth++;
             }
             break;
         }
         }
-        if (n->first) { c = n->first; depth++; continue; }
+        if (n->first) {
+            depth += n->flags & GAL_N_TEMPLATE ? 2 : 1;
+            c = n->first;
+            continue;
+        }
         while (c && !N[c].next) {
             c = N[c].parent;
             if (c == top) { c = 0; break; }

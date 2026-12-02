@@ -7,14 +7,14 @@
 // ASCII and every other byte (of a multibyte sequence) is "anything else"
 // in every state: copying bytes one by one copies code points intact.
 
-// Normalize the input: skip a byte order mark, turn CR LF and CR into LF,
+// Normalize the input: skip a byte order mark (when decoding bytes), turn CR LF and CR into LF,
 // and invalid UTF-8 into U+FFFD. Returns the input itself when it needs
 // no change (the common case: one scan, no copy).
-static gal_str gal_hprep_(gal_t *t, gal_str in)
+static gal_str gal_hprep_(gal_t *t, gal_str in, b32 bom)
 {
     u8 const *s = (u8 const *)in.data;
     iz n = in.len, i = 0;
-    if (n >= 3 && s[0] == 0xef && s[1] == 0xbb && s[2] == 0xbf) { s += 3; n -= 3; }
+    if (bom && n >= 3 && s[0] == 0xef && s[1] == 0xbb && s[2] == 0xbf) { s += 3; n -= 3; }
     gal_str r = {(char const *)s, n};
     b32 clean = 1;
     while (i < n) {
@@ -1145,7 +1145,7 @@ static void gal_tokrun_(void *arg)
     gal_tokrun *R = (gal_tokrun *)arg;
     gal_t *t = &R->t;
     gal_tok tk;
-    gal_tinit_(&tk, t, gal_hprep_(t, R->html));
+    gal_tinit_(&tk, t, gal_hprep_(t, R->html, 0));
     static i32 const map[] = {GAL_TS_DATA, GAL_TS_RCDATA, GAL_TS_RAWTEXT, GAL_TS_SCRIPT,
                               GAL_TS_PLAINTEXT, GAL_TS_CDATA};
     tk.state = R->state >= 0 && R->state < countof(map) ? map[R->state] : GAL_TS_DATA;
@@ -3180,6 +3180,20 @@ static b32 gal_hmode_(gal_hp *p, i32 mode)
     return 0;
 }
 
+// HTML in foreign content: pop back to HTML, then the insertion mode's
+// rules (directly: the adjusted current node may still be foreign in the
+// fragment case).
+static b32 gal_hbreakout_(gal_hp *p)
+{
+    gal_herr_(p, "html-in-foreign-content");
+    for (;;) {
+        i32 c = gal_hcur_(p);
+        if (!c || NODE(c).ns == GAL_NS_HTML || gal_hmathtextip_(p, c) || gal_hhtmlip_(p, c)) break;
+        gal_hpop_(p);
+    }
+    return gal_hmode_(p, p->mode);
+}
+
 // Foreign content.
 static b32 gal_hforeign_(gal_hp *p)
 {
@@ -3207,15 +3221,7 @@ static b32 gal_hforeign_(gal_hp *p)
             out = gal_htokattr_(p, "color").data || gal_htokattr_(p, "face").data ||
                   gal_htokattr_(p, "size").data;
         }
-        if (out) {
-            gal_herr_(p, "html-in-foreign-content");
-            for (;;) {
-                i32 c = gal_hcur_(p);
-                if (!c || NODE(c).ns == GAL_NS_HTML || gal_hmathtextip_(p, c) || gal_hhtmlip_(p, c)) break;
-                gal_hpop_(p);
-            }
-            return 1;
-        }
+        if (out) return gal_hbreakout_(p);
         i32 acn = gal_hadjcur_(p);
         i32 ns = NODE(acn).ns;
         gal_str name = {p->tk.name.data, p->tk.name.len};
@@ -3232,6 +3238,7 @@ static b32 gal_hforeign_(gal_hp *p)
         return 0;
     }
     case GAL_TK_END: {
+        if (p->tag == GAL_A_br || p->tag == GAL_A_p) return gal_hbreakout_(p);
         i32 c = gal_hcur_(p);
         if (p->tag == GAL_A_script && NODE(c).ns == GAL_NS_SVG && NODE(c).name == GAL_A_script) {
             gal_hpop_(p);
@@ -3358,6 +3365,71 @@ static void gal_hflatten_(gal_doc *d)
     }
 }
 
+static b32 gal_hhasattr_(gal_doc *d, i32 n, gal_atom a)
+{
+    for (i32 j = 0; j < d->nodes[n].nattr; j++) {
+        gal_attr *x = &d->attrs[d->nodes[n].attr + j];
+        if (x->name == a && x->ns == GAL_NS_NONE) return 1;
+    }
+    return 0;
+}
+
+// The next node in tree order within the subtree of root, or 0.
+static i32 gal_hnext_(gal_node *N, i32 c, i32 root)
+{
+    if (N[c].first) return N[c].first;
+    while (c != root && !N[c].next) c = N[c].parent;
+    return c == root ? 0 : N[c].next;
+}
+
+// A select's selectedcontent element shows a copy of the selected
+// option's contents (the customizable select). The result of the
+// option insertion steps run during parsing is the same as running them
+// once at the end: the last option with a selected attribute, else the
+// first enabled option, deep-copied into the first selectedcontent.
+static void gal_hselectedcontent_(gal_t *t, gal_doc *d)
+{
+    i32 nn = d->nnodes;
+    for (i32 sel = 1; sel < nn; sel++) {
+        gal_node *N = d->nodes;
+        if (N[sel].type != GAL_ELEMENT || N[sel].ns != GAL_NS_HTML || N[sel].name != GAL_A_select) continue;
+        if (gal_hhasattr_(d, sel, GAL_A_multiple)) continue;
+        i32 sc = 0, chosen = 0, firstok = 0;
+        for (i32 c = gal_hnext_(N, sel, sel); c; c = gal_hnext_(N, c, sel)) {
+            if (N[c].type != GAL_ELEMENT || N[c].ns != GAL_NS_HTML) continue;
+            if (N[c].name == GAL_A_selectedcontent && !sc) sc = c;
+            if (N[c].name != GAL_A_option) continue;
+            if (gal_hhasattr_(d, c, GAL_A_selected)) chosen = c;
+            b32 dis = gal_hhasattr_(d, c, GAL_A_disabled);
+            i32 par = N[c].parent;
+            if (N[par].ns == GAL_NS_HTML && N[par].name == GAL_A_optgroup && gal_hhasattr_(d, par, GAL_A_disabled)) dis = 1;
+            if (!dis && !firstok) firstok = c;
+        }
+        if (!chosen) chosen = firstok;
+        if (!sc || !chosen) continue;
+        b32 inside = 0;
+        for (i32 a = sc; a && !inside; a = N[a].parent) inside = a == chosen;
+        if (inside) continue;
+        while (N[sc].first) gal_unlink_(d, N[sc].first);
+        // copy: walk the option's subtree, mirroring each node under the
+        // copy of its parent
+        i32 src = N[chosen].first, dst = sc;
+        while (src) {
+            i32 cp = gal_nodenew_(t, d, d->nodes[src].type);
+            N = d->nodes;
+            N[cp].ns = N[src].ns;
+            N[cp].flags = N[src].flags;
+            N[cp].name = N[src].name;
+            if (N[src].type == GAL_ELEMENT) { N[cp].attr = N[src].attr; N[cp].nattr = N[src].nattr; }
+            N[cp].text = N[src].text;
+            gal_insert_(d, dst, cp, 0);
+            if (N[src].first) { src = N[src].first; dst = cp; continue; }
+            while (src != chosen && !N[src].next) { src = N[src].parent; dst = N[dst].parent; }
+            src = src == chosen ? 0 : N[src].next;
+        }
+    }
+}
+
 typedef struct {
     gal_t          t;
     gal_ctx       *cx;
@@ -3377,7 +3449,7 @@ static void gal_parse_(void *arg)
     gal_zero_(p, (iz)sizeof(*p));
     p->t = t;
     p->d = d;
-    gal_tinit_(&p->tk, t, gal_hprep_(t, R->html));
+    gal_tinit_(&p->tk, t, gal_hprep_(t, R->html, 1));
     p->tk.doc = d;
     p->st = NEW(t, GAL_MAX_DEPTH, i32);
     p->afe = NEW(t, GAL_HAFEMAX + 1, i32);
@@ -3462,6 +3534,7 @@ static void gal_parse_(void *arg)
     }
     while (p->nst) gal_hpop_(p);
     d->nerrors = p->tk.nerrors;
+    gal_hselectedcontent_(t, d);
     gal_hflatten_(d);
     gal_numberelems_(t, d);
 }

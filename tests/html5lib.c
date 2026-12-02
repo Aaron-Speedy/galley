@@ -463,9 +463,14 @@ static void run_tree(char const *root)
             if (frag && frag > chunkend) frag = 0;
             char *doc = strstr(errs, "\n#document\n");
             if (!doc || doc > chunkend) { p = next + (next < end ? 2 : 0); continue; }
-            int scripting = 0;
-            char *son = strstr(errs, "\n#script-on\n");
-            if (son && son < doc) scripting = 1;
+            // unmarked tests run in both modes, as the format asks
+            int modes[2], nmodes = 0;
+            char *son = strstr(errs, "\n#script-on\n"), *soff = strstr(errs, "\n#script-off\n");
+            if (son && son < doc) modes[nmodes++] = 1;
+            else if (soff && soff < doc) modes[nmodes++] = 0;
+            else { modes[nmodes++] = 0; modes[nmodes++] = 1; }
+            for (int mi = 0; mi < nmodes; mi++) {
+            int scripting = modes[mi];
             char *want = doc + 11;
             size_t wantlen = (size_t)(chunkend - want);
             while (wantlen && want[wantlen-1] == '\n') wantlen--;
@@ -500,10 +505,11 @@ static void run_tree(char const *root)
             total++;
             if ((size_t)n == wantlen && !memcmp(dump, want, wantlen)) pass++;
             else if (verbose) {
-                printf("FAIL %s%s%s\n--- data\n%.*s\n--- want\n%.*s\n--- got\n%.*s\n\n", files[f],
-                       frag ? " fragment " : "", ctxname, (int)datalen, body, (int)wantlen, want, (int)n, dump);
+                printf("FAIL %s%s%s%s\n--- data\n%.*s\n--- want\n%.*s\n--- got\n%.*s\n\n", files[f],
+                       frag ? " fragment " : "", ctxname, scripting ? " (scripting)" : "", (int)datalen, body, (int)wantlen, want, (int)n, dump);
             }
             gal_reset(&a, m);
+            }
             p = next + (next < end ? 2 : 0);
         }
         printf("  tree/%-33s %5d/%d\n", files[f], pass, total);
