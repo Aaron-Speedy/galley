@@ -51,12 +51,14 @@ listed.
 Results, 2026-12-02, panel-shop-3. Both browsers ran on the same machine,
 Chromium with scripts off.
 
-- 138 sites; 29 excluded: 25 blocked Chromium (bot checks, empty pages,
-  maintenance pages) and 4 were refused to Galley (HTTP 403/503).
-- **109 compared: 68 score 90 or more (62%), 94 score 75 or more (86%);
-  mean 87.4.**
-- Run 1, the same 109 sites with the browser and Galley as of this
-  morning: 45 at 90 or more, 72 at 75 or more, mean 77.8.
+- 138 sites; 31 excluded: 27 blocked Chromium (bot checks, access-issue
+  pages, empty pages, maintenance pages) and 4 were refused to Galley
+  (HTTP 403/503).
+- **107 compared: 68 score 90 or more (64%), 94 score 75 or more (88%);
+  mean 88.6.**
+- Run 1, the same sites with the browser and Galley as of this morning:
+  45 at 90 or more, 72 at 75 or more (on 109 including allrecipes and
+  duckduckgo), mean 77.8.
 - By kind (compared, at 90 or more, mean):
 
   | kind      | n  | >= 90 | mean |
@@ -70,10 +72,9 @@ Chromium with scripts off.
   | gov       | 13 | 6     | 78.8 |
   | builder   | 9  | 4     | 75.9 |
 
-The worst compared sites and why:
+The worst compared sites and why (allrecipes and duckduckgo, first scored
+here, were bot pages served to Chromium and are now excluded):
 
-- allrecipes 11.3, duckduckgo 36.9: Chromium got an error or bot page that
-  the detector does not recognise. They are noise, not Galley.
 - australia.gov.au 12.7: Galley renders the page unstyled (its CSS did not
   apply). Not yet reduced.
 - wix 18.6: Galley does not propagate body overflow to the viewport, so a

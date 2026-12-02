@@ -59,7 +59,8 @@ def galley(url, d):
 BLOCKED = re.compile(r"access denied|you have been blocked|enable javascript and cookies|just a moment\.\.\.|"
                      r"verify you are human|are you a robot|request unsuccessful|attention required|"
                      r"pardon our interruption|unusual traffic|making sure you(&#x27;|')re not a bot|prove your humanity|"
-                     r"oh noes|system maintenance|please enable js and disable any ad blocker", re.I)
+                     r"oh noes|system maintenance|please enable js and disable any ad blocker|"
+                     r"experiencing an access issue|bots use duckduckgo too", re.I)
 
 
 def visible_text(html):
