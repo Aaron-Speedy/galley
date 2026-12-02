@@ -309,6 +309,7 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->mask_origin = &borderbox; s->nmask_origin = 1;
     s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
+    s->clip_auto = 0x10;
     s->object_position[0].kind = s->object_position[1].kind = GAL_L_LEN;
     s->object_position[0].haspct = s->object_position[1].haspct = 1;
     s->object_position[0].pct = s->object_position[1].pct = 50;
@@ -939,6 +940,16 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         for (i32 q = 0; q < n; q++) gal_cctfn_(c, &sf[q], &o[q]);
         s->transform = o;
         s->ntransform = n;
+        break;
+    }
+    case GAL_PT_CLIPRECT: {
+        if (v->kind == GAL_V_KW) { s->clip_auto = 0x10; break; }
+        gal_sval const *sv = (gal_sval const *)v->p;
+        s->clip_auto = 0;
+        for (i32 q = 0; q < 4; q++) {
+            if (sv[q].kind == GAL_V_KW) { s->clip_auto |= (u8)(1 << q); gal_zero_(&s->clip_rect[q], (iz)sizeof(gal_len)); }
+            else s->clip_rect[q] = gal_cclen_(c, &sv[q]);
+        }
         break;
     }
     case GAL_PT_POSITION: {

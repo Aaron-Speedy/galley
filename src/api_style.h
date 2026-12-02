@@ -464,6 +464,8 @@ struct gal_cstyle {
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
     uint8_t object_fit, pointer_events, text_overflow, cursor;
+    gal_len clip_rect[4];            // clip: rect(top, right, bottom, left), border-box px
+    uint8_t clip_auto;               // bit k: side k is auto; 0x10: clip is auto
     gal_len object_position[2];      // initial 50% 50%: where object-fit puts the image
     // line clamping: display was -webkit-box or -webkit-inline-box (laid
     // out as flex, or as a block when clamped), -webkit-box-orient

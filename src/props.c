@@ -69,6 +69,7 @@ enum {
     GAL_PT_TRANSFORM,   // a list of gal_stfn
     GAL_PT_TORIGIN,     // 3 gal_sval: x, y, z
     GAL_PT_POSITION,    // 2 gal_sval: x, y (a <position>)
+    GAL_PT_CLIPRECT,    // auto (kw), or 4 gal_sval (auto sides as GAL_V_KW)
     GAL_PT_TRANSLATE,   // 3 gal_sval, or none
     GAL_PT_ROTATE,      // 4 numbers (axis, deg), or none
     GAL_PT_SCALE,       // 3 numbers, or none
@@ -182,6 +183,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BORDER_BOTTOM_LEFT_RADIUS, "border-bottom-left-radius", 0, RADIUS, 0, border_radius[3], border_radius[3]) \
     X(OBJECT_FIT, "object-fit", 0, KW, GAL_KS_OBJECTFIT, object_fit, object_fit) \
     X(OBJECT_POSITION, "object-position", 0, POSITION, 0, object_position, object_position) \
+    X(CLIP, "clip", 0, CLIPRECT, 0, clip_rect, clip_auto) \
     X(POINTER_EVENTS, "pointer-events", 1, KW, GAL_KS_POINTEREVENTS, pointer_events, pointer_events) \
     X(TEXT_OVERFLOW, "text-overflow", 0, KW, GAL_KS_TEXTOVERFLOW, text_overflow, text_overflow) \
     X(BOX_ORIENT, "-webkit-box-orient", 0, KW, GAL_KS_BOXORIENT, box_orient, box_orient) \
@@ -1570,8 +1572,68 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
     }
     b32 rep = fn.len > 10 && gal_strieq_((gal_str){fn.data, 10}, S("repeating-"));
     gal_str base = rep ? (gal_str){fn.data + 10, fn.len - 10} : fn;
-    if (base.len > 8 && gal_strieq_((gal_str){base.data, 8}, S("-webkit-"))) base = (gal_str){base.data + 8, base.len - 8};
+    b32 prefixed = base.len > 8 && gal_strieq_((gal_str){base.data, 8}, S("-webkit-"));
+    if (prefixed) base = (gal_str){base.data + 8, base.len - 8};
     im->repeating = (u8)rep;
+    if (gal_strieq_(fn, S("-webkit-gradient"))) {
+        // the old WebKit form: -webkit-gradient(linear, <point>, <point>,
+        // from(c), to(c), color-stop(f, c)...). Linear only: the direction
+        // from the points' keywords and percentages, as an angle.
+        if (!gal_vident_(gal_vpeek_(&q), "linear")) return 0;
+        q.i++;
+        f64 pt[2][2];
+        for (i32 r = 0; r < 2; r++) {
+            gal_ctok const *c = gal_vpeek_(&q);
+            if (!c || c->type != GAL_T_COMMA) return 0;
+            q.i++;
+            for (i32 ax = 0; ax < 2; ax++) {
+                gal_ctok const *z = gal_vpeek_(&q);
+                if (!z) return 0;
+                if (gal_vident_(z, "left") || gal_vident_(z, "top")) pt[r][ax] = 0;
+                else if (gal_vident_(z, "right") || gal_vident_(z, "bottom")) pt[r][ax] = 1;
+                else if (gal_vident_(z, "center")) pt[r][ax] = 0.5;
+                else if (z->type == GAL_T_PERCENTAGE) pt[r][ax] = z->num / 100;
+                else if (z->type == GAL_T_NUMBER) pt[r][ax] = z->num / 100;   // px: a guess on a 100px box
+                else return 0;
+                q.i++;
+            }
+        }
+        f64 dx = pt[1][0] - pt[0][0], dy = pt[1][1] - pt[0][1];
+        if (dx == 0 && dy == 0) dy = 1;
+        f64 ang = gal_atan2_(dx, -dy) * 180 / gal_pi_;
+        im->kind = GAL_IMAGE_LINEAR;
+        im->angle = (f32)(ang < 0 ? ang + 360 : ang);
+        i32 cap = 0;
+        while (gal_vpeek_(&q)) {
+            gal_ctok const *c = gal_vpeek_(&q);
+            if (c->type != GAL_T_COMMA) return 0;
+            q.i++;
+            gal_ctok const *f = gal_vpeek_(&q);
+            if (!f || f->type != GAL_T_FUNCTION) return 0;
+            gal_vp a2 = gal_vsub_(&q, f);
+            gal_sstop st;
+            gal_zero_(&st, (iz)sizeof(st));
+            st.pos.kind = GAL_V_LEN;
+            st.pos.unit = GAL_U_PCT;
+            if (gal_strieq_(f->s, S("from"))) st.pos.num = 0;
+            else if (gal_strieq_(f->s, S("to"))) st.pos.num = 100;
+            else if (gal_strieq_(f->s, S("color-stop"))) {
+                gal_ctok const *n = gal_vpeek_(&a2);
+                if (!n || (n->type != GAL_T_NUMBER && n->type != GAL_T_PERCENTAGE)) return 0;
+                st.pos.num = (f32)(n->type == GAL_T_NUMBER ? n->num * 100 : n->num);
+                a2.i++;
+                gal_ctok const *cm = gal_vpeek_(&a2);
+                if (!cm || cm->type != GAL_T_COMMA) return 0;
+                a2.i++;
+            } else return 0;
+            if (!gal_vcolor_(&a2, &st.c, 0) || !gal_vdone_(&a2)) return 0;
+            *PUSH(p->t, im->stops, im->nstops, cap) = st;
+            q.i = f->match + 1;
+        }
+        if (im->nstops < 2) return 0;
+        p->i = k->match + 1;
+        return 1;
+    }
     im->center[0].kind = im->center[1].kind = GAL_V_LEN;
     im->center[0].unit = im->center[1].unit = GAL_U_PCT;
     im->center[0].num = im->center[1].num = 50;
@@ -1582,8 +1644,31 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
         b32 lead = 0;
         if (a && a->type == GAL_T_DIMENSION) {
             i32 u = gal_unitfind_(a->s);
-            if (u >= 0 && gal_units_[u].type == GAL_TY_ANGLE) { im->angle = (f32)gal_tocanon_(a->num, u, 0); q.i++; lead = 1; }
-        } else if (a && a->type == GAL_T_NUMBER && a->num == 0) { im->angle = 0; q.i++; lead = 1; }
+            if (u >= 0 && gal_units_[u].type == GAL_TY_ANGLE) {
+                im->angle = (f32)gal_tocanon_(a->num, u, 0);
+                // prefixed angles are mathematical: 0deg points right, counterclockwise
+                if (prefixed) { f32 g = 90 - im->angle; g = (f32)gal_fmod_(g, 360); im->angle = g < 0 ? g + 360 : g; }
+                q.i++;
+                lead = 1;
+            }
+        } else if (a && a->type == GAL_T_NUMBER && a->num == 0) { im->angle = prefixed ? 90 : 0; q.i++; lead = 1; }
+        else if (prefixed && a && a->type == GAL_T_IDENT && !gal_vident_(a, "to")) {
+            // prefixed sides name where the gradient starts: top is "to bottom"
+            i32 h = 0, v = 0;
+            for (i32 r = 0; r < 2; r++) {
+                gal_ctok const *d2 = gal_vpeek_(&q);
+                if (gal_vident_(d2, "left") && !h) { h = 1; q.i++; }
+                else if (gal_vident_(d2, "right") && !h) { h = -1; q.i++; }
+                else if (gal_vident_(d2, "top") && !v) { v = 1; q.i++; }
+                else if (gal_vident_(d2, "bottom") && !v) { v = -1; q.i++; }
+                else if (gal_vident_(d2, "center")) q.i++;
+            }
+            if (!h && !v) return 0;
+            if (!h) im->angle = v < 0 ? 0 : 180;
+            else if (!v) im->angle = h < 0 ? 270 : 90;
+            else im->angle = h > 0 ? (v < 0 ? 45 : 135) : (v < 0 ? 315 : 225);
+            lead = 1;
+        }
         else if (gal_vident_(a, "to")) {
             q.i++;
             i32 h = 0, v = 0;   // -1 left/top, 1 right/bottom
@@ -2905,6 +2990,27 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_DECOLINE: ok = gal_pdecoline_(p, out); break;
     case GAL_PT_TRANSFORM: ok = gal_ptransform_(p, out); break;
     case GAL_PT_TORIGIN: ok = gal_ptorigin_(p, out); break;
+    case GAL_PT_CLIPRECT: {
+        // auto | rect(<top>, <right>, <bottom>, <left>) (commas optional;
+        // each a length or auto)
+        gal_ctok const *k = gal_vpeek_(p);
+        if (gal_vident_(k, "auto")) { p->i++; out->kind = GAL_V_KW; ok = 1; break; }
+        if (!gal_isfn_(k, S("rect"))) break;
+        gal_vp q = gal_vsub_(p, k);
+        gal_sval *v = NEW(p->t, 4, gal_sval);
+        ok = 1;
+        for (i32 r = 0; r < 4 && ok; r++) {
+            if (r && gal_vpeek_(&q) && gal_vpeek_(&q)->type == GAL_T_COMMA) q.i++;
+            gal_ctok const *z = gal_vpeek_(&q);
+            if (gal_vident_(z, "auto")) { q.i++; v[r].kind = GAL_V_KW; continue; }
+            ok = gal_plp_(&q, GAL_F_NOPCT, &v[r]) && v[r].kind != GAL_V_KW;
+        }
+        ok = ok && gal_vdone_(&q);
+        p->i = k->match + 1;
+        out->kind = GAL_V_DATA;
+        out->p = v;
+        break;
+    }
     case GAL_PT_POSITION: {
         gal_sval *xy = NEW(p->t, 2, gal_sval);
         ok = gal_pposition_(p, xy);
