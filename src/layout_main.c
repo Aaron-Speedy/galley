@@ -136,16 +136,25 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
             h = (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
         }
-        if (h < 0) {
-            f32 ch = contenth;
-            if (bfc && x->kind == GAL_BOX_BLOCK) {
-                // a BFC root's auto height includes its floats
-                f32 top = x->border[0] + x->padding[0];
-                for (i32 q = 0; q < own.n; q++) if (own.f[q].y1 - top > ch) ch = own.f[q].y1 - top;
-            }
-            h = ch + gal_pbv_(x);
+        f32 ch = contenth;
+        if (bfc && x->kind == GAL_BOX_BLOCK) {
+            // a BFC root's auto height includes its floats
+            f32 top = x->border[0] + x->padding[0];
+            for (i32 q = 0; q < own.n; q++) if (own.f[q].y1 - top > ch) ch = own.f[q].y1 - top;
         }
+        f32 auto_h = ch + gal_pbv_(x);
+        if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
+        if (h < 0) h = auto_h;
         h = gal_clamph_(x, h, c->cbh);
+        // min-, max- and fit-content in min/max-height mean the content height
+        gal_len const *mx = &s->max_height, *mn = &s->min_height;
+        b32 kmx = mx->kind == GAL_L_MIN_CONTENT || mx->kind == GAL_L_MAX_CONTENT || mx->kind == GAL_L_FIT_CONTENT;
+        b32 kmn = mn->kind == GAL_L_MIN_CONTENT || mn->kind == GAL_L_MAX_CONTENT || mn->kind == GAL_L_FIT_CONTENT;
+        if (kmx && h > auto_h) h = auto_h;
+        if (kmn && h < auto_h) h = auto_h;
+        if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
+        if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
+        if (h < gal_pbv_(x)) h = gal_pbv_(x);
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
