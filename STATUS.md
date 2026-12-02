@@ -34,7 +34,10 @@ classes it has found so far, all fixed in Galley with tests:
   `max-width: 100%`, `<img width height>` aspect ratios;
 - tables: percentage column widths, cell heights as minimums;
 - legacy attributes: `<body link>`, `background`;
-- relative `url()`s now resolve against their style sheet.
+- relative `url()`s now resolve against their style sheet;
+- closed `<details>` showed their content;
+- a block inside an inline box (`<picture><img style=display:block>`,
+  every story image on npr.org) was laid out at 0x0.
 The corpus run is not finished, and more classes are expected; this
 item stays open until the corpus is green or every difference is
 explained.
@@ -76,8 +79,8 @@ explained.
       browser's tests.
 - [ ] The full matrix green in one run.
 - [ ] Fuzz corpora checked in (`fuzz/corpus/`), after the long runs on
-      core-customs; every finding fixed. The html and css corpora are
-      in (partly minimized: the merge raced the running fuzzers); the
+      core-customs; every finding fixed. The html (146 inputs) and
+      css (150) corpora are in and replay clean on current code; the
       page corpus still to come. The latest crash (a huge length,
       found on b288bdc) does not reproduce on current code. The running
       6-hour campaign started before transforms, clip-path and
