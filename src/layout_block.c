@@ -1399,7 +1399,7 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
 static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 {
     gal_lb *X = &L->X[b];
-    f32 mn = 0, mx = 0, line = 0, word = 0;
+    f32 mn = 0, mx = 0, line = 0, word = 0, tail = 0;   // tail: hanging spaces at the line's end
     b32 started = 0;
     for (i32 k = 0; k < X->nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
@@ -1408,22 +1408,27 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             for (i32 p = 0; p < TX->npc; p++) {
                 gal_piece *pc = &L->pc[TX->pc + p];
                 if (pc->kind == GAL_PK_BREAK) {
-                    if (line > mx) mx = line;
+                    if (line - tail > mx) mx = line - tail;
                     if (word > mn) mn = word;
-                    line = word = 0;
+                    line = word = tail = 0;
                     started = 0;
                     continue;
                 }
                 if (pc->kind == GAL_PK_SPACE && pc->hang) {
                     if (word > mn) mn = word;
                     word = 0;
-                    if (started) line += pc->w;
+                    if (started) {
+                        line += pc->w;
+                        // collapsible spaces at a line's end take no room (preserved ones hang)
+                        if (L->B[it->box].style->ws_collapse != GAL_WSCOLLAPSE_PRESERVE) tail += pc->w;
+                    }
                     continue;
                 }
                 if (pc->brk && word > mn) { mn = word; word = 0; }
                 if (pc->brk) word = 0;
                 word += pc->w;
                 line += pc->w;
+                tail = 0;
                 started = 1;
             }
         } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
@@ -1432,6 +1437,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             f32 e = it->kind == GAL_II_OPEN ? gal_istart_(y) : gal_iend_(y);
             line += e;
             word += e;
+            if (e != 0) tail = 0;
         } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) {
             f32 a, c;
             gal_intrinsic_(L, it->box, &a, &c);
@@ -1441,16 +1447,16 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             if (word > mn) mn = word;
             word = 0;
             if (a + m > mn) mn = a + m;
-            if (it->kind == GAL_II_BLOCK) { if (line > mx) mx = line; if (c + m > mx) mx = c + m; line = 0; started = 0; }
-            else { line += c + m; started = 1; }
+            if (it->kind == GAL_II_BLOCK) { if (line - tail > mx) mx = line - tail; if (c + m > mx) mx = c + m; line = tail = 0; started = 0; }
+            else { line += c + m; tail = 0; started = 1; }
         } else if (it->kind == GAL_II_BR) {
-            if (line > mx) mx = line;
+            if (line - tail > mx) mx = line - tail;
             if (word > mn) mn = word;
-            line = word = 0;
+            line = word = tail = 0;
             started = 0;
         }
     }
-    if (line > mx) mx = line;
+    if (line - tail > mx) mx = line - tail;
     if (word > mn) mn = word;
     // trailing spaces do not count
     *minc = mn;
