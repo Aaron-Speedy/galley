@@ -16785,6 +16785,21 @@ static b32 gal_allcollapsible_(gal_str s, gal_cstyle const *st)
     return 1;
 }
 
+// A style for an anonymous box inside a box with style ps.
+static gal_cstyle const *gal_anonstyle_(gal_L *L, gal_cstyle const *ps, i32 display)
+{
+    gal_sstate *st = L->d->x->style;
+    gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+    *s = st->init;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) if (gal_props_[p].inherited) gal_copyprop_(s, ps, p);
+    s->font = ps->font;
+    s->lang = ps->lang;
+    s->customs = ps->customs;
+    for (i32 q = 0; q < 4; q++) s->border_width[q] = 0;
+    s->display = (u8)display;
+    return s;
+}
+
 // Wrap runs of inline-level children of a block container in anonymous
 // blocks when it also has block-level children. Runs of collapsible
 // white space are dropped. Flex and grid containers wrap every run.
@@ -16834,8 +16849,9 @@ static void gal_fixkids_(gal_L *L, i32 b)
             c = after;
             continue;
         }
-        // wrap [r0, r1] in an anonymous block
-        gal_box *a = gal_bnew_(L, x->node, GAL_BOX_BLOCK, x->style, -1);
+        // wrap [r0, r1] in an anonymous block, with an anonymous style:
+        // the container's inherited values, initial values for the rest
+        gal_box *a = gal_bnew_(L, x->node, GAL_BOX_BLOCK, gal_anonstyle_(L, x->style, GAL_DISPLAY_BLOCK), -1);
         i32 ab = L->nb - 1;
         x = &L->B[b];
         a->flags |= GAL_BF_ANON;

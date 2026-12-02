@@ -71,6 +71,11 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    if (!strcmp(cmd, "layout")) {
+        if (!gal_layout(d, &m)) { fprintf(stderr, "gal: layout failed\n"); return 1; }
+        ptrdiff_t n = gal_dump_layout(d, buf, sizeof buf);
+        fwrite(buf, 1, n < (ptrdiff_t)sizeof buf ? n : (ptrdiff_t)sizeof buf, stdout);
+    }
     gal_freechain(&a);
     return 0;
 }
