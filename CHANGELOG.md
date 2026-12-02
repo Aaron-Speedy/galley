@@ -156,7 +156,11 @@ The first release. Everything below is new.
   limited-quirks mode), quirky UA margins at the start of the body and
   table cells, `<html>` and `<body>` filling the viewport, percentage
   heights through auto-height blocks, `form` bottom margins, floating
-  image margins and `box-sizing` of text fields.
+  image margins and `box-sizing` of text fields; hashless hex colors
+  (`color: ff0000`) and unitless lengths in the properties the quirks
+  spec lists.
+- Popovers are hidden (with scripts off none is open) with Chromium's
+  popover defaults; `<marquee>` defaults and its size attributes.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
