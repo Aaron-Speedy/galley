@@ -243,13 +243,21 @@ static int32_t match_family(char const *fam, int generic, int weight, int italic
         FcPatternGetInteger(m, FC_SLANT, 0, &sl);
         int ok = generic || cp;
         if (!ok && fam) {
-            // the family itself, or a metric-compatible alias Chromium accepts
-            for (int k = 0; FcPatternGetString(m, FC_FAMILY, k, &got) == FcResultMatch; k++)
+            // the family itself, or a metric-compatible replacement, the
+            // only substitutes Chromium accepts (FontConfig's
+            // IsMetricCompatibleReplacement); anything else falls through
+            // to the next family and in the end to the default font
+            static char const *const alias[][2] = {
+                {"arial", "liberation sans"}, {"arial", "arimo"}, {"helvetica", "liberation sans"},
+                {"helvetica", "arimo"}, {"times new roman", "liberation serif"}, {"times new roman", "tinos"},
+                {"times", "liberation serif"}, {"times", "tinos"}, {"courier new", "liberation mono"},
+                {"courier new", "cousine"}, {"courier", "liberation mono"}, {"courier", "cousine"},
+                {"georgia", "gelasio"}, {"calibri", "carlito"}, {"cambria", "caladea"}, {0, 0} };
+            for (int k = 0; FcPatternGetString(m, FC_FAMILY, k, &got) == FcResultMatch; k++) {
                 if (!strcasecmp((char const *)got, fam)) ok = 1;
-            static char const *const alias[] = { "arial", "helvetica", "times new roman", "times",
-                "courier new", "courier", "georgia", "verdana", "tahoma", "trebuchet ms", "calibri",
-                "cambria", "segoe ui", "dejavu sans", "liberation sans", 0 };
-            for (int k = 0; !ok && alias[k]; k++) if (!strcasecmp(fam, alias[k])) ok = 1;
+                for (int a = 0; !ok && alias[a][0]; a++)
+                    if (!strcasecmp(fam, alias[a][0]) && !strcasecmp((char const *)got, alias[a][1])) ok = 1;
+            }
         }
         if (ok && file) {
             if (cp) {
