@@ -166,6 +166,26 @@ static b32 gal_attr_icase_(gal_str name)
     return 0;
 }
 
+// Pseudo-classes Chromium accepts that never match here (no scripts, no
+// media playing, no fullscreen, no view transitions).
+static b32 gal_pcnever_(gal_str name, b32 fn)
+{
+    static char const *const plain[] = {
+        "-webkit-full-screen-ancestor", "-webkit-full-screen-document", "-webkit-full-screen-controls-hidden",
+        "-webkit-drag", "picture-in-picture", "xr-overlay", "muted", "volume-locked", "seeking", "stalled",
+        "buffering", "has-slotted", "active-view-transition",
+    };
+    static char const *const func[] = { "state", "active-view-transition-type" };
+    char const *const *names = fn ? func : plain;
+    i32 count = fn ? countof(func) : countof(plain);
+    for (i32 i = 0; i < count; i++) {
+        iz n = 0;
+        while (names[i][n]) n++;
+        if (gal_strieq_(name, (gal_str){names[i], n})) return 1;
+    }
+    return 0;
+}
+
 // A compound selector at p's position [*pi, end). Simple selectors are
 // pushed in order; returns 0 if there were none. Its specificity adds to
 // *spec. A pseudo-element sets *pseudo.
@@ -173,6 +193,7 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
 {
     gal_ctoks const *ts = p->ts;
     i32 i = *pi, count = 0;
+    b32 sbar = 0;   // after ::-webkit-scrollbar* or ::selection: their states may follow
     gal_ctok const *T = ts->t;
     // type or universal, with an optional namespace prefix
     {
@@ -296,7 +317,16 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 else if (elem && gal_strieq_(name, S("placeholder"))) pe = GAL_PSEUDO_PLACEHOLDER;
                 else if (elem && (gal_strieq_(name, S("selection")) || gal_strieq_(name, S("backdrop")) ||
                                   gal_strieq_(name, S("file-selector-button")) || gal_strieq_(name, S("cue")) ||
-                                  (name.len > 1 && name.data[0] == '-'))) pe = GAL_PSEUDO_COUNT;
+                                  gal_strieq_(name, S("target-text")) || gal_strieq_(name, S("spelling-error")) ||
+                                  gal_strieq_(name, S("grammar-error")) || gal_strieq_(name, S("search-text")) ||
+                                  gal_strieq_(name, S("details-content")) || gal_strieq_(name, S("scroll-marker")) ||
+                                  gal_strieq_(name, S("scroll-marker-group")) || gal_strieq_(name, S("column")) ||
+                                  gal_strieq_(name, S("checkmark")) || gal_strieq_(name, S("picker-icon")) ||
+                                  (name.len > 1 && name.data[0] == '-'))) {
+                    pe = GAL_PSEUDO_COUNT;
+                    sbar = gal_strieq_(name, S("selection")) ||
+                           (name.len >= 17 && gal_strieq_((gal_str){name.data, 17}, S("-webkit-scrollbar")));
+                }
                 if (elem && pe < 0) { p->bad = 1; return 0; }
             } else if (elem) {
                 pe = GAL_PSEUDO_COUNT;   // ::part(), ::slotted(), ::highlight(): never match
@@ -312,8 +342,20 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             if (*pseudo) {
-                // only user-action pseudo-classes may follow a pseudo-element
-                if (!(gal_strieq_(name, S("hover")) || gal_strieq_(name, S("focus")) || gal_strieq_(name, S("active")))) {
+                // only user-action pseudo-classes may follow a pseudo-element,
+                // and Chromium's scrollbar states (:vertical, :window-inactive...)
+                // after its scrollbar parts and ::selection
+                static char const *const sbstates[] = {
+                    "horizontal", "vertical", "decrement", "increment", "start", "end", "double-button",
+                    "single-button", "no-button", "corner-present", "window-inactive", "enabled", "disabled",
+                };
+                b32 ok = gal_strieq_(name, S("hover")) || gal_strieq_(name, S("focus")) || gal_strieq_(name, S("active"));
+                for (i32 q = 0; sbar && !ok && n->type == GAL_T_IDENT && q < countof(sbstates); q++) {
+                    iz l = 0;
+                    while (sbstates[q][l]) l++;
+                    ok = gal_strieq_(name, (gal_str){sbstates[q], l});
+                }
+                if (!ok) {
                     p->bad = 1;
                     return 0;
                 }
@@ -329,6 +371,20 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             // user-agent sheet only
             if (pc == GAL_PC_INTERNAL_QUIRKS && p->d) pc = -1;
             if (pc < 0 && (gal_strieq_(name, S("matches")) || gal_strieq_(name, S("-webkit-any")))) pc = GAL_PC_IS;
+            // Chromium's prefixed aliases
+            if (pc < 0 && n->type == GAL_T_IDENT) {
+                if (gal_strieq_(name, S("-webkit-any-link"))) pc = GAL_PC_ANY_LINK;
+                else if (gal_strieq_(name, S("-webkit-autofill"))) pc = GAL_PC_AUTOFILL;
+                else if (gal_strieq_(name, S("-webkit-full-screen"))) pc = GAL_PC_FULLSCREEN;
+            }
+            if (pc < 0 && gal_pcnever_(name, n->type == GAL_T_FUNCTION)) {
+                // states Chromium knows that a page without scripts or media
+                // is never in: valid, so they do not void a selector list
+                gal_spush_(p, GAL_SS_NEVER);
+                *spec += 1u << 10;
+                i = n->type == GAL_T_FUNCTION ? (n->match > end ? end : n->match) + 1 : j + 1;
+                continue;
+            }
             if (pc < 0) {
                 // an extension's pseudo-class?
                 i32 x = gal_ext_pcfind_(p->cx, name);

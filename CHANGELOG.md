@@ -43,6 +43,11 @@ The first release. Everything below is new.
   percentage table columns, cell heights as minimums, compressible
   replaced elements, `<img width height>` aspect ratios, `<body link>`
   and `background` attributes.
+- Selectors Chromium accepts are valid and never match instead of
+  voiding their whole list: `:-webkit-autofill`, `:-webkit-full-screen`,
+  scrollbar states after `::-webkit-scrollbar-*` (`:vertical`,
+  `:decrement`...), `::target-text` and other newer pseudo-elements,
+  `:state()`; `:-webkit-any-link` is `:any-link`.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
