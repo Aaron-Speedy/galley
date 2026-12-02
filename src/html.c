@@ -3479,6 +3479,7 @@ static void gal_parse_(void *arg)
     gal_t *t = &R->t;
     gal_doc *d = gal_docnew_(t, R->cx, R->arena);
     R->doc = d;
+    gal_docreserve_(t, d, R->html.len);
     gal_hp hp, *p = &hp;
     gal_zero_(p, (iz)sizeof(*p));
     p->t = t;

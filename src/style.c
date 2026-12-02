@@ -5,7 +5,7 @@
 // The user-agent style sheet (HTML's rendering section, with the values
 // Chromium uses where they differ). Physical properties throughout, as
 // the logical ones map to them for horizontal-tb, ltr.
-static char const gal_uacss_[] =
+static char const *const gal_uacss_[] = {
     "html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form,"
     " header, hr, legend, listing, main, p, plaintext, pre, search, xmp, article, aside,"
     " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
@@ -45,7 +45,7 @@ static char const gal_uacss_[] =
     "h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold }\n"
     "hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden }\n"
     "pre, listing, xmp, plaintext { font-family: monospace; white-space: pre }\n"
-    "textarea { white-space: pre-wrap }\n"
+    "textarea { white-space: pre-wrap }\n",
     "b, strong { font-weight: bolder }\n"
     "i, cite, em, var, dfn, address { font-style: italic }\n"
     "code, kbd, samp, tt { font-family: monospace }\n"
@@ -75,7 +75,8 @@ static char const gal_uacss_[] =
     "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
     "img, video, canvas, iframe, embed, object, svg { overflow: clip }\n"
     "slot { display: contents }\n"
-    "::marker { unicode-bidi: isolate; white-space: pre; text-transform: none }\n";
+    "::marker { unicode-bidi: isolate; white-space: pre; text-transform: none }\n",
+};
 
 // A condition on rules (@media, @supports and the like), evaluated per
 // gal_style call; conditions nest through parent.
@@ -1524,8 +1525,16 @@ static void gal_compileua_job_(void *arg)
     C.R = NEW(j->t, 1, gal_ruleset);
     gal_sheetsrc src;
     gal_zero_(&src, (iz)sizeof(src));
-    src.css.data = gal_uacss_;
-    src.css.len = (iz)sizeof(gal_uacss_) - 1;
+    // the sheet is kept in pieces (C99 compilers need only accept string
+    // literals up to 4095 bytes)
+    gal_buf ua = {0, 0, 0};
+    for (i32 q = 0; q < countof(gal_uacss_); q++) {
+        iz n = 0;
+        while (gal_uacss_[q][n]) n++;
+        gal_bput_(j->t, &ua, gal_uacss_[q], n);
+    }
+    src.css.data = ua.data;
+    src.css.len = ua.len;
     src.url = S("galley:ua");
     src.origin = GAL_ORIGIN_UA;
     src.cond = -1;
@@ -1802,6 +1811,7 @@ static void gal_mergelayers_(gal_t *t, gal_sstate *st)
 static void gal_style_job_(void *arg)
 {
     gal_stylearg *A = (gal_stylearg *)arg;
+    (void)gal_compsheet_job_;   // (for tools that compile one sheet)
     gal_t *t = A->t;
     gal_doc *d = A->d;
     gal_ctx *cx = d->cx;

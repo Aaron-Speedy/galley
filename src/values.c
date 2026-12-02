@@ -108,15 +108,6 @@ static f64 gal_pow_(f64 x, f64 y)
     return gal_exp_(y * gal_log_(x));
 }
 
-static f64 gal_cbrt_(f64 x)
-{
-    if (x == 0 || gal_isnan_(x) || gal_isinf_(x)) return x;
-    f64 a = gal_fabs_(x);
-    f64 r = gal_exp_(gal_log_(a) / 3);
-    r = r - (r * r * r - a) / (3 * r * r);   // one Newton step
-    return x < 0 ? -r : r;
-}
-
 // sin and cos on [-pi/4, pi/4] by Taylor series, after reduction.
 static f64 gal_sinpoly_(f64 x)
 {
@@ -387,14 +378,6 @@ static b32 gal_vdelim_(gal_ctok const *k, char c) { return k && k->type == GAL_T
 static b32 gal_vident_(gal_ctok const *k, char const *z)
 {
     if (!k || k->type != GAL_T_IDENT) return 0;
-    iz n = 0;
-    while (z[n]) n++;
-    gal_str s = {z, n};
-    return gal_strieq_(k->s, s);
-}
-static b32 gal_vfunc_(gal_ctok const *k, char const *z)
-{
-    if (!k || k->type != GAL_T_FUNCTION) return 0;
     iz n = 0;
     while (z[n]) n++;
     gal_str s = {z, n};

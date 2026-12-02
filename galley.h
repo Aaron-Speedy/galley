@@ -2091,24 +2091,6 @@ static gal_atom gal_intern_(gal_t *t, gal_doc *d, gal_str s)
     return gal_atoms_add_(t, A, s, h);
 }
 
-// The atom of a name with ASCII letters lowered.
-static gal_atom gal_internlower_(gal_t *t, gal_doc *d, gal_str s)
-{
-    char tmp[64];
-    if (s.len <= (iz)sizeof(tmp)) {
-        b32 up = 0;
-        for (iz i = 0; i < s.len; i++) up |= s.data[i] >= 'A' && s.data[i] <= 'Z';
-        if (!up) return gal_intern_(t, d, s);
-        for (iz i = 0; i < s.len; i++) tmp[i] = (char)gal_lower_((u8)s.data[i]);
-        gal_str l = {tmp, s.len};
-        return gal_intern_(t, d, l);
-    }
-    char *p = NEWRAW(t, s.len, char);
-    for (iz i = 0; i < s.len; i++) p[i] = (char)gal_lower_((u8)s.data[i]);
-    gal_str l = {p, s.len};
-    return gal_intern_(t, d, l);
-}
-
 gal_atom gal_atom_find(gal_doc *d, gal_str s)
 {
     if (!d) return 0;
@@ -2159,8 +2141,31 @@ static i32 gal_nodenew_(gal_t *t, gal_doc *d, i32 type)
 {
     if (d->nnodes >= GAL_MAX_NODES) gal_oom_(t);
     gal_node *n = PUSH(t, d->nodes, d->nnodes, d->x->nodecap);
+    gal_zero_(n, (iz)sizeof(*n));   // reserved space is not zeroed
     n->type = (u8)type;
     return (i32)(n - d->nodes);
+}
+
+// Reserve room for about the nodes and attributes a source of len bytes
+// makes (one node per 24 bytes, one attribute per 48), so the arrays
+// rarely move while parsing. The room is not zeroed.
+static void gal_docreserve_(gal_t *t, gal_doc *d, iz len)
+{
+    iz nn = len / 24 + 64, na = len / 48 + 16;
+    if (nn > GAL_MAX_NODES) nn = GAL_MAX_NODES;
+    if (na > 1 << 26) na = 1 << 26;
+    if (nn > d->x->nodecap) {
+        gal_node *v = NEWRAW(t, nn, gal_node);
+        gal_cpy_(v, d->nodes, (iz)d->nnodes * (iz)sizeof(gal_node));
+        d->nodes = v;
+        d->x->nodecap = (i32)nn;
+    }
+    if (na > d->x->attrcap) {
+        gal_attr *v = NEWRAW(t, na, gal_attr);
+        gal_cpy_(v, d->attrs, (iz)d->nattrs * (iz)sizeof(gal_attr));
+        d->attrs = v;
+        d->x->attrcap = (i32)na;
+    }
 }
 
 // Unlink node c from its parent.
@@ -7511,6 +7516,7 @@ static void gal_parse_(void *arg)
     gal_t *t = &R->t;
     gal_doc *d = gal_docnew_(t, R->cx, R->arena);
     R->doc = d;
+    gal_docreserve_(t, d, R->html.len);
     gal_hp hp, *p = &hp;
     gal_zero_(p, (iz)sizeof(*p));
     p->t = t;
@@ -7641,7 +7647,6 @@ typedef struct {
     gal_ctok *tok;  i32 ntok, ctok;
 } gal_ctz;
 
-static b32 gal_cnl_(i32 c) { return c == '\n'; }   // input is preprocessed
 static b32 gal_cws_(i32 c) { return c == ' ' || c == '\t' || c == '\n'; }
 static b32 gal_cnamestart_(i32 c) { return gal_isalpha_(c) || c == '_' || c >= 0x80; }
 static b32 gal_cname_(i32 c) { return gal_cnamestart_(c) || gal_isdigit_(c) || c == '-'; }
@@ -7945,7 +7950,6 @@ static b32 gal_curange_(gal_ctz *z, iz pos)
         }
     }
     gal_ctok *t = gal_ctpush_(z, GAL_T_URANGE, pos);
-    if (hi > 0x10ffff && lo <= 0x10ffff) hi = hi;   // as written; consumers clamp
     t->num = lo;
     t->match = (i32)(hi > 0x7fffffff ? 0x7fffffff : hi);
     return 1;
@@ -8609,15 +8613,6 @@ static f64 gal_pow_(f64 x, f64 y)
     return gal_exp_(y * gal_log_(x));
 }
 
-static f64 gal_cbrt_(f64 x)
-{
-    if (x == 0 || gal_isnan_(x) || gal_isinf_(x)) return x;
-    f64 a = gal_fabs_(x);
-    f64 r = gal_exp_(gal_log_(a) / 3);
-    r = r - (r * r * r - a) / (3 * r * r);   // one Newton step
-    return x < 0 ? -r : r;
-}
-
 // sin and cos on [-pi/4, pi/4] by Taylor series, after reduction.
 static f64 gal_sinpoly_(f64 x)
 {
@@ -8888,14 +8883,6 @@ static b32 gal_vdelim_(gal_ctok const *k, char c) { return k && k->type == GAL_T
 static b32 gal_vident_(gal_ctok const *k, char const *z)
 {
     if (!k || k->type != GAL_T_IDENT) return 0;
-    iz n = 0;
-    while (z[n]) n++;
-    gal_str s = {z, n};
-    return gal_strieq_(k->s, s);
-}
-static b32 gal_vfunc_(gal_ctok const *k, char const *z)
-{
-    if (!k || k->type != GAL_T_FUNCTION) return 0;
     iz n = 0;
     while (z[n]) n++;
     gal_str s = {z, n};
@@ -14595,7 +14582,7 @@ static b32 gal_typedvalue_(gal_cc *c, gal_str syntax, gal_str text, gal_buf *out
 // The user-agent style sheet (HTML's rendering section, with the values
 // Chromium uses where they differ). Physical properties throughout, as
 // the logical ones map to them for horizontal-tb, ltr.
-static char const gal_uacss_[] =
+static char const *const gal_uacss_[] = {
     "html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form,"
     " header, hr, legend, listing, main, p, plaintext, pre, search, xmp, article, aside,"
     " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
@@ -14635,7 +14622,7 @@ static char const gal_uacss_[] =
     "h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold }\n"
     "hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden }\n"
     "pre, listing, xmp, plaintext { font-family: monospace; white-space: pre }\n"
-    "textarea { white-space: pre-wrap }\n"
+    "textarea { white-space: pre-wrap }\n",
     "b, strong { font-weight: bolder }\n"
     "i, cite, em, var, dfn, address { font-style: italic }\n"
     "code, kbd, samp, tt { font-family: monospace }\n"
@@ -14665,7 +14652,8 @@ static char const gal_uacss_[] =
     "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
     "img, video, canvas, iframe, embed, object, svg { overflow: clip }\n"
     "slot { display: contents }\n"
-    "::marker { unicode-bidi: isolate; white-space: pre; text-transform: none }\n";
+    "::marker { unicode-bidi: isolate; white-space: pre; text-transform: none }\n",
+};
 
 // A condition on rules (@media, @supports and the like), evaluated per
 // gal_style call; conditions nest through parent.
@@ -16114,8 +16102,16 @@ static void gal_compileua_job_(void *arg)
     C.R = NEW(j->t, 1, gal_ruleset);
     gal_sheetsrc src;
     gal_zero_(&src, (iz)sizeof(src));
-    src.css.data = gal_uacss_;
-    src.css.len = (iz)sizeof(gal_uacss_) - 1;
+    // the sheet is kept in pieces (C99 compilers need only accept string
+    // literals up to 4095 bytes)
+    gal_buf ua = {0, 0, 0};
+    for (i32 q = 0; q < countof(gal_uacss_); q++) {
+        iz n = 0;
+        while (gal_uacss_[q][n]) n++;
+        gal_bput_(j->t, &ua, gal_uacss_[q], n);
+    }
+    src.css.data = ua.data;
+    src.css.len = ua.len;
     src.url = S("galley:ua");
     src.origin = GAL_ORIGIN_UA;
     src.cond = -1;
@@ -16392,6 +16388,7 @@ static void gal_mergelayers_(gal_t *t, gal_sstate *st)
 static void gal_style_job_(void *arg)
 {
     gal_stylearg *A = (gal_stylearg *)arg;
+    (void)gal_compsheet_job_;   // (for tools that compile one sheet)
     gal_t *t = A->t;
     gal_doc *d = A->d;
     gal_ctx *cx = d->cx;
@@ -17017,6 +17014,7 @@ typedef struct {
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
+typedef struct { b32 valid; i32 font; f32 size; gal_metrics m; } gal_mcache;
 
 struct gal_lctx {
     gal_t *t;
@@ -17032,6 +17030,7 @@ struct gal_lctx {
     gal_run *rn; i32 nrn, crn;
     i32 *abs; i32 nabs, cabs;   // out-of-flow boxes waiting for their containing block
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
+    gal_mcache mcache[64];      // font metrics by (font, size)
     b32 hasscratch;
     gal_wstate *unused;
     f32 icbw, icbh;
@@ -18116,6 +18115,33 @@ static f32 gal_boxsize_(gal_box const *x, gal_len const *l, f32 basis, b32 horiz
 
 static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw);
 static f32 gal_clamph_(gal_box const *x, f32 h, f32 cbh);
+static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+
+// A width property's border-box size, with the sizing keywords resolved:
+// min-content, max-content, fit-content (against avail, the space for the
+// margin box) and stretch. -1 for auto and for what is not definite.
+static f32 gal_wsize_(gal_L *L, i32 b, gal_len const *l, f32 cbw, f32 avail)
+{
+    gal_box *x = &L->B[b];
+    switch (l->kind) {
+    case GAL_L_MIN_CONTENT: case GAL_L_MAX_CONTENT: case GAL_L_FIT_CONTENT: case GAL_L_STRETCH: {
+        f32 mn, mx;
+        gal_intrinsic_(L, b, &mn, &mx);
+        if (L->X[b].hasintr & 1) { mn = L->X[b].cminc; mx = L->X[b].cmaxc; }
+        f32 av = avail - x->margin[1] - x->margin[3];
+        if (l->kind == GAL_L_MIN_CONTENT) return mn;
+        if (l->kind == GAL_L_MAX_CONTENT) return mx;
+        if (l->kind == GAL_L_STRETCH) return av > gal_pbh_(x) ? av : gal_pbh_(x);
+        if (l->hasarg) {
+            f32 cap = gal_len_resolve(l, cbw, 0) + (x->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? gal_pbh_(x) : 0);
+            if (av > cap) av = cap;
+        }
+        f32 w = mx < av ? mx : av;
+        return w < mn ? mn : w;
+    }
+    }
+    return gal_boxsize_(x, l, cbw, 1);
+}
 
 static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c);
@@ -18187,9 +18213,19 @@ static void gal_ifcitems_(gal_L *L, i32 b)
 // Font metrics of a box's style, cached on nothing (the host is asked).
 static void gal_boxmetrics_(gal_L *L, gal_cstyle const *s, f32 *a, f32 *d, f32 *lh)
 {
+    // a small direct-mapped cache of the host's answers by (font, size)
+    u32 h = ((u32)s->font * 2654435761u) ^ (u32)(s->font_size * 64);
+    gal_mcache *e = &L->mcache[(h ^ h >> 13) & 63];
     gal_metrics m;
-    gal_zero_(&m, (iz)sizeof(m));
-    gal_hostmetrics_(L->cx, s->font, s->font_size, &m);
+    if (e->valid && e->font == s->font && e->size == s->font_size) m = e->m;
+    else {
+        gal_zero_(&m, (iz)sizeof(m));
+        gal_hostmetrics_(L->cx, s->font, s->font_size, &m);
+        e->valid = 1;
+        e->font = s->font;
+        e->size = s->font_size;
+        e->m = m;
+    }
     *a = m.ascent;
     *d = m.descent;
     if (s->line_height.kind == GAL_L_LEN) *lh = s->line_height_isnum ? s->line_height_num * s->font_size : s->line_height.px;
@@ -19151,15 +19187,8 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     gal_cstyle const *s = x->style;
     gal_edges_(x, cbw);
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
-    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
-    if (s->width.kind == GAL_L_FIT_CONTENT || s->width.kind == GAL_L_MIN_CONTENT || s->width.kind == GAL_L_MAX_CONTENT) {
-        f32 mn, mx;
-        gal_intrinsic_(L, b, &mn, &mx);
-        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
-        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
-        else { f32 av = avail - x->margin[1] - x->margin[3]; w = mx < av ? mx : av; if (w < mn) w = mn; }
-    }
     if (w < 0) {
         if (shrink) {
             f32 mn, mx;
@@ -19189,19 +19218,9 @@ static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw)
 {
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
-    f32 mx = gal_boxsize_(x, &s->max_width, cbw, 1);
-    if (s->max_width.kind == GAL_L_MIN_CONTENT || s->max_width.kind == GAL_L_MAX_CONTENT || s->max_width.kind == GAL_L_FIT_CONTENT) {
-        f32 a, c;
-        gal_intrinsic_(L, b, &a, &c);
-        mx = s->max_width.kind == GAL_L_MIN_CONTENT ? a : c;
-    }
+    f32 mx = gal_wsize_(L, b, &s->max_width, cbw, cbw);
     if (mx >= 0 && w > mx) w = mx;
-    f32 mn = gal_boxsize_(x, &s->min_width, cbw, 1);
-    if (s->min_width.kind == GAL_L_MIN_CONTENT || s->min_width.kind == GAL_L_MAX_CONTENT || s->min_width.kind == GAL_L_FIT_CONTENT) {
-        f32 a, c;
-        gal_intrinsic_(L, b, &a, &c);
-        mn = s->min_width.kind == GAL_L_MAX_CONTENT ? c : a;
-    }
+    f32 mn = gal_wsize_(L, b, &s->min_width, cbw, cbw);
     if (mn >= 0 && w < mn) w = mn;
     if (w < gal_pbh_(x)) w = gal_pbh_(x);
     return w;
@@ -19225,18 +19244,13 @@ static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
     gal_edges_(x, cbw);
-    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     if (w < 0) {
         f32 mn, mx;
         gal_intrinsic_(L, b, &mn, &mx);
-        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
-        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
-        else {
-            f32 av = avail - x->margin[1] - x->margin[3];
-            w = mx < av ? mx : av;
-            if (w < mn) w = mn;
-        }
-        if (s->width.kind == GAL_L_STRETCH) w = avail - x->margin[1] - x->margin[3];
+        f32 av = avail - x->margin[1] - x->margin[3];
+        w = mx < av ? mx : av;
+        if (w < mn) w = mn;
     }
     x->w = gal_clampw_(L, b, w, cbw);
     L->X[b].wset = 1;
@@ -20587,7 +20601,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_len const *fb = &ys->flex_basis;
         f32 base = -1;
         if (fb->kind != GAL_L_AUTO && fb->kind != GAL_L_CONTENT) base = gal_boxsize_(y, fb, mbasis, row);
-        if (base < 0 && fb->kind == GAL_L_AUTO) base = gal_boxsize_(y, row ? &ys->width : &ys->height, mbasis, row);
+        if (base < 0 && fb->kind == GAL_L_AUTO) base = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
         if (base < 0 && !row && fb->kind == GAL_L_AUTO && ys->aspect_ratio > 0 && !ys->aspect_auto) {
             f32 wv = gal_boxsize_(y, &ys->width, cw, 1);
             if (wv >= 0) base = wv / ys->aspect_ratio;
@@ -20625,8 +20639,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         // min and max main sizes; min auto is the content-based minimum
         gal_len const *mnl = row ? &ys->min_width : &ys->min_height;
         gal_len const *mxl = row ? &ys->max_width : &ys->max_height;
-        f32 mx = gal_boxsize_(y, mxl, mbasis, row);
-        f32 mn = gal_boxsize_(y, mnl, mbasis, row);
+        f32 mx = row ? gal_wsize_(L, f->box, mxl, cw, cw) : gal_boxsize_(y, mxl, mbasis, 0);
+        f32 mn = row ? gal_wsize_(L, f->box, mnl, cw, cw) : gal_boxsize_(y, mnl, mbasis, 0);
         if (mnl->kind == GAL_L_AUTO && !(y->flags & GAL_BF_SCROLL)) {
             f32 content;
             if (row) {
@@ -20648,7 +20662,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     content = L->B[f->box].h;
                 }
             }
-            f32 spec = gal_boxsize_(y, row ? &ys->width : &ys->height, mbasis, row);
+            f32 spec = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
             if (spec >= 0 && spec < content) content = spec;
             if (mx >= 0 && content > mx) content = mx;
             mn = content;
@@ -20781,7 +20795,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             f->cross = L->B[f->box].h;
             f->base_line = L->B[f->box].baseline >= 0 ? f->cstart + L->B[f->box].baseline : f->cstart + f->cross + f->cend;
         } else {
-            f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
+            f32 iw = gal_wsize_(L, f->box, &ys->width, cw, cw);
             if (iw < 0) {
                 if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend) iw = cw - f->cstart - f->cend;
                 else {
@@ -21734,14 +21748,6 @@ static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 // Layout: tables (CSS 2.1 section 17, with the automatic layout most
 // browsers share)
 // ----------------------------------------------------------------------
-
-static b32 gal_istablepart_(i32 d)
-{
-    return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP ||
-           d == GAL_DISPLAY_TABLE_FOOTER_GROUP || d == GAL_DISPLAY_TABLE_ROW ||
-           d == GAL_DISPLAY_TABLE_CELL || d == GAL_DISPLAY_TABLE_COLUMN ||
-           d == GAL_DISPLAY_TABLE_COLUMN_GROUP || d == GAL_DISPLAY_TABLE_CAPTION;
-}
 static b32 gal_isrowgroup_(i32 d)
 {
     return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP || d == GAL_DISPLAY_TABLE_FOOTER_GROUP;

@@ -59,6 +59,7 @@ typedef struct {
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
+typedef struct { b32 valid; i32 font; f32 size; gal_metrics m; } gal_mcache;
 
 struct gal_lctx {
     gal_t *t;
@@ -74,6 +75,7 @@ struct gal_lctx {
     gal_run *rn; i32 nrn, crn;
     i32 *abs; i32 nabs, cabs;   // out-of-flow boxes waiting for their containing block
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
+    gal_mcache mcache[64];      // font metrics by (font, size)
     b32 hasscratch;
     gal_wstate *unused;
     f32 icbw, icbh;

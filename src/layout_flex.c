@@ -117,7 +117,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_len const *fb = &ys->flex_basis;
         f32 base = -1;
         if (fb->kind != GAL_L_AUTO && fb->kind != GAL_L_CONTENT) base = gal_boxsize_(y, fb, mbasis, row);
-        if (base < 0 && fb->kind == GAL_L_AUTO) base = gal_boxsize_(y, row ? &ys->width : &ys->height, mbasis, row);
+        if (base < 0 && fb->kind == GAL_L_AUTO) base = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
         if (base < 0 && !row && fb->kind == GAL_L_AUTO && ys->aspect_ratio > 0 && !ys->aspect_auto) {
             f32 wv = gal_boxsize_(y, &ys->width, cw, 1);
             if (wv >= 0) base = wv / ys->aspect_ratio;
@@ -155,8 +155,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         // min and max main sizes; min auto is the content-based minimum
         gal_len const *mnl = row ? &ys->min_width : &ys->min_height;
         gal_len const *mxl = row ? &ys->max_width : &ys->max_height;
-        f32 mx = gal_boxsize_(y, mxl, mbasis, row);
-        f32 mn = gal_boxsize_(y, mnl, mbasis, row);
+        f32 mx = row ? gal_wsize_(L, f->box, mxl, cw, cw) : gal_boxsize_(y, mxl, mbasis, 0);
+        f32 mn = row ? gal_wsize_(L, f->box, mnl, cw, cw) : gal_boxsize_(y, mnl, mbasis, 0);
         if (mnl->kind == GAL_L_AUTO && !(y->flags & GAL_BF_SCROLL)) {
             f32 content;
             if (row) {
@@ -178,7 +178,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     content = L->B[f->box].h;
                 }
             }
-            f32 spec = gal_boxsize_(y, row ? &ys->width : &ys->height, mbasis, row);
+            f32 spec = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
             if (spec >= 0 && spec < content) content = spec;
             if (mx >= 0 && content > mx) content = mx;
             mn = content;
@@ -311,7 +311,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             f->cross = L->B[f->box].h;
             f->base_line = L->B[f->box].baseline >= 0 ? f->cstart + L->B[f->box].baseline : f->cstart + f->cross + f->cend;
         } else {
-            f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
+            f32 iw = gal_wsize_(L, f->box, &ys->width, cw, cw);
             if (iw < 0) {
                 if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend) iw = cw - f->cstart - f->cend;
                 else {

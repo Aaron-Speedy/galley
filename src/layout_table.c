@@ -2,14 +2,6 @@
 // Layout: tables (CSS 2.1 section 17, with the automatic layout most
 // browsers share)
 // ----------------------------------------------------------------------
-
-static b32 gal_istablepart_(i32 d)
-{
-    return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP ||
-           d == GAL_DISPLAY_TABLE_FOOTER_GROUP || d == GAL_DISPLAY_TABLE_ROW ||
-           d == GAL_DISPLAY_TABLE_CELL || d == GAL_DISPLAY_TABLE_COLUMN ||
-           d == GAL_DISPLAY_TABLE_COLUMN_GROUP || d == GAL_DISPLAY_TABLE_CAPTION;
-}
 static b32 gal_isrowgroup_(i32 d)
 {
     return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP || d == GAL_DISPLAY_TABLE_FOOTER_GROUP;

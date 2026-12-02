@@ -160,6 +160,33 @@ static f32 gal_boxsize_(gal_box const *x, gal_len const *l, f32 basis, b32 horiz
 
 static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw);
 static f32 gal_clamph_(gal_box const *x, f32 h, f32 cbh);
+static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+
+// A width property's border-box size, with the sizing keywords resolved:
+// min-content, max-content, fit-content (against avail, the space for the
+// margin box) and stretch. -1 for auto and for what is not definite.
+static f32 gal_wsize_(gal_L *L, i32 b, gal_len const *l, f32 cbw, f32 avail)
+{
+    gal_box *x = &L->B[b];
+    switch (l->kind) {
+    case GAL_L_MIN_CONTENT: case GAL_L_MAX_CONTENT: case GAL_L_FIT_CONTENT: case GAL_L_STRETCH: {
+        f32 mn, mx;
+        gal_intrinsic_(L, b, &mn, &mx);
+        if (L->X[b].hasintr & 1) { mn = L->X[b].cminc; mx = L->X[b].cmaxc; }
+        f32 av = avail - x->margin[1] - x->margin[3];
+        if (l->kind == GAL_L_MIN_CONTENT) return mn;
+        if (l->kind == GAL_L_MAX_CONTENT) return mx;
+        if (l->kind == GAL_L_STRETCH) return av > gal_pbh_(x) ? av : gal_pbh_(x);
+        if (l->hasarg) {
+            f32 cap = gal_len_resolve(l, cbw, 0) + (x->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? gal_pbh_(x) : 0);
+            if (av > cap) av = cap;
+        }
+        f32 w = mx < av ? mx : av;
+        return w < mn ? mn : w;
+    }
+    }
+    return gal_boxsize_(x, l, cbw, 1);
+}
 
 static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c);
@@ -231,9 +258,19 @@ static void gal_ifcitems_(gal_L *L, i32 b)
 // Font metrics of a box's style, cached on nothing (the host is asked).
 static void gal_boxmetrics_(gal_L *L, gal_cstyle const *s, f32 *a, f32 *d, f32 *lh)
 {
+    // a small direct-mapped cache of the host's answers by (font, size)
+    u32 h = ((u32)s->font * 2654435761u) ^ (u32)(s->font_size * 64);
+    gal_mcache *e = &L->mcache[(h ^ h >> 13) & 63];
     gal_metrics m;
-    gal_zero_(&m, (iz)sizeof(m));
-    gal_hostmetrics_(L->cx, s->font, s->font_size, &m);
+    if (e->valid && e->font == s->font && e->size == s->font_size) m = e->m;
+    else {
+        gal_zero_(&m, (iz)sizeof(m));
+        gal_hostmetrics_(L->cx, s->font, s->font_size, &m);
+        e->valid = 1;
+        e->font = s->font;
+        e->size = s->font_size;
+        e->m = m;
+    }
     *a = m.ascent;
     *d = m.descent;
     if (s->line_height.kind == GAL_L_LEN) *lh = s->line_height_isnum ? s->line_height_num * s->font_size : s->line_height.px;
@@ -1195,15 +1232,8 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     gal_cstyle const *s = x->style;
     gal_edges_(x, cbw);
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
-    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
-    if (s->width.kind == GAL_L_FIT_CONTENT || s->width.kind == GAL_L_MIN_CONTENT || s->width.kind == GAL_L_MAX_CONTENT) {
-        f32 mn, mx;
-        gal_intrinsic_(L, b, &mn, &mx);
-        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
-        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
-        else { f32 av = avail - x->margin[1] - x->margin[3]; w = mx < av ? mx : av; if (w < mn) w = mn; }
-    }
     if (w < 0) {
         if (shrink) {
             f32 mn, mx;
@@ -1233,19 +1263,9 @@ static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw)
 {
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
-    f32 mx = gal_boxsize_(x, &s->max_width, cbw, 1);
-    if (s->max_width.kind == GAL_L_MIN_CONTENT || s->max_width.kind == GAL_L_MAX_CONTENT || s->max_width.kind == GAL_L_FIT_CONTENT) {
-        f32 a, c;
-        gal_intrinsic_(L, b, &a, &c);
-        mx = s->max_width.kind == GAL_L_MIN_CONTENT ? a : c;
-    }
+    f32 mx = gal_wsize_(L, b, &s->max_width, cbw, cbw);
     if (mx >= 0 && w > mx) w = mx;
-    f32 mn = gal_boxsize_(x, &s->min_width, cbw, 1);
-    if (s->min_width.kind == GAL_L_MIN_CONTENT || s->min_width.kind == GAL_L_MAX_CONTENT || s->min_width.kind == GAL_L_FIT_CONTENT) {
-        f32 a, c;
-        gal_intrinsic_(L, b, &a, &c);
-        mn = s->min_width.kind == GAL_L_MAX_CONTENT ? c : a;
-    }
+    f32 mn = gal_wsize_(L, b, &s->min_width, cbw, cbw);
     if (mn >= 0 && w < mn) w = mn;
     if (w < gal_pbh_(x)) w = gal_pbh_(x);
     return w;
@@ -1269,18 +1289,13 @@ static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
     gal_edges_(x, cbw);
-    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     if (w < 0) {
         f32 mn, mx;
         gal_intrinsic_(L, b, &mn, &mx);
-        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
-        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
-        else {
-            f32 av = avail - x->margin[1] - x->margin[3];
-            w = mx < av ? mx : av;
-            if (w < mn) w = mn;
-        }
-        if (s->width.kind == GAL_L_STRETCH) w = avail - x->margin[1] - x->margin[3];
+        f32 av = avail - x->margin[1] - x->margin[3];
+        w = mx < av ? mx : av;
+        if (w < mn) w = mn;
     }
     x->w = gal_clampw_(L, b, w, cbw);
     L->X[b].wset = 1;

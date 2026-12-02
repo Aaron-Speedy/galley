@@ -10,7 +10,6 @@ typedef struct {
     gal_ctok *tok;  i32 ntok, ctok;
 } gal_ctz;
 
-static b32 gal_cnl_(i32 c) { return c == '\n'; }   // input is preprocessed
 static b32 gal_cws_(i32 c) { return c == ' ' || c == '\t' || c == '\n'; }
 static b32 gal_cnamestart_(i32 c) { return gal_isalpha_(c) || c == '_' || c >= 0x80; }
 static b32 gal_cname_(i32 c) { return gal_cnamestart_(c) || gal_isdigit_(c) || c == '-'; }
@@ -314,7 +313,6 @@ static b32 gal_curange_(gal_ctz *z, iz pos)
         }
     }
     gal_ctok *t = gal_ctpush_(z, GAL_T_URANGE, pos);
-    if (hi > 0x10ffff && lo <= 0x10ffff) hi = hi;   // as written; consumers clamp
     t->num = lo;
     t->match = (i32)(hi > 0x7fffffff ? 0x7fffffff : hi);
     return 1;

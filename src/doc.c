@@ -155,24 +155,6 @@ static gal_atom gal_intern_(gal_t *t, gal_doc *d, gal_str s)
     return gal_atoms_add_(t, A, s, h);
 }
 
-// The atom of a name with ASCII letters lowered.
-static gal_atom gal_internlower_(gal_t *t, gal_doc *d, gal_str s)
-{
-    char tmp[64];
-    if (s.len <= (iz)sizeof(tmp)) {
-        b32 up = 0;
-        for (iz i = 0; i < s.len; i++) up |= s.data[i] >= 'A' && s.data[i] <= 'Z';
-        if (!up) return gal_intern_(t, d, s);
-        for (iz i = 0; i < s.len; i++) tmp[i] = (char)gal_lower_((u8)s.data[i]);
-        gal_str l = {tmp, s.len};
-        return gal_intern_(t, d, l);
-    }
-    char *p = NEWRAW(t, s.len, char);
-    for (iz i = 0; i < s.len; i++) p[i] = (char)gal_lower_((u8)s.data[i]);
-    gal_str l = {p, s.len};
-    return gal_intern_(t, d, l);
-}
-
 gal_atom gal_atom_find(gal_doc *d, gal_str s)
 {
     if (!d) return 0;
@@ -223,8 +205,31 @@ static i32 gal_nodenew_(gal_t *t, gal_doc *d, i32 type)
 {
     if (d->nnodes >= GAL_MAX_NODES) gal_oom_(t);
     gal_node *n = PUSH(t, d->nodes, d->nnodes, d->x->nodecap);
+    gal_zero_(n, (iz)sizeof(*n));   // reserved space is not zeroed
     n->type = (u8)type;
     return (i32)(n - d->nodes);
+}
+
+// Reserve room for about the nodes and attributes a source of len bytes
+// makes (one node per 24 bytes, one attribute per 48), so the arrays
+// rarely move while parsing. The room is not zeroed.
+static void gal_docreserve_(gal_t *t, gal_doc *d, iz len)
+{
+    iz nn = len / 24 + 64, na = len / 48 + 16;
+    if (nn > GAL_MAX_NODES) nn = GAL_MAX_NODES;
+    if (na > 1 << 26) na = 1 << 26;
+    if (nn > d->x->nodecap) {
+        gal_node *v = NEWRAW(t, nn, gal_node);
+        gal_cpy_(v, d->nodes, (iz)d->nnodes * (iz)sizeof(gal_node));
+        d->nodes = v;
+        d->x->nodecap = (i32)nn;
+    }
+    if (na > d->x->attrcap) {
+        gal_attr *v = NEWRAW(t, na, gal_attr);
+        gal_cpy_(v, d->attrs, (iz)d->nattrs * (iz)sizeof(gal_attr));
+        d->attrs = v;
+        d->x->attrcap = (i32)na;
+    }
 }
 
 // Unlink node c from its parent.
