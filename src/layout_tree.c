@@ -63,6 +63,8 @@ typedef struct {
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
+// A piece of a block split across columns, relative to its first piece.
+typedef struct { i32 mc, box; f32 dx, dy, w, h; } gal_bpiece;
 typedef struct { b32 valid; i32 font; f32 size; gal_metrics m; } gal_mcache;
 
 struct gal_lctx {
@@ -78,6 +80,7 @@ struct gal_lctx {
     gal_frag *fr; i32 nfr, cfr;
     gal_run *rn; i32 nrn, crn;
     gal_colrule *cr; i32 ncr, ccr;   // column rules
+    gal_bpiece *bp; i32 nbp, cbp;    // pieces of blocks split across columns
     i32 *abs; i32 nabs, cabs;   // out-of-flow boxes waiting for their containing block
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
     gal_mcache mcache[64];      // font metrics by (font, size)

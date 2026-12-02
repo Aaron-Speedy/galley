@@ -44,7 +44,8 @@ struct gal_box {
     uint8_t pseudo;        // GAL_PSEUDO_ for generated content
     uint16_t flags;        // GAL_BF_
     gal_cstyle const *style;
-    float x, y, w, h;      // the border box
+    float x, y, w, h;      // the border box (for a box in fragments,
+                           // their union, as getBoundingClientRect)
     float margin[4];       // used margins, top right bottom left
     float border[4];
     float padding[4];
@@ -53,7 +54,10 @@ struct gal_box {
     float baseline;        // first baseline, from the top of the border
                            // box (-1: none)
     int32_t line, nlines;  // its line boxes (block containers), in doc->lines
-    int32_t frag, nfrags;  // inline boxes: fragments, in doc->frags
+    int32_t frag, nfrags;  // fragments, in doc->frags: an inline box's
+                           // pieces on its lines; a block split across
+                           // columns (multicol), its piece in each column
+                           // (else 0: the box is one piece)
     int32_t run, nruns;    // text, br and markers: runs, in doc->runs
 };
 
@@ -64,10 +68,13 @@ typedef struct gal_line {
     float baseline;        // from the top of the page
 } gal_line;
 
-// One piece of an inline box on one line.
+// One piece of an inline box on one line, or of a block box in one
+// column. A block's pieces are its border box cut at the column breaks:
+// paint its top border and padding on the first only, the bottom ones on
+// the last only (box-decoration-break: slice).
 typedef struct gal_frag {
-    int32_t box, line;
-    float x, y, w, h;      // its border box on that line
+    int32_t box, line;     // line: -1 for a block's piece
+    float x, y, w, h;      // its border box on that line (or in that column)
 } gal_frag;
 
 // A run of text on one line: part of one text node (or generated text).

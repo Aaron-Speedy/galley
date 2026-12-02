@@ -1,0 +1,26 @@
+<!doctype html>
+<title>multicol/breaks: break-before/after/inside, orphans, widows, set heights, tables, flex, grid</title>
+<link rel=stylesheet href=../ahem.css>
+<style>
+body { margin: 8px; font-size: 10px }
+.mc { width: 320px; margin-bottom: 10px; column-count: 3; column-gap: 10px }
+p { margin: 0 }
+.col { break-before: column }
+.aft { break-after: column }
+.av { break-inside: avoid; background: #ddd }
+.o1 { orphans: 1; widows: 1 }
+.o3 { orphans: 3; widows: 3 }
+.h { height: 45px; background: #ccc; border: 1px solid }
+table { border-spacing: 0 }
+td { padding: 0; height: 10px }
+.fx { display: flex; flex-direction: column }
+.gr { display: grid; grid-template-columns: 1fr 1fr }
+</style>
+<div class=mc><p>X X</p><p class=col>X</p><p>XX</p><p class=aft>X</p><p>X X X</p></div>
+<div class=mc><p>X</p><p class=av>X X X X X X X X X X X X</p><p>X X</p></div>
+<div class=mc><p class=o1>X X X X X X X X X X X X X X X X X X X X</p></div>
+<div class=mc><p class=o3>X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X X</p></div>
+<div class=mc><div class=h>X</div><div class=h></div><div class=h>X</div></div>
+<div class=mc><table><tr><td>X<tr><td>XX<tr><td>X<tr><td>XX<tr><td>X<tr><td>XX</table></div>
+<div class=mc><div class=fx><div>X</div><div>XX</div><div>X X X X X X</div><div>X</div><div>XX</div></div></div>
+<div class=mc><div class=gr><div>X</div><div>X</div><div>XX</div><div>X X X X</div><div>X</div><div>X</div><div>XX</div><div>X</div></div></div>

@@ -66,19 +66,53 @@ static void gal_mcintrinsic_(gal_L *L, i32 b, f32 *mn, f32 *mx)
     *mx = *mx * n + gap * (n - 1);
 }
 
-// A piece that may not split: its top and bottom in the flow thread
-// (from the container's border box top), and for lines their index in
-// their block and the block's line count (orphans and widows).
-typedef struct { f32 y0, y1, m; i32 li, nl; } gal_mcatom;   // m: margin after it
+// A piece that may not split (except GAL_MCA_SPACE): its top and bottom in
+// the flow thread (from the container's border box top), the margin after
+// it, and for lines their index in their block, the block's line count
+// and its orphans and widows.
+enum {
+    GAL_MCA_FORCE = 1,   // a forced break before it (break-before/-after)
+    GAL_MCA_AVOID = 2,   // no break before it if avoidable
+    GAL_MCA_SPACE = 4,   // empty space (of a block with a set height): it
+                         // may break anywhere
+};
+typedef struct { f32 y0, y1, m; i32 li, nl; u16 orph, wid; u8 fl, pad[3]; } gal_mcatom;
 
 // Is box c cut between its children or lines (else it moves whole)?
 static b32 gal_mcsplits_(gal_L *L, i32 c)
 {
     gal_box const *y = &L->B[c];
-    if (y->kind != GAL_BOX_BLOCK || L->X[c].replaced) return 0;
+    gal_cstyle const *s = y->style;
+    if (L->X[c].replaced || !s) return 0;
     if (y->flags & (GAL_BF_INLINE | GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_SCROLL)) return 0;
-    if (y->style->ntransform || gal_ismulticol_(L, c)) return 0;
-    return 1;
+    if (s->ntransform) return 0;
+    i32 bi = s->break_inside;
+    if (bi == GAL_BREAK_AVOID || bi == GAL_BREAK_AVOID_COLUMN || bi == GAL_BREAK_AVOID_PAGE) return 0;
+    if (y->kind == GAL_BOX_BLOCK) return !gal_ismulticol_(L, c);
+    // tables break between rows; flex and grid containers between items
+    // (a single-line row flex container has one row: it moves whole)
+    if (y->kind == GAL_BOX_TABLE) return s->display == GAL_DISPLAY_TABLE;
+    if (y->kind == GAL_BOX_FLEX) {
+        b32 col = s->flex_direction == GAL_FLEXDIR_COLUMN || s->flex_direction == GAL_FLEXDIR_COLUMN_REVERSE;
+        return col || s->flex_wrap != GAL_FLEXWRAP_NOWRAP;
+    }
+    return y->kind == GAL_BOX_GRID;
+}
+
+// Flex and grid items move whole: only their containers are cut.
+static b32 gal_mcleaf_(gal_L *L, i32 c)
+{
+    i32 p = L->B[c].parent;
+    return p >= 0 && (L->B[p].kind == GAL_BOX_FLEX || L->B[p].kind == GAL_BOX_GRID);
+}
+
+// A table's row groups, rows and cells are all placed relative to the
+// table box: its pieces are its captions and rows.
+static b32 gal_mcrowgroup_(gal_box const *g)
+{
+    i32 d = g->style->display;
+    return g->kind == GAL_BOX_TABLE && (d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP ||
+                                        d == GAL_DISPLAY_TABLE_FOOTER_GROUP);
 }
 
 // Is child c of a multicol container a spanner (column-span: all)?
@@ -89,19 +123,48 @@ static b32 gal_mcspanner_(gal_L *L, i32 c)
            !(y->flags & (GAL_BF_INLINE | GAL_BF_FLOAT | GAL_BF_ABS));
 }
 
-static void gal_mcatoms_(gal_L *L, i32 b, f32 ty, b32 outer, gal_mcatom *A, i32 *n);
+// A break-before/-after value as piece flags.
+static u8 gal_mcbreak_(i32 v)
+{
+    if (v == GAL_BREAK_AVOID || v == GAL_BREAK_AVOID_COLUMN || v == GAL_BREAK_AVOID_PAGE) return GAL_MCA_AVOID;
+    if (v == GAL_BREAK_AUTO || v == GAL_BREAK_AVOID_REGION || v == GAL_BREAK_REGION) return 0;
+    return GAL_MCA_FORCE;   // column, page (and its kinds), always, all
+}
 
-// The pieces of child c, its top at cy in the flow thread.
-static void gal_mcchild_(gal_L *L, i32 c, f32 cy, gal_mcatom *A, i32 *n)
+static u8 gal_mcatoms_(gal_L *L, i32 b, f32 ty, b32 outer, gal_mcatom *A, i32 *n);
+
+static void gal_mcput_(gal_mcatom *A, i32 *n, f32 y0, f32 y1, f32 m, u8 fl)
+{
+    if (A) {
+        gal_mcatom *a = &A[*n];
+        gal_zero_(a, (iz)sizeof(*a));
+        a->y0 = y0; a->y1 = y1; a->m = m > 0 ? m : 0; a->nl = 1; a->fl = fl;
+    }
+    (*n)++;
+}
+
+// The pieces of child c, its top at cy in the flow thread, with the
+// flags pend (from the break-after of the box before) on its first one.
+// Returns the flags for the box after it.
+static u8 gal_mcchild_(gal_L *L, i32 c, f32 cy, u8 pend, gal_mcatom *A, i32 *n)
 {
     gal_box const *y = &L->B[c];
-    if (y->kind == GAL_BOX_MARKER || (y->flags & (GAL_BF_ABS | GAL_BF_FLOAT))) return;
+    if (y->kind == GAL_BOX_MARKER || (y->flags & (GAL_BF_ABS | GAL_BF_FLOAT))) return pend;
     i32 m = *n;
-    if (gal_mcsplits_(L, c)) gal_mcatoms_(L, c, cy, 0, A, n);
+    u8 after = 0;
+    if (gal_mcsplits_(L, c) && !gal_mcleaf_(L, c)) after = gal_mcatoms_(L, c, cy, 0, A, n);
     if (*n == m) {
-        if (A) { A[*n].y0 = cy; A[*n].y1 = cy + y->h; A[*n].m = y->margin[2] > 0 ? y->margin[2] : 0; A[*n].li = 0; A[*n].nl = 1; }
-        (*n)++;
+        // an empty block with a set height breaks anywhere in it
+        u8 sp = y->kind == GAL_BOX_BLOCK && gal_mcsplits_(L, c) && !gal_mcleaf_(L, c) && y->h > 0 ? GAL_MCA_SPACE : 0;
+        gal_mcput_(A, n, cy, cy + y->h, y->margin[2], sp);
     }
+    if (A) {
+        u8 f = pend | gal_mcbreak_(y->style->break_before);
+        if (f & GAL_MCA_FORCE) f &= (u8)~GAL_MCA_AVOID;
+        A[m].fl |= f;
+    }
+    after |= gal_mcbreak_(y->style->break_after);
+    return after;
 }
 
 // The pieces of box b's content, b's border box top at ty in the flow
@@ -110,39 +173,52 @@ static void gal_mcchild_(gal_L *L, i32 c, f32 cy, gal_mcatom *A, i32 *n)
 // and padding behind (except the container's own, outer); what follows
 // its content (bottom padding and border, the rest of a set height) is a
 // piece of its own, which may go to the next column alone (as in
-// Chromium).
-static void gal_mcatoms_(gal_L *L, i32 b, f32 ty, b32 outer, gal_mcatom *A, i32 *n)
+// Chromium). Returns the break-after flags of its last child.
+static u8 gal_mcatoms_(gal_L *L, i32 b, f32 ty, b32 outer, gal_mcatom *A, i32 *n)
 {
     gal_box const *x = &L->B[b];
     i32 n0 = *n;
+    u8 pend = 0;
     if (L->X[b].ifc) {
         i32 nl = 0, k = 0;
         for (i32 l = x->line; l < x->line + x->nlines; l++) if (L->ln[l].box == b) nl++;
         for (i32 l = x->line; l < x->line + x->nlines; l++) {
             gal_line const *ln = &L->ln[l];
             if (ln->box != b) continue;
-            if (A) { A[*n].y0 = ty + ln->y; A[*n].y1 = ty + ln->y + ln->h; A[*n].m = 0; A[*n].li = k; A[*n].nl = nl; }
-            (*n)++;
+            if (A) {
+                gal_mcput_(A, n, ty + ln->y, ty + ln->y + ln->h, 0, 0);
+                gal_mcatom *a = &A[*n - 1];
+                a->li = k; a->nl = nl;
+                a->orph = (u16)(x->style->orphans < 1000 ? x->style->orphans : 1000);
+                a->wid = (u16)(x->style->widows < 1000 ? x->style->widows : 1000);
+            } else (*n)++;
             k++;
         }
+    } else if (x->kind == GAL_BOX_TABLE) {
+        for (i32 g = x->first; g >= 0; g = L->B[g].next) {
+            if (!gal_mcrowgroup_(&L->B[g])) { pend = gal_mcchild_(L, g, ty + L->B[g].y, pend, A, n); continue; }
+            for (i32 r = L->B[g].first; r >= 0; r = L->B[r].next) pend = gal_mcchild_(L, r, ty + L->B[r].y, pend, A, n);
+        }
     } else {
-        for (i32 c = x->first; c >= 0; c = L->B[c].next) gal_mcchild_(L, c, ty + L->B[c].y, A, n);
+        for (i32 c = x->first; c >= 0; c = L->B[c].next) {
+            u8 f = pend & (GAL_MCA_FORCE | GAL_MCA_AVOID);
+            pend = gal_mcchild_(L, c, ty + L->B[c].y, f, A, n);
+            if (outer && gal_mcspanner_(L, c)) pend = 0;
+        }
     }
     if (!outer && *n > n0) {
         f32 end = A ? A[*n - 1].y1 : 0;
         if (A && A[n0].y0 > ty) A[n0].y0 = ty;
         f32 mb = x->margin[2] > 0 ? x->margin[2] : 0;
         if (!A || end < ty + x->h - 0.01f) {
-            if (A) { A[*n].y0 = end; A[*n].y1 = ty + x->h; A[*n].m = mb; A[*n].li = 0; A[*n].nl = 1; }
-            (*n)++;
+            // after the content: space to break in when the height is set
+            u8 sp = x->kind == GAL_BOX_BLOCK && ty + x->h - end > x->padding[2] + x->border[2] + 0.01f ? GAL_MCA_SPACE : 0;
+            gal_mcput_(A, n, end, ty + x->h, mb, sp | (pend & GAL_MCA_AVOID));
         } else if (A[*n - 1].m < mb) A[*n - 1].m = mb;
     }
+    return pend;
 }
 
-// Fill columns of height H from o0 with pieces A[0..n): the column count;
-// column tops in o (up to maxo of them), the tallest column's content
-// height in *used. Strict (balancing): a break that would leave fewer
-// lines than orphans or widows allow fails the height (a huge count).
 // A column's content height: its pieces [q0, q1) from cur; margins after
 // the column's last piece are truncated at the break (keep: the set ends
 // there, before a spanner, and they count).
@@ -156,31 +232,53 @@ static f32 gal_mcused_(gal_mcatom const *A, i32 q0, i32 q1, f32 cur, b32 keep)
     return u;
 }
 
+// Fill columns of height H from o0 with pieces A[0..n): the column count;
+// column tops in o (up to maxo of them), the tallest column's content
+// height in *used. Strict (balancing): a break that would leave fewer
+// lines than orphans or widows allow, or a piece taller than H, fails the
+// height (a huge count).
 static i32 gal_mcfill_(gal_mcatom const *A, i32 n, f32 o0, f32 H, f32 *o, i32 maxo, f32 *used, b32 strict)
 {
     i32 k = 0, start = 0;
     f32 cur = o0, u = 0, e = 0.01f;
     if (o && maxo > 0) o[0] = o0;
     for (i32 i = 0; i < n; i++) {
-        // a piece fits with the margin after it (as in Chromium)
-        if (A[i].y1 + A[i].m - cur <= H + e) continue;
-        b32 bare = A[i].y1 - cur <= H + e && i + 1 < n;   // fits if the margin goes
         i32 j = i;
-        b32 ok = i != start;
-        if (ok && A[i].nl > 1) {
-            // orphans and widows: 2 lines each (Chromium's defaults)
-            i32 li = A[i].li, nl = A[i].nl;
-            if (li < 2) j = i - li;
-            else if (nl - li < 2) j = nl - 2 >= 2 ? i - (li - (nl - 2)) : i - li;
+        b32 forced = (A[i].fl & GAL_MCA_FORCE) && i != start;
+        if (!forced) {
+            // a piece fits with the margin after it (as in Chromium)
+            if (A[i].y1 + A[i].m - cur <= H + e) continue;
+            if ((A[i].fl & GAL_MCA_SPACE) && H > 1 && cur + H > A[i].y0 + e && (A[i].y1 - cur > H + e || i + 1 == n)) {
+                // empty space: the column ends inside it
+                f32 cu = gal_mcused_(A, start, i, cur, 0);
+                if (H > cu) cu = H;
+                if (cu > u) u = cu;
+                start = i;
+                cur += H;
+                k++;
+                if (o && k < maxo) o[k] = cur;
+                i--;
+                continue;
+            }
+            b32 bare = A[i].y1 - cur <= H + e && i + 1 < n;   // fits if the margin goes
+            b32 ok = i != start;
+            if (ok && A[i].nl > 1) {
+                // orphans and widows
+                i32 li = A[i].li, nl = A[i].nl, orph = A[i].orph, wid = A[i].wid;
+                if (li < orph) j = i - li;
+                else if (nl - li < wid) j = nl - wid >= orph ? i - (li - (nl - wid)) : i - li;
+            }
+            // break-before/-after: avoid
+            while (ok && j > start && (A[j].fl & GAL_MCA_AVOID)) j--;
             if (j <= start) ok = 0;
-        }
-        if (!ok) {
-            // no break before it: it stays (its margin is truncated at the
-            // next break), or overflows; balancing then tries taller
-            if (bare) continue;
-            if (strict) return 0x7fffffff;
-            if (i == start) continue;
-            j = i;
+            if (!ok) {
+                // no break before it: it stays (its margin is truncated at
+                // the next break), or overflows; balancing then tries taller
+                if (bare) continue;
+                if (strict && !(A[i].fl & GAL_MCA_SPACE)) return 0x7fffffff;
+                if (i == start) continue;
+                j = i;
+            }
         }
         f32 cu = gal_mcused_(A, start, j, cur, 0);
         if (cu > u) u = cu;
@@ -203,6 +301,7 @@ typedef struct {
     f32 W, gap, cw;     // column width, gap, content box width
     f32 y, h;           // the set's top (in the container) and height
     b32 rtl;
+    i32 mc;             // the container
 } gal_mcset;
 
 static i32 gal_mccol_(gal_mcset const *S, f32 t)
@@ -243,16 +342,29 @@ static void gal_mcplacechild_(gal_L *L, i32 c, f32 ty, f32 fx, f32 fy, gal_mcset
     if (y->kind == GAL_BOX_MARKER || (y->flags & GAL_BF_ABS)) return;
     f32 cy = ty + y->y;
     i32 k0 = gal_mccol_(S, cy), k1 = k0;
-    b32 split = !(y->flags & GAL_BF_FLOAT) && gal_mcsplits_(L, c);
-    if (split) k1 = gal_mccol_(S, cy + y->h - 0.01f);
+    b32 split = !(y->flags & GAL_BF_FLOAT) && gal_mcsplits_(L, c) && !gal_mcleaf_(L, c);
+    if (split) k1 = gal_mccol_(S, cy + y->h - 0.02f);
     f32 ax = gal_mcdx_(S, k0), ay = gal_mcdy_(S, k0);
     y->x += ax - fx;
     y->y += ay - fy;
     if (k1 > k0) {
         gal_mcplace_(L, c, cy, ax, ay, S);
         y = &L->B[c];
-        // its box is its first fragment: down to the column's end
-        f32 h = S->y + S->h - (cy + ay);
+        // one piece per column, relative to the first (its box until
+        // gal_finish_ makes the box their union)
+        f32 top0 = cy + ay, bot = cy + y->h;
+        for (i32 k = k0; k <= k1; k++) {
+            f32 t = k == k0 ? top0 : S->y;
+            f32 e = k == k1 ? bot + gal_mcdy_(S, k) : S->y + S->h;
+            gal_bpiece *q = PUSH(L->t, L->bp, L->nbp, L->cbp);
+            q->mc = S->mc;
+            q->box = c;
+            q->dx = gal_mcdx_(S, k) - ax;
+            q->dy = t - top0;
+            q->w = y->w;
+            q->h = e > t ? e - t : 0;
+        }
+        f32 h = S->y + S->h - top0;
         if (h < y->h) y->h = h > 0 ? h : 0;
     }
 }
@@ -263,6 +375,21 @@ static void gal_mcplace_(gal_L *L, i32 b, f32 ty, f32 fx, f32 fy, gal_mcset cons
 {
     gal_box *x = &L->B[b];
     gal_lb const *X = &L->X[b];
+    if (x->kind == GAL_BOX_TABLE) {
+        // rows with their cells (all relative to the table), groups and
+        // captions by where they start
+        for (i32 g = x->first; g >= 0; g = L->B[g].next) {
+            if (!gal_mcrowgroup_(&L->B[g])) { gal_mcplacechild_(L, g, ty, fx, fy, S); continue; }
+            for (i32 r = L->B[g].first; r >= 0; r = L->B[r].next) {
+                f32 rx = L->B[r].x, ry = L->B[r].y;
+                gal_mcplacechild_(L, r, ty, fx, fy, S);
+                f32 dx = L->B[r].x - rx, dy = L->B[r].y - ry;
+                for (i32 c = L->B[r].first; c >= 0; c = L->B[c].next) { L->B[c].x += dx; L->B[c].y += dy; }
+            }
+            gal_mcplacechild_(L, g, ty, fx, fy, S);
+        }
+        return;
+    }
     if (!X->ifc) {
         for (i32 c = x->first; c >= 0; c = L->B[c].next) gal_mcplacechild_(L, c, ty, fx, fy, S);
         return;
@@ -336,17 +463,21 @@ static void gal_lmulticol_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         if (h0 >= 0 || mh >= 0) { if (limit < 0) limit = 0; }
     }
     b32 fillauto = s->column_fill == GAL_COLUMNFILL_AUTO && limit >= 0;
-    // drop this box's column rules from earlier layouts
+    // drop this box's column rules and pieces from earlier layouts
     {
         i32 k = 0;
         for (i32 r = 0; r < L->ncr; r++) if (L->cr[r].box != b) L->cr[k++] = L->cr[r];
         L->ncr = k;
+        k = 0;
+        for (i32 r = 0; r < L->nbp; r++) if (L->bp[r].mc != b) L->bp[k++] = L->bp[r];
+        L->nbp = k;
     }
     gal_mark mark = gal_scratchmark_(L);
     gal_mcset S;
     gal_zero_(&S, (iz)sizeof(S));
     S.W = W; S.gap = gap; S.cw = U;
     S.rtl = s->direction == GAL_DIRECTION_RTL;
+    S.mc = b;
     f32 cury = top;       // where the next column set or spanner goes
     f32 o0 = top;         // where the next set starts in the flow thread
     b32 ifc = L->X[b].ifc;
@@ -356,13 +487,19 @@ static void gal_lmulticol_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         // a column set: the children up to the next spanner
         i32 from = ch, n = 0;
         if (ifc) gal_mcatoms_(L, b, 0, 1, 0, &n);
-        else for (; ch >= 0 && !gal_mcspanner_(L, ch); ch = L->B[ch].next) gal_mcchild_(L, ch, L->B[ch].y, 0, &n);
+        else {
+            u8 pend = 0;
+            for (; ch >= 0 && !gal_mcspanner_(L, ch); ch = L->B[ch].next) pend = gal_mcchild_(L, ch, L->B[ch].y, pend, 0, &n);
+        }
         pendm = 0;
         if (n > 0) {
             gal_mcatom *P = (gal_mcatom *)gal_scratch_(L, (iz)sizeof(gal_mcatom) * n);
             i32 m = 0;
             if (ifc) gal_mcatoms_(L, b, 0, 1, P, &m);
-            else for (i32 q = from; q != ch; q = L->B[q].next) gal_mcchild_(L, q, L->B[q].y, P, &m);
+            else {
+                u8 pend = 0;
+                for (i32 q = from; q != ch; q = L->B[q].next) pend = gal_mcchild_(L, q, L->B[q].y, pend, P, &m);
+            }
             n = m;
             // at the end of the container the last margin is truncated;
             // before a spanner it counts (as in Chromium)

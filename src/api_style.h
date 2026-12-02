@@ -175,6 +175,12 @@ typedef struct { float r, g, b, a; } gal_color;
     X(LINEJOIN, MITER_CLIP, "miter-clip") X(LINEJOIN, ARCS, "arcs")
 #define GAL_KWS_COLUMNFILL(X) X(COLUMNFILL, BALANCE, "balance") X(COLUMNFILL, AUTO, "auto") \
     X(COLUMNFILL, BALANCE_ALL, "balance-all")
+// break-before/-after (break-inside takes auto and the avoid ones); the
+// legacy "always" forces a break, as page does
+#define GAL_KWS_BREAK(X) X(BREAK, AUTO, "auto") X(BREAK, AVOID, "avoid") X(BREAK, AVOID_PAGE, "avoid-page") \
+    X(BREAK, AVOID_COLUMN, "avoid-column") X(BREAK, AVOID_REGION, "avoid-region") X(BREAK, ALWAYS, "always") \
+    X(BREAK, ALL, "all") X(BREAK, PAGE, "page") X(BREAK, LEFT, "left") X(BREAK, RIGHT, "right") \
+    X(BREAK, RECTO, "recto") X(BREAK, VERSO, "verso") X(BREAK, COLUMN, "column") X(BREAK, REGION, "region")
 #define GAL_KWS_COLUMNSPAN(X) X(COLUMNSPAN, NONE, "none") X(COLUMNSPAN, ALL, "all")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
@@ -243,6 +249,7 @@ enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
 enum { GAL_KWS_COLUMNFILL(GAL_KWENUM_) };
 enum { GAL_KWS_COLUMNSPAN(GAL_KWENUM_) };
+enum { GAL_KWS_BREAK(GAL_KWENUM_) };
 enum { GAL_KWS_FILLRULE(GAL_KWENUM_) };
 enum { GAL_KWS_LINECAP(GAL_KWENUM_) };
 enum { GAL_KWS_LINEJOIN(GAL_KWENUM_) };
@@ -571,6 +578,11 @@ struct gal_cstyle {
     uint8_t pad8;
     float   column_rule_width;       // px (0 when the style is none)
     gal_color column_rule_color;
+    // fragmentation (used in multicol: page and region breaks count as
+    // column breaks)
+    uint8_t break_before, break_after, break_inside;   // GAL_BREAK_
+    uint8_t pad9;
+    int32_t orphans, widows;         // inherited, 2
 
     // custom properties (computed, after var() substitution): names and
     // values as CSS text, sorted by name; shared with the parent when the

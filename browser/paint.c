@@ -995,7 +995,16 @@ static void paint_box_decor(P *P_, int32_t b, float op)
         pt_border(P_->c, ob[0], ob[1], ob[2], ob[3], bw, r, col, sty);
         return;
     }
-    paint_decor(P_, b, s, bb, x->border, 0, 0, op);
+    if (x->nfrags > 0) {
+        // a block split across columns: each piece, its top edge on the
+        // first only and its bottom edge on the last only
+        for (int32_t i = 0; i < x->nfrags; i++) {
+            gal_frag const *f = &P_->d->frags[x->frag + i];
+            float fb[4], bw[4] = {i > 0 ? 0 : x->border[0], x->border[1], i < x->nfrags - 1 ? 0 : x->border[2], x->border[3]};
+            box_rect(P_, b, f->x, f->y, f->w, f->h, fb);
+            paint_decor(P_, b, s, fb, bw, 0, 0, op);
+        }
+    } else paint_decor(P_, b, s, bb, x->border, 0, 0, op);
     if (s->column_rule_width > 0 && s->visibility == GAL_VISIBILITY_VISIBLE) {
         // column rules: each as the left border of its rectangle
         for (int32_t r = 0; r < P_->d->ncolrules; r++) {
@@ -1462,7 +1471,7 @@ static void paint_outlines(P *P_, items const *l, float op)
         if (!is_element_box(x) || !clip_for(P_, l->v[i].box)) continue;
         if (x->style->outline_width <= 0 || x->style->outline_style == GAL_BORDERSTYLE_NONE) continue;
         float bb[4];
-        if (x->kind == GAL_BOX_INLINE) {
+        if (x->nfrags > 0) {
             for (int32_t k = 0; k < x->nfrags; k++) {
                 gal_frag const *f = &P_->d->frags[x->frag + k];
                 box_rect(P_, l->v[i].box, f->x, f->y, f->w, f->h, bb);

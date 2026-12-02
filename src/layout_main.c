@@ -773,6 +773,31 @@ static void gal_finish_(gal_L *L)
         if (x0 > x1) { x->x = x->y = x->w = x->h = 0; continue; }
         x->x = x0; x->y = y0; x->w = x1 - x0; x->h = y1 - y0;
     }
+    // blocks split across columns: their pieces become their fragments
+    // (line -1), and the box their union, as for inline boxes
+    for (i32 q = 0; q < L->nbp;) {
+        i32 b = L->bp[q].box, e = q;
+        while (e < L->nbp && L->bp[e].box == b) e++;
+        gal_box *x = &L->B[b];
+        f32 bx = x->x, by = x->y, x0 = GAL_INF, y0 = GAL_INF, x1 = -GAL_INF, y1 = -GAL_INF;
+        i32 f0 = L->nfr;
+        for (i32 k = q; k < e; k++) {
+            gal_bpiece const *p = &L->bp[k];
+            gal_frag *f = PUSH(L->t, L->fr, L->nfr, L->cfr);
+            f->box = b;
+            f->line = -1;
+            f->x = bx + p->dx; f->y = by + p->dy; f->w = p->w; f->h = p->h;
+            if (f->x < x0) x0 = f->x;
+            if (f->y < y0) y0 = f->y;
+            if (f->x + f->w > x1) x1 = f->x + f->w;
+            if (f->y + f->h > y1) y1 = f->y + f->h;
+        }
+        x = &L->B[b];
+        x->frag = f0;
+        x->nfrags = e - q;
+        x->x = x0; x->y = y0; x->w = x1 - x0; x->h = y1 - y0;
+        q = e;
+    }
     (void)done;
 }
 
@@ -1291,7 +1316,7 @@ int32_t gal_hit(gal_doc *d, float px, float py)
             px = (a[3] * dx - a[2] * dy) / det;
             py = (a[0] * dy - a[1] * dx) / det;
         }
-        if (x->kind == GAL_BOX_INLINE) {
+        if (x->kind == GAL_BOX_INLINE || (x->kind != GAL_BOX_TEXT && x->nfrags > 0)) {
             for (i32 f = x->frag; f < x->frag + x->nfrags && !in; f++) {
                 gal_frag const *fr = &d->frags[f];
                 in = px >= fr->x && px < fr->x + fr->w && py >= fr->y && py < fr->y + fr->h;

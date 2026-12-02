@@ -11,7 +11,7 @@
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
     X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
-    X(BGATTACH) X(CURSOR) X(COLUMNFILL) X(COLUMNSPAN)
+    X(BGATTACH) X(CURSOR) X(COLUMNFILL) X(COLUMNSPAN) X(BREAK)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
 #undef X
@@ -278,7 +278,12 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(COLUMN_SPAN, "column-span", 0, KW, GAL_KS_COLUMNSPAN, column_span, column_span) \
     X(COLUMN_RULE_STYLE, "column-rule-style", 0, KW, GAL_KS_BORDERSTYLE, column_rule_style, column_rule_style) \
     X(COLUMN_RULE_WIDTH, "column-rule-width", 0, BWIDTH, 0, column_rule_width, column_rule_width) \
-    X(COLUMN_RULE_COLOR, "column-rule-color", 0, COLOR, 0, column_rule_color, column_rule_color)
+    X(COLUMN_RULE_COLOR, "column-rule-color", 0, COLOR, 0, column_rule_color, column_rule_color) \
+    X(BREAK_BEFORE, "break-before", 0, KW, GAL_KS_BREAK, break_before, break_before) \
+    X(BREAK_AFTER, "break-after", 0, KW, GAL_KS_BREAK, break_after, break_after) \
+    X(BREAK_INSIDE, "break-inside", 0, KW, GAL_KS_BREAK, break_inside, break_inside) \
+    X(ORPHANS, "orphans", 1, INT, 0, orphans, orphans) \
+    X(WIDOWS, "widows", 1, INT, 0, widows, widows)
 
 enum {
 #define X(id, name, inh, ty, arg, f0, f1) GAL_P_##id,
@@ -371,6 +376,9 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-column-gap", GAL_P_COLUMN_GAP}, {"-webkit-column-fill", GAL_P_COLUMN_FILL},
     {"-webkit-column-span", GAL_P_COLUMN_SPAN}, {"-webkit-column-rule-style", GAL_P_COLUMN_RULE_STYLE},
     {"-webkit-column-rule-width", GAL_P_COLUMN_RULE_WIDTH}, {"-webkit-column-rule-color", GAL_P_COLUMN_RULE_COLOR},
+    {"page-break-before", GAL_P_BREAK_BEFORE}, {"page-break-after", GAL_P_BREAK_AFTER},
+    {"page-break-inside", GAL_P_BREAK_INSIDE}, {"-webkit-column-break-before", GAL_P_BREAK_BEFORE},
+    {"-webkit-column-break-after", GAL_P_BREAK_AFTER}, {"-webkit-column-break-inside", GAL_P_BREAK_INSIDE},
 };
 
 // List-valued properties are a pointer and an int32_t count, adjacent in
@@ -2911,6 +2919,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
         if (ok && d->arg == GAL_KS_VALIGN && kw == GAL_VALIGN_LENGTH) ok = 0;
         // keywords valid only in some uses
         if (ok && prop == GAL_P_OVERFLOW_WRAP && kw > GAL_OVERFLOWWRAP_ANYWHERE) ok = 0;
+        if (ok && prop == GAL_P_BREAK_INSIDE && kw > GAL_BREAK_AVOID_REGION) ok = 0;
         out->kind = GAL_V_KW;
         out->kw = (u16)(ok ? kw : 0);
         break;
@@ -2929,6 +2938,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_INT: {
         f64 v;
         ok = gal_pnum_(p, 0, 1, &v);
+        if (ok && (prop == GAL_P_ORPHANS || prop == GAL_P_WIDOWS) && v < 1) ok = 0;
         out->kind = GAL_V_NUM;
         out->num = (f32)v;
         break;

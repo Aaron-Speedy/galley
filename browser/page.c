@@ -912,7 +912,7 @@ static int32_t hit_scrolled(gb_page *p, float vx, float vy, float sx, float sy)
                 gal_run const *u = &d->runs[x->run + r];
                 in = X >= u->x && X < u->x + u->w && Y >= u->y && Y < u->y + u->h;
             }
-        } else if (x->kind == GAL_BOX_INLINE) {
+        } else if (x->kind == GAL_BOX_INLINE || x->nfrags > 0) {
             for (int32_t k = 0; k < x->nfrags && !in; k++) {
                 gal_frag const *f = &d->frags[x->frag + k];
                 in = X >= f->x && X < f->x + f->w && Y >= f->y && Y < f->y + f->h;

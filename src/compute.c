@@ -315,6 +315,7 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->object_position[0].pct = s->object_position[1].pct = 50;
     s->column_rule_width = 3;
     s->column_width.kind = GAL_L_AUTO;
+    s->orphans = s->widows = 2;
     s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
