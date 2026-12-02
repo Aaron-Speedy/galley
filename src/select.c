@@ -777,7 +777,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     switch (s->op) {
     case GAL_PC_INTERNAL_QUIRKS: return d->mode == GAL_QUIRKS;
     case GAL_PC_ROOT: return E[e].parent < 0 && d->nodes[d->elems[e]].parent == 0;
-    case GAL_PC_SCOPE: return m->scope < 0 ? (E[e].parent < 0) : e == m->scope;
+    case GAL_PC_SCOPE: return m->scope < 0 ? (E[e].parent < 0 && d->nodes[d->elems[e]].parent == 0) : e == m->scope;
     case GAL_PC_EMPTY: {
         for (i32 c = n->first; c; c = d->nodes[c].next) {
             i32 ty = d->nodes[c].type;
@@ -1097,7 +1097,8 @@ static b32 gal_hasmatch_(gal_mctx *m, i32 list, i32 e)
                 if (d->nodes[x].type == GAL_ELEMENT) {
                     if (gal_relmatch_(m, s, n, 0, d->nodes[x].elem, e) == GAL_M_YES) { found = 1; break; }
                 }
-                b32 down = d->nodes[x].first && (!sib || desc);
+                b32 down = d->nodes[x].first && (!sib || desc) &&
+                           !(d->nodes[x].ns == GAL_NS_HTML && d->nodes[x].name == GAL_A_template);
                 if (down) { x = d->nodes[x].first; continue; }
                 while (x != c0 && !d->nodes[x].next) x = d->nodes[x].parent;
                 if (x == c0) break;
@@ -1120,6 +1121,9 @@ static void gal_einfo_(gal_t *t, gal_doc *d, gal_einfo *E)
         gal_node *n = &N[d->elems[e]];
         i32 p = n->parent;
         ei->parent = (p && N[p].type == GAL_ELEMENT) ? N[p].elem : -1;
+        // a template's contents are a fragment of their own: no ancestors
+        // to match, and no part of the template's subtree for :has()
+        if (ei->parent >= 0 && N[p].ns == GAL_NS_HTML && N[p].name == GAL_A_template) ei->parent = -1;
         if (ei->parent >= 0) {
             gal_einfo *pe = &E[ei->parent];
             gal_node *pn = &N[d->elems[ei->parent]];

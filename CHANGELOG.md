@@ -73,6 +73,9 @@ The first release. Everything below is new.
   (declarative shadow roots' styles leaked into the page on stanford.edu),
   none with a non-CSS `type`, no `rel="alternate stylesheet"`, and only
   the preferred (first) title among titled sheets.
+- A `<template>`'s contents are a fragment of their own for selectors:
+  `:has()` no longer finds elements inside templates, and template
+  contents match no ancestor combinators.
 - Replaced natural sizes as Chromium: `<svg>` width and height are CSS
   presentation attributes and its viewBox gives the ratio (an svg with
   only a viewBox fills its line); `<canvas>` attributes are its natural

@@ -37,6 +37,8 @@ static tcase const cases[] = {
     {"<template><style>#t{color:red}</style></template><style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "width", "5px"},
     {"<style type=' text/css'>#t{color:red}</style><style title=a>#t{width:5px}</style><style title=b>#t{width:9px}</style>"
      "<style>#t{height:3px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style>div:has(.x),div:has(> b),div:has(i + b, b ~ i){color:red}</style><div id=t><template><b class=x></b><i id=u></i></template></div>",
+     "t", "color", "rgb(0, 0, 0)"},
     {"<style title=a>#t{width:5px}</style><style title=b>#t{height:9px}</style><style>#t{height:3px}</style><p id=t>x", "t", "height", "3px"},
     {"<body link=#800080><a href=x id=t>x</a>", "t", "color", "rgb(128, 0, 128)"},
     {"<table background=\"a b.gif\" id=t>", "t", "background-image", "url(\"a b.gif\")"},
