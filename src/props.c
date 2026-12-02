@@ -10,7 +10,7 @@
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -77,6 +77,9 @@ enum {
     GAL_PT_FILTER,      // a list of gal_sfilter, or none
     GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
     GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
+    GAL_PT_PAINT,       // a gal_spaint
+    GAL_PT_DASH,        // none, or a list of gal_sval lengths
+    GAL_PT_SVGLEN,      // length-percentage or a number (px), as gal_len; flags arg
 };
 
 // Flags of GAL_PT_LP.
@@ -150,6 +153,18 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
     X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
     X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
+    X(FILL, "fill", 1, PAINT, 0, fill, fill) \
+    X(STROKE, "stroke", 1, PAINT, 0, stroke, stroke) \
+    X(FILL_OPACITY, "fill-opacity", 1, OPACITY, 0, fill_opacity, fill_opacity) \
+    X(STROKE_OPACITY, "stroke-opacity", 1, OPACITY, 0, stroke_opacity, stroke_opacity) \
+    X(STROKE_MITERLIMIT, "stroke-miterlimit", 1, NUM, 0, stroke_miterlimit, stroke_miterlimit) \
+    X(STROKE_WIDTH, "stroke-width", 1, SVGLEN, GAL_F_NONNEG, stroke_width, stroke_width) \
+    X(STROKE_DASHARRAY, "stroke-dasharray", 1, DASH, 0, stroke_dasharray, nstroke_dasharray) \
+    X(STROKE_DASHOFFSET, "stroke-dashoffset", 1, SVGLEN, 0, stroke_dashoffset, stroke_dashoffset) \
+    X(FILL_RULE, "fill-rule", 1, KW, GAL_KS_FILLRULE, fill_rule, fill_rule) \
+    X(CLIP_RULE, "clip-rule", 1, KW, GAL_KS_FILLRULE, clip_rule, clip_rule) \
+    X(STROKE_LINECAP, "stroke-linecap", 1, KW, GAL_KS_LINECAP, stroke_linecap, stroke_linecap) \
+    X(STROKE_LINEJOIN, "stroke-linejoin", 1, KW, GAL_KS_LINEJOIN, stroke_linejoin, stroke_linejoin) \
     X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
     X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
@@ -1838,6 +1853,65 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// fill, stroke: none | <color> | <url> [none | <color>]? | context-fill |
+// context-stroke
+typedef struct { u8 kind, fallback; gal_scolor color; gal_str url; } gal_spaint;
+static b32 gal_ppaint_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_spaint *v = NEW(p->t, 1, gal_spaint);
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    if (gal_vident_(k, "none") || gal_vident_(k, "context-fill") || gal_vident_(k, "context-stroke")) {
+        p->i++;
+        v->kind = GAL_PAINT_NONE;
+    } else if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+        gal_sval u;
+        if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+        v->kind = GAL_PAINT_URL;
+        v->url = *(gal_str const *)u.p;
+        k = gal_vpeek_(p);
+        if (gal_vident_(k, "none")) { p->i++; v->fallback = GAL_PAINT_NONE; }
+        else if (k) { if (!gal_vcolor_(p, &v->color, 0)) return 0; v->fallback = GAL_PAINT_COLOR; }
+    } else {
+        if (!gal_vcolor_(p, &v->color, 0)) return 0;
+        v->kind = GAL_PAINT_COLOR;
+    }
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// stroke-dasharray: none | [<length-percentage> | <number>]# (commas or
+// spaces; a number is px)
+static b32 gal_pdash_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; out->kind = GAL_V_KW; return 1; }
+    gal_sval *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n && k->type == GAL_T_COMMA) { p->i++; k = gal_vpeek_(p); if (!k) return 0; }
+        if (n >= 256) return 0;
+        gal_sval e;
+        if (k->type == GAL_T_NUMBER) {
+            if (k->num < 0) return 0;
+            gal_zero_(&e, (iz)sizeof(e));
+            e.kind = GAL_V_LEN;
+            e.unit = GAL_U_PX;
+            e.num = (f32)k->num;
+            p->i++;
+        } else if (!gal_plp_(p, GAL_F_NONNEG, &e) || e.kind == GAL_V_KW) return 0;
+        *PUSH(p->t, v, n, cap) = e;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 // contain: none | strict | content | [size | inline-size] || layout ||
 // style || paint
 static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
@@ -2482,6 +2556,20 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
     case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
     case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
+    case GAL_PT_PAINT: ok = gal_ppaint_(p, out); break;
+    case GAL_PT_DASH: ok = gal_pdash_(p, out); break;
+    case GAL_PT_SVGLEN: {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && k->type == GAL_T_NUMBER) {
+            if ((d->arg & GAL_F_NONNEG) && k->num < 0) break;
+            out->kind = GAL_V_LEN;
+            out->unit = GAL_U_PX;
+            out->num = (f32)k->num;
+            p->i++;
+            ok = 1;
+        } else ok = gal_plp_(p, (u32)d->arg, out) && out->kind != GAL_V_KW;
+        break;
+    }
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;

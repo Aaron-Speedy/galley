@@ -37,6 +37,10 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- SVG painting properties: `fill`, `stroke` (colors, `url()` with
+  fallback), their opacities, `stroke-width`, `-dasharray`, `-dashoffset`,
+  `-linecap`, `-linejoin`, `-miterlimit`, `fill-rule`, `clip-rule`; SVG
+  presentation attributes count as author declarations before the sheets.
 - Filter Effects and Compositing: `filter`, `backdrop-filter` (function
   lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,

@@ -1142,6 +1142,10 @@ typedef struct { float r, g, b, a; } gal_color;
     X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
 #define GAL_KWS_CONTAINERTYPE(X) X(CONTAINER, NORMAL, "normal") X(CONTAINER, SIZE, "size") \
     X(CONTAINER, INLINE_SIZE, "inline-size")
+#define GAL_KWS_FILLRULE(X) X(FILLRULE, NONZERO, "nonzero") X(FILLRULE, EVENODD, "evenodd")
+#define GAL_KWS_LINECAP(X) X(LINECAP, BUTT, "butt") X(LINECAP, ROUND, "round") X(LINECAP, SQUARE, "square")
+#define GAL_KWS_LINEJOIN(X) X(LINEJOIN, MITER, "miter") X(LINEJOIN, ROUND, "round") X(LINEJOIN, BEVEL, "bevel") \
+    X(LINEJOIN, MITER_CLIP, "miter-clip") X(LINEJOIN, ARCS, "arcs")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
@@ -1205,6 +1209,9 @@ enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
 enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_FILLRULE(GAL_KWENUM_) };
+enum { GAL_KWS_LINECAP(GAL_KWENUM_) };
+enum { GAL_KWS_LINEJOIN(GAL_KWENUM_) };
 enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
@@ -1308,6 +1315,18 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// An SVG paint (fill, stroke): none, a color (currentcolor resolved), or
+// a url() to a paint server for the host, with an optional fallback.
+// context-fill and context-stroke count as none.
+enum { GAL_PAINT_NONE, GAL_PAINT_COLOR, GAL_PAINT_URL };
+typedef struct {
+    uint8_t kind;             // GAL_PAINT_
+    uint8_t fallback;         // GAL_PAINT_URL: GAL_PAINT_NONE or _COLOR (the color)
+    uint8_t pad[2];
+    gal_color color;
+    gal_str url;              // resolved (see gal_doc.url)
+} gal_paint;
+
 // contain (CSS Containment 2): bits. strict is size, layout, paint and
 // style; content is layout, paint and style.
 enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
@@ -1391,6 +1410,16 @@ struct gal_cstyle {
     // (gal_layout lays the document out again once its size is known).
     uint8_t container_type;          // GAL_CONTAINER_
     uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
+    // SVG painting (all inherited). Presentation attributes (fill="red")
+    // count as author rules of specificity 0 before the sheets.
+    gal_paint fill, stroke;          // initial: black, none
+    float   fill_opacity, stroke_opacity, stroke_miterlimit;   // 1, 1, 4
+    gal_len stroke_width;            // 1px
+    gal_len const *stroke_dasharray; int32_t nstroke_dasharray;   // none: 0
+    gal_len stroke_dashoffset;
+    uint8_t fill_rule, clip_rule;    // GAL_FILLRULE_
+    uint8_t stroke_linecap;          // GAL_LINECAP_
+    uint8_t stroke_linejoin;         // GAL_LINEJOIN_
     gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
@@ -12176,7 +12205,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -12243,6 +12272,9 @@ enum {
     GAL_PT_FILTER,      // a list of gal_sfilter, or none
     GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
     GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
+    GAL_PT_PAINT,       // a gal_spaint
+    GAL_PT_DASH,        // none, or a list of gal_sval lengths
+    GAL_PT_SVGLEN,      // length-percentage or a number (px), as gal_len; flags arg
 };
 
 // Flags of GAL_PT_LP.
@@ -12316,6 +12348,18 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
     X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
     X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
+    X(FILL, "fill", 1, PAINT, 0, fill, fill) \
+    X(STROKE, "stroke", 1, PAINT, 0, stroke, stroke) \
+    X(FILL_OPACITY, "fill-opacity", 1, OPACITY, 0, fill_opacity, fill_opacity) \
+    X(STROKE_OPACITY, "stroke-opacity", 1, OPACITY, 0, stroke_opacity, stroke_opacity) \
+    X(STROKE_MITERLIMIT, "stroke-miterlimit", 1, NUM, 0, stroke_miterlimit, stroke_miterlimit) \
+    X(STROKE_WIDTH, "stroke-width", 1, SVGLEN, GAL_F_NONNEG, stroke_width, stroke_width) \
+    X(STROKE_DASHARRAY, "stroke-dasharray", 1, DASH, 0, stroke_dasharray, nstroke_dasharray) \
+    X(STROKE_DASHOFFSET, "stroke-dashoffset", 1, SVGLEN, 0, stroke_dashoffset, stroke_dashoffset) \
+    X(FILL_RULE, "fill-rule", 1, KW, GAL_KS_FILLRULE, fill_rule, fill_rule) \
+    X(CLIP_RULE, "clip-rule", 1, KW, GAL_KS_FILLRULE, clip_rule, clip_rule) \
+    X(STROKE_LINECAP, "stroke-linecap", 1, KW, GAL_KS_LINECAP, stroke_linecap, stroke_linecap) \
+    X(STROKE_LINEJOIN, "stroke-linejoin", 1, KW, GAL_KS_LINEJOIN, stroke_linejoin, stroke_linejoin) \
     X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
     X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
@@ -14004,6 +14048,65 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// fill, stroke: none | <color> | <url> [none | <color>]? | context-fill |
+// context-stroke
+typedef struct { u8 kind, fallback; gal_scolor color; gal_str url; } gal_spaint;
+static b32 gal_ppaint_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_spaint *v = NEW(p->t, 1, gal_spaint);
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    if (gal_vident_(k, "none") || gal_vident_(k, "context-fill") || gal_vident_(k, "context-stroke")) {
+        p->i++;
+        v->kind = GAL_PAINT_NONE;
+    } else if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+        gal_sval u;
+        if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+        v->kind = GAL_PAINT_URL;
+        v->url = *(gal_str const *)u.p;
+        k = gal_vpeek_(p);
+        if (gal_vident_(k, "none")) { p->i++; v->fallback = GAL_PAINT_NONE; }
+        else if (k) { if (!gal_vcolor_(p, &v->color, 0)) return 0; v->fallback = GAL_PAINT_COLOR; }
+    } else {
+        if (!gal_vcolor_(p, &v->color, 0)) return 0;
+        v->kind = GAL_PAINT_COLOR;
+    }
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// stroke-dasharray: none | [<length-percentage> | <number>]# (commas or
+// spaces; a number is px)
+static b32 gal_pdash_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; out->kind = GAL_V_KW; return 1; }
+    gal_sval *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n && k->type == GAL_T_COMMA) { p->i++; k = gal_vpeek_(p); if (!k) return 0; }
+        if (n >= 256) return 0;
+        gal_sval e;
+        if (k->type == GAL_T_NUMBER) {
+            if (k->num < 0) return 0;
+            gal_zero_(&e, (iz)sizeof(e));
+            e.kind = GAL_V_LEN;
+            e.unit = GAL_U_PX;
+            e.num = (f32)k->num;
+            p->i++;
+        } else if (!gal_plp_(p, GAL_F_NONNEG, &e) || e.kind == GAL_V_KW) return 0;
+        *PUSH(p->t, v, n, cap) = e;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 // contain: none | strict | content | [size | inline-size] || layout ||
 // style || paint
 static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
@@ -14648,6 +14751,20 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
     case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
     case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
+    case GAL_PT_PAINT: ok = gal_ppaint_(p, out); break;
+    case GAL_PT_DASH: ok = gal_pdash_(p, out); break;
+    case GAL_PT_SVGLEN: {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && k->type == GAL_T_NUMBER) {
+            if ((d->arg & GAL_F_NONNEG) && k->num < 0) break;
+            out->kind = GAL_V_LEN;
+            out->unit = GAL_U_PX;
+            out->num = (f32)k->num;
+            p->i++;
+            ok = 1;
+        } else ok = gal_plp_(p, (u32)d->arg, out) && out->kind != GAL_V_KW;
+        break;
+    }
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -15854,6 +15971,12 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->z_auto = 1;
     s->aspect_auto = 1;
     s->opacity = 1;
+    s->fill.kind = GAL_PAINT_COLOR;
+    s->fill.color.a = 1;
+    s->fill_opacity = s->stroke_opacity = 1;
+    s->stroke_miterlimit = 4;
+    s->stroke_width.kind = GAL_L_LEN;
+    s->stroke_width.px = 1;
     static gal_str const serif = {"serif", 5};
     s->font_family = &serif;
     s->nfont_family = 1;
@@ -16228,7 +16351,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
     case GAL_PT_ALIGN:
         *(u8 *)f = (u8)v->kw;
         break;
-    case GAL_PT_LP:
+    case GAL_PT_LP: case GAL_PT_SVGLEN:
         *(gal_len *)f = gal_cclen_(c, v);
         break;
     case GAL_PT_BWIDTH:
@@ -16247,7 +16370,28 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         if (v->kind == GAL_V_KW) { s->z_auto = 1; s->z_index = 0; }
         else { s->z_auto = 0; s->z_index = (i32)v->num; }
         break;
-    case GAL_PT_OPACITY: s->opacity = gal_clampf_(v->num, 0, 1); break;
+    case GAL_PT_OPACITY: *(f32 *)f = gal_clampf_(v->num, 0, 1); break;
+    case GAL_PT_PAINT: {
+        gal_spaint const *sp = (gal_spaint const *)v->p;
+        gal_paint *o = (gal_paint *)f;
+        gal_zero_(o, (iz)sizeof(*o));
+        o->kind = sp->kind;
+        o->fallback = sp->fallback;
+        o->url = sp->url;
+        if (sp->kind == GAL_PAINT_COLOR || (sp->kind == GAL_PAINT_URL && sp->fallback == GAL_PAINT_COLOR))
+            o->color = gal_colorresolve_(&sp->color, s->color, c->dark);
+        break;
+    }
+    case GAL_PT_DASH: {
+        if (v->kind == GAL_V_KW) { s->stroke_dasharray = 0; s->nstroke_dasharray = 0; break; }
+        gal_sval const *sv = (gal_sval const *)v->p;
+        i32 n = (i32)v->num;
+        gal_len *o = NEW(c->t, n, gal_len);
+        for (i32 q = 0; q < n; q++) o[q] = gal_cclen_(c, &sv[q]);
+        s->stroke_dasharray = o;
+        s->nstroke_dasharray = n;
+        break;
+    }
     case GAL_PT_ASPECT: s->aspect_ratio = v->num; s->aspect_auto = (u8)(v->kw || v->num <= 0); break;
     case GAL_PT_FFAMILY:
         s->font_family = (gal_str const *)v->p;
@@ -19124,11 +19268,52 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     if (!n->nattr && !(n->ns == GAL_NS_HTML && (n->name == GAL_A_td || n->name == GAL_A_th))) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
-    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+    if (n->ns == GAL_NS_SVG) {
         // width and height are presentation attributes: CSS lengths, where
         // a bare number is px and a percentage is of the containing block
-        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
-        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        if (a == GAL_A_svg) {
+            gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+            gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        }
+        // the painting presentation attributes (SVG 2): declarations of the
+        // same name (bare numbers are px for the lengths)
+        static char const *const pres[] = {
+            "fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-miterlimit", "stroke-dasharray",
+            "stroke-linecap", "stroke-linejoin", "fill-rule", "clip-rule", "opacity", "color", "display",
+            "visibility", "font-family", "font-weight", "font-style", "overflow",
+            "stroke-width", "stroke-dashoffset", "font-size",   // lengths: last
+        };
+        for (i32 q = 0; q < n->nattr; q++) {
+            gal_attr const *at = &d->attrs[n->attr + q];
+            if (at->ns) continue;
+            gal_str nm = gal_atom_name(d, at->name), v = at->value;
+            b32 bad = 0;
+            for (iz k = 0; k < v.len && !bad; k++) bad = v.data[k] == ';' || v.data[k] == '{' || v.data[k] == '}' || v.data[k] == '!';
+            if (bad) continue;
+            for (i32 r = 0; r < (i32)countof(pres); r++) {
+                iz pl = 0;
+                while (pres[r][pl]) pl++;
+                gal_str z = {pres[r], pl};
+                if (!gal_streq_(nm, z)) continue;
+                if (r >= (i32)countof(pres) - 3) {
+                    // a bare number is px; anything else as written
+                    gal_str tv = gal_trim_(v);
+                    iz i = 0;
+                    while (i < tv.len && (gal_isdigit_((u8)tv.data[i]) || tv.data[i] == '.' || (!i && tv.data[i] == '-'))) i++;
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, tv.data, tv.len);
+                    if (i && i == tv.len) gal_bputs_(t, &b, S("px"));
+                    gal_bputc_(t, &b, ';');
+                } else {
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, v.data, v.len);
+                    gal_bputc_(t, &b, ';');
+                }
+                break;
+            }
+        }
         gal_str r = {b.data, b.len};
         return r;
     }
@@ -19821,7 +20006,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         gal_outkw_(o, GAL_KS_ALIGN, v & 0x1f);
         break;
     }
-    case GAL_PT_LP: gal_outlen_(o, (gal_len const *)f); break;
+    case GAL_PT_LP: case GAL_PT_SVGLEN: gal_outlen_(o, (gal_len const *)f); break;
     case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_PXLEN:
         gal_outnum_(o, *(f32 const *)f); gal_outz_(o, "px"); break;
     case GAL_PT_RADIUS: {
@@ -20036,7 +20221,23 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
-    case GAL_PT_OPACITY: gal_outnum_(o, s->opacity); break;
+    case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
+    case GAL_PT_PAINT: {
+        gal_paint const *pt = (gal_paint const *)f;
+        if (pt->kind == GAL_PAINT_NONE) { gal_outz_(o, "none"); break; }
+        if (pt->kind == GAL_PAINT_URL) {
+            gal_outz_(o, "url(\""); gal_outs_(o, pt->url); gal_outz_(o, "\")");
+            if (pt->fallback == GAL_PAINT_NONE) break;
+            gal_outz_(o, " ");
+        }
+        gal_outcolor_(o, pt->color);
+        break;
+    }
+    case GAL_PT_DASH: {
+        if (!s->nstroke_dasharray) gal_outz_(o, "none");
+        for (i32 q = 0; q < s->nstroke_dasharray; q++) { if (q) gal_outz_(o, ", "); gal_outlen_(o, &s->stroke_dasharray[q]); }
+        break;
+    }
     case GAL_PT_ASPECT:
         if (s->aspect_auto && s->aspect_ratio <= 0) gal_outz_(o, "auto");
         else { if (s->aspect_auto) gal_outz_(o, "auto "); gal_outnum_(o, s->aspect_ratio); gal_outz_(o, " / 1"); }

@@ -169,6 +169,10 @@ typedef struct { float r, g, b, a; } gal_color;
     X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
 #define GAL_KWS_CONTAINERTYPE(X) X(CONTAINER, NORMAL, "normal") X(CONTAINER, SIZE, "size") \
     X(CONTAINER, INLINE_SIZE, "inline-size")
+#define GAL_KWS_FILLRULE(X) X(FILLRULE, NONZERO, "nonzero") X(FILLRULE, EVENODD, "evenodd")
+#define GAL_KWS_LINECAP(X) X(LINECAP, BUTT, "butt") X(LINECAP, ROUND, "round") X(LINECAP, SQUARE, "square")
+#define GAL_KWS_LINEJOIN(X) X(LINEJOIN, MITER, "miter") X(LINEJOIN, ROUND, "round") X(LINEJOIN, BEVEL, "bevel") \
+    X(LINEJOIN, MITER_CLIP, "miter-clip") X(LINEJOIN, ARCS, "arcs")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
@@ -232,6 +236,9 @@ enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
 enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_FILLRULE(GAL_KWENUM_) };
+enum { GAL_KWS_LINECAP(GAL_KWENUM_) };
+enum { GAL_KWS_LINEJOIN(GAL_KWENUM_) };
 enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
@@ -335,6 +342,18 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// An SVG paint (fill, stroke): none, a color (currentcolor resolved), or
+// a url() to a paint server for the host, with an optional fallback.
+// context-fill and context-stroke count as none.
+enum { GAL_PAINT_NONE, GAL_PAINT_COLOR, GAL_PAINT_URL };
+typedef struct {
+    uint8_t kind;             // GAL_PAINT_
+    uint8_t fallback;         // GAL_PAINT_URL: GAL_PAINT_NONE or _COLOR (the color)
+    uint8_t pad[2];
+    gal_color color;
+    gal_str url;              // resolved (see gal_doc.url)
+} gal_paint;
+
 // contain (CSS Containment 2): bits. strict is size, layout, paint and
 // style; content is layout, paint and style.
 enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
@@ -418,6 +437,16 @@ struct gal_cstyle {
     // (gal_layout lays the document out again once its size is known).
     uint8_t container_type;          // GAL_CONTAINER_
     uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
+    // SVG painting (all inherited). Presentation attributes (fill="red")
+    // count as author rules of specificity 0 before the sheets.
+    gal_paint fill, stroke;          // initial: black, none
+    float   fill_opacity, stroke_opacity, stroke_miterlimit;   // 1, 1, 4
+    gal_len stroke_width;            // 1px
+    gal_len const *stroke_dasharray; int32_t nstroke_dasharray;   // none: 0
+    gal_len stroke_dashoffset;
+    uint8_t fill_rule, clip_rule;    // GAL_FILLRULE_
+    uint8_t stroke_linecap;          // GAL_LINECAP_
+    uint8_t stroke_linejoin;         // GAL_LINEJOIN_
     gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
