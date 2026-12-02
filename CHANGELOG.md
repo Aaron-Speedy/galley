@@ -87,6 +87,11 @@ The first release. Everything below is new.
 - Min-content widths keep a `white-space: nowrap` inline's words
   together inside a wrapping block (flex nav items no longer shrink
   under their text, whitehouse.gov).
+- Legacy table pages: `<center>` and `align=center|right` on divs and
+  table parts move nested tables and blocks (`-webkit-center`), cells
+  without attributes take their table's `cellpadding`, and in quirks
+  mode the body and cells drop default margins at their edges (lists
+  and paragraphs in cells) and forms get a bottom margin.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing

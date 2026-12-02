@@ -36,7 +36,7 @@ static char const *const gal_uacss_[] = {
     "tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit }\n"
     "tr { display: table-row; vertical-align: inherit; border-color: inherit }\n"
     "td, th { display: table-cell; vertical-align: inherit; padding: 1px }\n"
-    "th { font-weight: bold; text-align: -webkit-center }\n"
+    "th { font-weight: bold; text-align: center }\n"   // Blink: -internal-center, which leaves blocks alone
     "h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; font-weight: bold }\n"
     "h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; font-weight: bold }\n"
     "h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }\n"
@@ -2361,7 +2361,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if (gal_attr_get(d, node, GAL_A_nowrap).data) gal_bputs_(t, &b, S("white-space:nowrap;"));
     }
     if (a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr || a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 0);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 1);   // aligns nested tables too
         if ((v = gal_attr_get(d, node, GAL_A_valign)).data) {
             v = gal_trim_(v);
             if (gal_strieq_(v, S("top")) || gal_strieq_(v, S("middle")) || gal_strieq_(v, S("bottom")) || gal_strieq_(v, S("baseline"))) {
@@ -2399,7 +2399,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     }
     if (a == GAL_A_div || a == GAL_A_p || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 || a == GAL_A_h4 ||
         a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_caption || a == GAL_A_legend) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div || a == GAL_A_caption);
     }
     if (a == GAL_A_font) {
         if ((v = gal_attr_get(d, node, GAL_A_color)).data) gal_hintcolor_(t, &b, "color", v);
