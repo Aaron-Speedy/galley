@@ -852,6 +852,23 @@ static void box_rect(P *P_, int32_t b, float x, float y, float w, float h, float
     out[0] = ox + x * s; out[1] = oy + y * s; out[2] = ox + (x + w) * s; out[3] = oy + (y + h) * s;
 }
 
+// A form control whose borders are still the UA's (2px inset or outset).
+static int native_control(gal_doc *d, gal_box const *x)
+{
+    gal_node const *n = &d->nodes[x->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML || x->pseudo) return 0;
+    if (n->name != GAL_A_input && n->name != GAL_A_select && n->name != GAL_A_textarea && n->name != GAL_A_button) return 0;
+    gal_cstyle const *s = x->style;
+    for (int i = 0; i < 4; i++) {
+        int st = s->border_style[i];
+        if (st != GAL_BORDERSTYLE_INSET && st != GAL_BORDERSTYLE_OUTSET && !(n->name != GAL_A_input && n->name != GAL_A_button && st == GAL_BORDERSTYLE_SOLID && s->border_width[i] <= 1))
+            return 0;
+        if (s->border_width[i] > 2) return 0;
+    }
+    for (int k = 0; k < 4; k++) if (gal_len_resolve(&s->border_radius[k][0], x->w, 0) > 0) return 0;
+    return 1;
+}
+
 static void paint_box_decor(P *P_, int32_t b, float op)
 {
     gal_box const *x = &P_->d->boxes[b];
@@ -860,6 +877,25 @@ static void paint_box_decor(P *P_, int32_t b, float op)
     float bb[4];
     box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
     gal_cstyle const *s = x->style;
+    if (native_control(P_->d, x)) {
+        // a form control still in its UA borders: drawn as Chromium's
+        // native controls look (1px grey, rounded), on its own background
+        float sc = P_->scale, r[4][2];
+        for (int k = 0; k < 4; k++) r[k][0] = r[k][1] = 2 * sc;
+        gal_node const *n = &P_->d->nodes[x->node];
+        gal_str ty = gal_attr_get(P_->d, x->node, GAL_A_type);
+        if (n->name == GAL_A_input && ty.data && ((ty.len == 8 && !strncasecmp(ty.data, "checkbox", 8)) || (ty.len == 5 && !strncasecmp(ty.data, "radio", 5))))
+            return;   // drawn whole by paint_replaced
+        if (s->visibility != GAL_VISIBILITY_VISIBLE) return;
+        uint32_t edge = pt_color((gal_color){.463f, .463f, .463f, 1}, op);
+        pt_rrect(P_->c, bb[0], bb[1], bb[2], bb[3], r, edge);
+        float ri[4][2];
+        for (int k = 0; k < 4; k++) ri[k][0] = ri[k][1] = 1 * sc;
+        gal_color bgc = s->background_color;
+        if (bgc.a <= 0) bgc = (gal_color){1, 1, 1, 1};
+        pt_rrect(P_->c, bb[0] + sc, bb[1] + sc, bb[2] - sc, bb[3] - sc, ri, pt_color(bgc, op));
+        return;
+    }
     if (!s->nbox_shadow) {   // off screen
         gb_canvas const *c = P_->c;
         if (bb[1] > (float)c->cy1 || bb[3] < (float)c->cy0 || bb[0] > (float)c->cx1 || bb[2] < (float)c->cx0) return;
@@ -1073,7 +1109,16 @@ static void paint_run(P *P_, int32_t r, float op)
             gal_decoration const *dc = &s->decorations[k];
             uint32_t dcol = pt_color(dc->color, op);
             float th = dc->thickness > 0 ? dc->thickness * sc : maxf(1, roundf(u->size * sc / 16));
-            float x0 = ox + startx * sc, x1 = ox + (startx + u->w) * sc;
+            // white space hanging at the end of a line is not decorated
+            float dw = u->w;
+            int lastonline = r + 1 >= d->nruns || d->runs[r + 1].line != u->line;
+            if (lastonline) {
+                ptrdiff_t e = n;
+                while (e > 0 && t[e - 1] == ' ') e--;
+                if (e < n) dw -= font_width(u->font, u->size, sc, t + e, n - e) + (ls + ws) * (float)(n - e);
+                if (dw < 0) dw = 0;
+            }
+            float x0 = ox + startx * sc, x1 = ox + (startx + dw) * sc;
             if (dc->line & GAL_DECO_UNDERLINE) deco_line(c, dc->style, x0, x1, roundf(base + maxf(m.underline * sc, th)), th, dcol);
             if (dc->line & GAL_DECO_OVERLINE) deco_line(c, dc->style, x0, x1, roundf(base - m.ascent * sc), th, dcol);
             if (dc->line & GAL_DECO_LINE_THROUGH) deco_line(c, dc->style, x0, x1, roundf(base - m.xheight * sc / 2 - th / 2), th, dcol);
@@ -1174,7 +1219,13 @@ static void paint_replaced(P *P_, int32_t b, float op)
         ptrdiff_t len = v.len;
         for (ptrdiff_t i = 0; i < len; i++) if (v.data[i] == '\n') { len = i; break; }
         pt_text(c, s->font, s->font_size, sc, tx, roundf(base), v.data, len, tc);
-        if (n->name == GAL_A_select) pt_text(c, s->font, s->font_size * .8f, sc, cb[2] - s->font_size * sc, roundf(base), "\xe2\x96\xbe", 3, tc);
+        if (n->name == GAL_A_select) {   // a chevron, as Chromium draws it
+            c->cx1 = save.cx1;
+            float cx = cb[2] - 7 * sc, cy = (cb[1] + cb[3]) / 2, w = 3.5f * sc, t = 1.3f * sc;
+            float pv[] = {cx - w, cy - w / 2, cx - w + t, cy - w / 2 - t * .7f, cx, cy + w / 2 - t * 1.4f, cx + w - t, cy - w / 2 - t * .7f,
+                          cx + w, cy - w / 2, cx, cy + w / 2};
+            pt_poly(c, pv, 6, tc);
+        }
         c->cx0 = save.cx0; c->cy0 = save.cy0; c->cx1 = save.cx1; c->cy1 = save.cy1;
     }
 }
@@ -1373,8 +1424,10 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     for (int k = 0; k < floats.n; k++) paint_context(P_, floats.v[k].box, op, depth + 1);
     for (int k = 0; k < inl.n; k++) paint_item(P_, &inl.v[k], op, depth);
     for (; i < pos.n; i++) paint_context(P_, pos.v[i].box, op, depth + 1);
-    paint_scrollbar(P_, b);
-    for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
+    if (P_->v->scrollbars) {
+        paint_scrollbar(P_, b);
+        for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
+    }
     items self = {0};
     add(&self, b, 0, 0);
     paint_outlines(P_, &self, op);

@@ -225,6 +225,7 @@ typedef struct {
     int   ox, oy, w, h;       // the viewport's rectangle on the canvas, device px
     int32_t hover;            // debug overlay: the element under the pointer
     int   outlines;           // debug: outline every box
+    int   scrollbars;         // show where scroll containers are scrolled to
     // find highlights: runs and byte ranges
     int32_t const *hl_run; int32_t const *hl_off, *hl_len; int nhl; int hl_cur;
 } gb_view;

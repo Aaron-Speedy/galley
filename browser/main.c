@@ -13,6 +13,8 @@
 #include <string.h>
 #include <strings.h>
 #include <math.h>
+#include <signal.h>
+#include <unistd.h>
 #include <SDL3/SDL.h>
 
 static void usage(FILE *f)
@@ -322,6 +324,31 @@ static int map_key(SDL_Keycode k)
     return K_NONE;
 }
 
+static volatile sig_atomic_t stop_signal;
+static void on_signal(int sig) { (void)sig; stop_signal = 1; alarm(3); }   // SIGALRM ends a stuck exit
+static void on_alarm(int sig) { (void)sig; _exit(1); }
+
+// A watchdog for SDL itself: when the compositor goes away, libwayland can
+// leave SDL spinning inside a call. Calls into SDL normally return within
+// a frame; one that has not returned in five seconds means the display is
+// gone, and the process ends.
+static _Atomic double sdl_since;   // when the current SDL call began (0: none)
+static void *watchdog(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        struct timespec ts = {1, 0};
+        nanosleep(&ts, 0);
+        double t = sdl_since;
+        if (t > 0 && gb_now() - t > 5) {
+            static char const msg[] = "galley-browser: the display stopped responding\n";
+            if (write(2, msg, sizeof msg - 1) < 0) {}
+            _exit(1);
+        }
+    }
+    return 0;
+}
+
 static int window(char const *url)
 {
     if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "galley-browser: %s\n", SDL_GetError()); return 1; }
@@ -343,11 +370,26 @@ static int window(char const *url)
     int cur = -1;
     app_open(a, url && *url ? url : "about:help");
     SDL_StartTextInput(win);
-    int dirty = 1;
+    int dirty = 1, idlespins = 0;
     char lasttitle[512] = "";
-    while (!app_quit(a)) {
+    signal(SIGTERM, on_signal);
+    signal(SIGINT, on_signal);
+    signal(SIGHUP, on_signal);
+    signal(SIGALRM, on_alarm);
+    pthread_t wd;
+    pthread_create(&wd, 0, watchdog, 0);
+    pthread_detach(wd);
+    while (!app_quit(a) && !stop_signal) {
         SDL_Event e;
+        double t0 = gb_now();
+        sdl_since = t0;
         int got = SDL_WaitEventTimeout(&e, app_busy(a) ? 16 : 100);
+        sdl_since = 0;
+        // a display that went away makes waiting return at once: leave
+        // rather than spin
+        if (!got && gb_now() - t0 < .002) {
+            if (++idlespins > 500) { fprintf(stderr, "galley-browser: lost the display (%s)\n", SDL_GetError()); break; }
+        } else idlespins = 0;
         while (got) {
             float k = dens > 0 ? dens : 1;   // event coordinates are in window units
             switch (e.type) {
@@ -392,7 +434,9 @@ static int window(char const *url)
             }
             }
             dirty = 1;
+            sdl_since = gb_now();
             got = SDL_PollEvent(&e);
+            sdl_since = 0;
         }
         if (app_tick(a)) dirty = 1;
         if (app_busy(a)) dirty = 1;   // the loading bar moves
@@ -404,9 +448,11 @@ static int window(char const *url)
             tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, c->w, c->h);
             tw = c->w; th = c->h;
         }
+        sdl_since = gb_now();
         SDL_UpdateTexture(tex, 0, c->px, c->stride * 4);
         SDL_RenderTexture(ren, tex, 0, 0);
         SDL_RenderPresent(ren);
+        sdl_since = 0;
         char const *t = app_title(a);
         if (strcmp(t, lasttitle)) { SDL_SetWindowTitle(win, t); snprintf(lasttitle, sizeof lasttitle, "%s", t); }
         int want = app_cursor(a);
