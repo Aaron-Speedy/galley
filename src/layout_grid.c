@@ -314,8 +314,8 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
         if (avail >= 0 && mode == 0) {
             // find the fr size: leftover over the flex factors, treating
             // tracks whose base exceeds their share as inflexible
-            u8 inflex[GAL_MAX_TRACKS + 64];
-            for (i32 k = 0; k < nt && k < GAL_MAX_TRACKS + 64; k++) inflex[k] = !tr[k].flex;
+            u8 *inflex = NEW(L->t, nt + 1, u8);
+            for (i32 k = 0; k < nt; k++) inflex[k] = !tr[k].flex;
             for (i32 guard = 0; guard < nt + 2; guard++) {
                 f32 left = avail - gap * (f32)(nt > 0 ? nt - 1 : 0), fsum = 0;
                 for (i32 k = 0; k < nt; k++) {
@@ -443,6 +443,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         // clamp lines to the limit
         if (!aa) {
             if (rs[q] < -GAL_MAX_TRACKS) rs[q] = -GAL_MAX_TRACKS;
+            if (rs[q] > GAL_MAX_TRACKS - 1) rs[q] = GAL_MAX_TRACKS - 1;
             if (re[q] > GAL_MAX_TRACKS) re[q] = GAL_MAX_TRACKS;
             if (re[q] <= rs[q]) re[q] = rs[q] + 1;
             if (rs[q] < minr) minr = rs[q];
@@ -450,6 +451,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         }
         if (!bb) {
             if (cs[q] < -GAL_MAX_TRACKS) cs[q] = -GAL_MAX_TRACKS;
+            if (cs[q] > GAL_MAX_TRACKS - 1) cs[q] = GAL_MAX_TRACKS - 1;
             if (ce[q] > GAL_MAX_TRACKS) ce[q] = GAL_MAX_TRACKS;
             if (ce[q] <= cs[q]) ce[q] = cs[q] + 1;
             if (cs[q] < minc) minc = cs[q];
@@ -569,6 +571,19 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     }
     if (nrows > GAL_MAX_TRACKS * 2) nrows = GAL_MAX_TRACKS * 2;
     if (ncols > GAL_MAX_TRACKS * 2) ncols = GAL_MAX_TRACKS * 2;
+    // items stay inside the clamped grid (every later pass indexes tracks
+    // by an item's lines)
+    for (i32 q = 0; q < n; q++) {
+        gal_gitem *g = &it[q];
+        if (g->r0 < 0) g->r0 = 0;
+        if (g->r0 > nrows - 1) g->r0 = nrows - 1;
+        if (g->r1 > nrows) g->r1 = nrows;
+        if (g->r1 <= g->r0) g->r1 = g->r0 + 1;
+        if (g->c0 < 0) g->c0 = 0;
+        if (g->c0 > ncols - 1) g->c0 = ncols - 1;
+        if (g->c1 > ncols) g->c1 = ncols;
+        if (g->c1 <= g->c0) g->c1 = g->c0 + 1;
+    }
     // tracks: implicit before the explicit grid, explicit, implicit after
     gal_gtrack *R = NEW(L->t, nrows + 1, gal_gtrack), *C = NEW(L->t, ncols + 1, gal_gtrack);
     gal_tracks const *ar = &s->grid_auto_rows, *ac = &s->grid_auto_columns;

@@ -1134,6 +1134,15 @@ typedef struct { float r, g, b, a; } gal_color;
     X(ANIMDIR, ALTERNATE, "alternate") X(ANIMDIR, ALTERNATE_REVERSE, "alternate-reverse")
 #define GAL_KWS_ANIMFILL(X) X(ANIMFILL, NONE, "none") X(ANIMFILL, FORWARDS, "forwards") \
     X(ANIMFILL, BACKWARDS, "backwards") X(ANIMFILL, BOTH, "both")
+#define GAL_KWS_BLEND(X) X(BLEND, NORMAL, "normal") X(BLEND, MULTIPLY, "multiply") X(BLEND, SCREEN, "screen") \
+    X(BLEND, OVERLAY, "overlay") X(BLEND, DARKEN, "darken") X(BLEND, LIGHTEN, "lighten") \
+    X(BLEND, COLOR_DODGE, "color-dodge") X(BLEND, COLOR_BURN, "color-burn") X(BLEND, HARD_LIGHT, "hard-light") \
+    X(BLEND, SOFT_LIGHT, "soft-light") X(BLEND, DIFFERENCE, "difference") X(BLEND, EXCLUSION, "exclusion") \
+    X(BLEND, HUE, "hue") X(BLEND, SATURATION, "saturation") X(BLEND, COLOR, "color") \
+    X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
+#define GAL_KWS_CONTAINERTYPE(X) X(CONTAINER, NORMAL, "normal") X(CONTAINER, SIZE, "size") \
+    X(CONTAINER, INLINE_SIZE, "inline-size")
+#define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
@@ -1194,6 +1203,9 @@ enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
+enum { GAL_KWS_BLEND(GAL_KWENUM_) };
+enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
@@ -1296,6 +1308,27 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// contain (CSS Containment 2): bits. strict is size, layout, paint and
+// style; content is layout, paint and style.
+enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
+       GAL_CONTAIN_PAINT = 16 };
+
+// A filter function (Filter Effects 1), for filter and backdrop-filter.
+// v: blur, the radius in px; hue-rotate, degrees; the others, the amount
+// as a number (100% is 1; grayscale, invert, opacity and sepia at most 1).
+// drop-shadow uses shadow (x, y, blur, color; no spread, not inset).
+// url() is left to the host.
+enum { GAL_FILTER_BLUR, GAL_FILTER_BRIGHTNESS, GAL_FILTER_CONTRAST, GAL_FILTER_GRAYSCALE, GAL_FILTER_HUE_ROTATE,
+       GAL_FILTER_INVERT, GAL_FILTER_OPACITY, GAL_FILTER_SATURATE, GAL_FILTER_SEPIA, GAL_FILTER_DROP_SHADOW,
+       GAL_FILTER_URL };
+typedef struct {
+    uint8_t kind;             // GAL_FILTER_
+    uint8_t pad[3];
+    float   v;
+    gal_shadow shadow;        // GAL_FILTER_DROP_SHADOW
+    gal_str url;              // GAL_FILTER_URL: resolved (see gal_doc.url)
+} gal_filterfn;
+
 // clip-path (CSS Masking 1): a basic shape and/or a geometry box, or a
 // url() for the host. Lengths keep their percentages for layout time;
 // see gal_box_clip for the shape in page px.
@@ -1346,6 +1379,19 @@ struct gal_cstyle {
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
     gal_clippath const *clip_path;   // none: null
+    // Filter Effects and Compositing. A filter, a backdrop-filter or a
+    // mix-blend-mode other than normal (and isolation: isolate) make a
+    // stacking context; layout is otherwise unchanged.
+    gal_filterfn const *filter; int32_t nfilter;                    // none: 0
+    gal_filterfn const *backdrop_filter; int32_t nbackdrop_filter;  // none: 0
+    uint8_t mix_blend_mode;          // GAL_BLEND_
+    uint8_t isolation;               // GAL_ISOLATION_
+    // Container queries: an element with a container type other than
+    // normal is a query container for @container rules and cq* units
+    // (gal_layout lays the document out again once its size is known).
+    uint8_t container_type;          // GAL_CONTAINER_
+    uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
+    gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
     // state of finite animations that fill forwards is in this style.
@@ -2362,6 +2408,13 @@ struct gal_docx {
     gal_t     t;            // the calling thread's work state
     struct gal_sstate_ *style;          // style state (gal_style)
     struct gal_extrasheet *extra;       // sheets from gal_add_sheet
+    // Container queries: each query container's content box size (w, h
+    // per element) from the last layout, -1 before; gal_layout styles
+    // and lays out again while they change (see gal_layout).
+    f32      *cq;
+    gal_media smedia;       // the media of the last gal_style
+    u8        hascq;        // the last gal_style made a query container
+    u8        restyle;      // gal_layout is restyling: report nothing twice
 };
 
 static void gal_ctxinit_(void *arg)
@@ -9086,6 +9139,8 @@ enum {
     GAL_REL_CH, GAL_REL_RCH, GAL_REL_CAP, GAL_REL_RCAP, GAL_REL_IC,
     GAL_REL_RIC, GAL_REL_LH, GAL_REL_RLH, GAL_REL_VW, GAL_REL_VH,
     GAL_REL_VMIN, GAL_REL_VMAX, GAL_REL_VI, GAL_REL_VB,
+    GAL_REL_CQW, GAL_REL_CQH, GAL_REL_CQI, GAL_REL_CQB, GAL_REL_CQMIN, GAL_REL_CQMAX,
+    GAL_REL_COUNT_
 };
 #define GAL_UNITS(X) \
     X(NONE, "",     GAL_TY_N,      1, NONE) \
@@ -9123,6 +9178,9 @@ enum {
     X(SVI,  "svi",  GAL_TY_LENGTH, 1, VI) X(SVB, "svb", GAL_TY_LENGTH, 1, VB) \
     X(LVI,  "lvi",  GAL_TY_LENGTH, 1, VI) X(LVB, "lvb", GAL_TY_LENGTH, 1, VB) \
     X(DVI,  "dvi",  GAL_TY_LENGTH, 1, VI) X(DVB, "dvb", GAL_TY_LENGTH, 1, VB) \
+    X(CQW,  "cqw",  GAL_TY_LENGTH, 1, CQW) X(CQH, "cqh", GAL_TY_LENGTH, 1, CQH) \
+    X(CQI,  "cqi",  GAL_TY_LENGTH, 1, CQI) X(CQB, "cqb", GAL_TY_LENGTH, 1, CQB) \
+    X(CQMIN, "cqmin", GAL_TY_LENGTH, 1, CQMIN) X(CQMAX, "cqmax", GAL_TY_LENGTH, 1, CQMAX) \
     X(DEG,  "deg",  GAL_TY_ANGLE,  1, NONE) \
     X(GRAD, "grad", GAL_TY_ANGLE,  0.9, NONE) \
     X(RAD,  "rad",  GAL_TY_ANGLE,  57.29577951308232, NONE) \
@@ -9558,7 +9616,7 @@ static gal_calc *gal_calcparse_(gal_vp *p, i32 want, i32 pctas)
 
 // Values given to relative units: the font and viewport sizes in px.
 typedef struct {
-    f64 rel[GAL_REL_VB + 1];   // px per unit, by GAL_REL_
+    f64 rel[GAL_REL_COUNT_];   // px per unit, by GAL_REL_
 } gal_ureso;
 
 // The canonical value (px, deg, s, Hz, dppx) of v in unit u.
@@ -9778,7 +9836,11 @@ static char const *const gal_csnames_[] = {
 
 // A specified color: components in its own space (sRGB in 0..1), as
 // written, for computing and for serialization.
-enum { GAL_SC_COLOR, GAL_SC_CURRENT, GAL_SC_LIGHTDARK, GAL_SC_SYSTEM };
+enum { GAL_SC_COLOR, GAL_SC_CURRENT, GAL_SC_LIGHTDARK, GAL_SC_SYSTEM, GAL_SC_MIX };
+// color-mix() spaces besides GAL_CS_: hsl and hwb (sRGB, polar)
+enum { GAL_MIX_HSL = 100, GAL_MIX_HWB };
+// color-mix() hue interpolation
+enum { GAL_HUE_SHORTER, GAL_HUE_LONGER, GAL_HUE_INCREASING, GAL_HUE_DECREASING };
 typedef struct gal_scolor gal_scolor;
 struct gal_scolor {
     u8  kind;     // GAL_SC_
@@ -9788,7 +9850,10 @@ struct gal_scolor {
     f32 c[4];     // components (c[3]: cmyk's black), sRGB in 0..1
     f32 alpha;
     gal_str custom;              // color(--name ...)
-    gal_scolor const *pair;      // light-dark(): two colors
+    gal_scolor const *pair;      // light-dark(), color-mix(): two colors
+    u8  hue;                     // color-mix(): GAL_HUE_ (space: the
+                                 // interpolation space; c[0], c[1]: the
+                                 // percentages, -1 when not given)
 };
 
 static void gal_mat3_(f64 const m[9], f64 const in[3], f64 out[3])
@@ -10247,6 +10312,66 @@ static b32 gal_vcolorfn_(gal_vp *p, gal_scolor *c, b32 dark)
         if (!gal_vdone_(p)) goto out;
         for (i32 q = 0; q < 4; q++) c->c[q] = (f32)v[q];
         ok = 1;
+    } else if (gal_strieq_(name, S("color-mix"))) {
+        // in <space> [<hue-method> hue]? , <color> && <percentage>? , <color> && <percentage>?
+        gal_ctok const *k1 = gal_vpeek_(p);
+        if (!gal_vident_(k1, "in")) goto out;
+        p->i++;
+        k1 = gal_vpeek_(p);
+        if (!k1 || k1->type != GAL_T_IDENT) goto out;
+        i32 sp = -1;
+        if (gal_strieq_(k1->s, S("xyz"))) sp = GAL_CS_XYZ_D65;
+        else if (gal_strieq_(k1->s, S("hsl"))) sp = GAL_MIX_HSL;
+        else if (gal_strieq_(k1->s, S("hwb"))) sp = GAL_MIX_HWB;
+        else for (i32 q = 0; q < GAL_CS_CMYK; q++) {
+            char const *nm = gal_csnames_[q];
+            iz nl = 0;
+            while (nm[nl]) nl++;
+            gal_str z = {nm, nl};
+            if (gal_strieq_(k1->s, z)) sp = q;
+        }
+        if (sp < 0) goto out;
+        p->i++;
+        b32 polar = sp == GAL_CS_LCH || sp == GAL_CS_OKLCH || sp == GAL_MIX_HSL || sp == GAL_MIX_HWB;
+        k1 = gal_vpeek_(p);
+        i32 hue = GAL_HUE_SHORTER;
+        if (k1 && k1->type == GAL_T_IDENT) {
+            hue = gal_vident_(k1, "shorter") ? GAL_HUE_SHORTER : gal_vident_(k1, "longer") ? GAL_HUE_LONGER :
+                  gal_vident_(k1, "increasing") ? GAL_HUE_INCREASING : gal_vident_(k1, "decreasing") ? GAL_HUE_DECREASING : -1;
+            if (hue < 0 || !polar) goto out;
+            p->i++;
+            if (!gal_vident_(gal_vpeek_(p), "hue")) goto out;
+            p->i++;
+        }
+        gal_scolor *pair = NEW(p->t, 2, gal_scolor);
+        f64 pct[2] = {-1, -1};
+        for (i32 q = 0; q < 2; q++) {
+            gal_ctok const *cm = gal_vpeek_(p);
+            if (!cm || cm->type != GAL_T_COMMA) goto out;
+            p->i++;
+            b32 got = 0;
+            for (i32 r = 0; r < 2; r++) {
+                gal_ctok const *z = gal_vpeek_(p);
+                if (z && z->type == GAL_T_PERCENTAGE && pct[q] < 0) {
+                    if (z->num < 0 || z->num > 100) goto out;
+                    pct[q] = z->num;
+                    p->i++;
+                } else if (!got && z && z->type != GAL_T_COMMA) {
+                    if (!gal_vcolor_(p, &pair[q], dark)) goto out;
+                    got = 1;
+                }
+            }
+            if (!got) goto out;
+        }
+        if (!gal_vdone_(p)) goto out;
+        if (pct[0] >= 0 && pct[1] >= 0 && pct[0] + pct[1] <= 0) goto out;
+        c->kind = GAL_SC_MIX;
+        c->space = (u8)sp;
+        c->hue = (u8)hue;
+        c->c[0] = (f32)pct[0];
+        c->c[1] = (f32)pct[1];
+        c->pair = pair;
+        ok = 1;
     } else if (gal_strieq_(name, S("light-dark"))) {
         gal_scolor *pair = NEW(p->t, 2, gal_scolor);
         if (!gal_vcolor_(p, &pair[0], dark)) goto out;
@@ -10337,12 +10462,137 @@ static b32 gal_vcolor_(gal_vp *p, gal_scolor *c, b32 dark)
     return 0;
 }
 
+// sRGB (gamma encoded) to a color-mix() interpolation space.
+static void gal_tospace_(gal_color s, i32 sp, f64 o[3])
+{
+    static f64 const srgb_to_xyz65[9] = {
+        0.41239079926595934, 0.357584339383878, 0.1804807884018343,
+        0.21263900587151027, 0.715168678767756, 0.07219231536073371,
+        0.01933081871559182, 0.11919477979462598, 0.9505321522496607,
+    };
+    static f64 const d65_to_d50[9] = {
+        1.0479298208405488, 0.022946793341019088, -0.05019222954313557,
+        0.029627815688159344, 0.990434484573249, -0.01707382502938514,
+        -0.009243058152591178, 0.015055144896577895, 0.7518742899580008,
+    };
+    f64 g[3] = {s.r, s.g, s.b}, lin[3], x[3], x50[3];
+    for (i32 k = 0; k < 3; k++) lin[k] = gal_srgb_tolin_(g[k]);
+    switch (sp) {
+    case GAL_CS_SRGB_LINEAR: for (i32 k = 0; k < 3; k++) o[k] = lin[k]; return;
+    case GAL_CS_XYZ_D65: gal_mat3_(srgb_to_xyz65, lin, o); return;
+    case GAL_CS_XYZ_D50: gal_mat3_(srgb_to_xyz65, lin, x); gal_mat3_(d65_to_d50, x, o); return;
+    case GAL_CS_LAB: case GAL_CS_LCH: {
+        gal_mat3_(srgb_to_xyz65, lin, x);
+        gal_mat3_(d65_to_d50, x, x50);
+        f64 kappa = 24389.0 / 27, eps = 216.0 / 24389, f[3];
+        f64 w[3] = {x50[0] / 0.9642956764295677, x50[1], x50[2] / 0.8251046025104602};
+        for (i32 k = 0; k < 3; k++) f[k] = w[k] > eps ? gal_pow_(w[k], 1.0 / 3) : (kappa * w[k] + 16) / 116;
+        o[0] = 116 * f[1] - 16; o[1] = 500 * (f[0] - f[1]); o[2] = 200 * (f[1] - f[2]);
+        break;
+    }
+    case GAL_CS_OKLAB: case GAL_CS_OKLCH: {
+        f64 l = 0.4122214708 * lin[0] + 0.5363325363 * lin[1] + 0.0514459929 * lin[2];
+        f64 m = 0.2119034982 * lin[0] + 0.6806995451 * lin[1] + 0.1073969566 * lin[2];
+        f64 z = 0.0883024619 * lin[0] + 0.2817188376 * lin[1] + 0.6299787005 * lin[2];
+        l = l < 0 ? -gal_pow_(-l, 1.0 / 3) : gal_pow_(l, 1.0 / 3);
+        m = m < 0 ? -gal_pow_(-m, 1.0 / 3) : gal_pow_(m, 1.0 / 3);
+        z = z < 0 ? -gal_pow_(-z, 1.0 / 3) : gal_pow_(z, 1.0 / 3);
+        o[0] = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * z;
+        o[1] = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * z;
+        o[2] = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * z;
+        break;
+    }
+    case GAL_MIX_HSL: case GAL_MIX_HWB: {
+        f64 mx = g[0] > g[1] ? (g[0] > g[2] ? g[0] : g[2]) : (g[1] > g[2] ? g[1] : g[2]);
+        f64 mn = g[0] < g[1] ? (g[0] < g[2] ? g[0] : g[2]) : (g[1] < g[2] ? g[1] : g[2]);
+        f64 d = mx - mn, h = 0;
+        if (d > 0) {
+            if (mx == g[0]) h = gal_fmod_((g[1] - g[2]) / d, 6);
+            else if (mx == g[1]) h = (g[2] - g[0]) / d + 2;
+            else h = (g[0] - g[1]) / d + 4;
+            h *= 60;
+            if (h < 0) h += 360;
+        }
+        o[0] = h;
+        if (sp == GAL_MIX_HWB) { o[1] = mn; o[2] = 1 - mx; return; }
+        f64 L = (mx + mn) / 2;
+        o[1] = d == 0 ? 0 : d / (1 - gal_fabs_(2 * L - 1));
+        o[2] = L;
+        return;
+    }
+    default: for (i32 k = 0; k < 3; k++) o[k] = g[k]; return;
+    }
+    if (sp == GAL_CS_LCH || sp == GAL_CS_OKLCH) {
+        f64 a = o[1], b = o[2], h = gal_atan2_(b, a) * 180 / gal_pi_;
+        o[1] = gal_sqrt_(a * a + b * b);
+        o[2] = h < 0 ? h + 360 : h;
+    }
+}
+
+// color-mix(): premultiplied interpolation in the mix's space (CSS Color 5).
+static gal_color gal_mix_(gal_scolor const *c, gal_color a, gal_color b)
+{
+    i32 sp = c->space;
+    f64 p1 = c->c[0], p2 = c->c[1];
+    if (p1 < 0 && p2 < 0) p1 = p2 = 50;
+    else if (p1 < 0) p1 = 100 - p2;
+    else if (p2 < 0) p2 = 100 - p1;
+    f64 sum = p1 + p2, mult = sum < 100 ? sum / 100 : 1;
+    if (sum <= 0) { gal_color z = {0, 0, 0, 0}; return z; }
+    p1 /= sum; p2 /= sum;
+    f64 u[3], v[3], o[3];
+    gal_tospace_(a, sp, u);
+    gal_tospace_(b, sp, v);
+    i32 hk = sp == GAL_CS_LCH || sp == GAL_CS_OKLCH ? 2 : sp == GAL_MIX_HSL || sp == GAL_MIX_HWB ? 0 : -1;
+    // powerless hues (achromatic colors) take the other color's
+    b32 nu = 0, nv = 0;
+    if (hk == 2) { nu = u[1] < 1e-4 * (sp == GAL_CS_LCH ? 100 : 1); nv = v[1] < 1e-4 * (sp == GAL_CS_LCH ? 100 : 1); }
+    else if (sp == GAL_MIX_HSL) { nu = u[1] < 1e-6; nv = v[1] < 1e-6; }
+    else if (sp == GAL_MIX_HWB) { nu = u[1] + u[2] >= 1 - 1e-6; nv = v[1] + v[2] >= 1 - 1e-6; }
+    f64 al = a.a * p1 + b.a * p2;
+    for (i32 k = 0; k < 3; k++) {
+        if (k == hk) {
+            f64 h1 = u[k], h2 = v[k];
+            if (nu && nv) h1 = h2 = 0;
+            else if (nu) h1 = h2;
+            else if (nv) h2 = h1;
+            f64 d = h2 - h1;
+            switch (c->hue) {
+            case GAL_HUE_SHORTER: if (d > 180) h1 += 360; else if (d < -180) h2 += 360; break;
+            case GAL_HUE_LONGER: if (d > 0 && d < 180) h1 += 360; else if (d > -180 && d <= 0) h2 += 360; break;
+            case GAL_HUE_INCREASING: if (d < 0) h2 += 360; break;
+            default: if (d > 0) h1 += 360; break;
+            }
+            o[k] = gal_fmod_(h1 * p1 + h2 * p2, 360);
+            continue;
+        }
+        o[k] = al > 0 ? (u[k] * a.a * p1 + v[k] * b.a * p2) / al : u[k] * p1 + v[k] * p2;
+    }
+    gal_color r;
+    if (sp == GAL_MIX_HSL || sp == GAL_MIX_HWB) {
+        f64 rgb[3];
+        if (sp == GAL_MIX_HSL) gal_hsl2rgb_(o[0], o[1], o[2], rgb); else gal_hwb2rgb_(o[0], o[1], o[2], rgb);
+        r.r = (f32)rgb[0]; r.g = (f32)rgb[1]; r.b = (f32)rgb[2];
+    } else {
+        gal_scolor t;
+        gal_zero_(&t, (iz)sizeof(t));
+        t.space = (u8)sp;
+        for (i32 k = 0; k < 3; k++) t.c[k] = (f32)o[k];
+        t.alpha = 1;
+        r = gal_tosrgb_(&t);
+    }
+    r.a = (f32)(al * mult);
+    return r;
+}
+
 // Resolve a specified color for an element: currentcolor is the given
 // current color, light-dark() picks by scheme.
 static gal_color gal_colorresolve_(gal_scolor const *c, gal_color current, b32 dark)
 {
     if (c->kind == GAL_SC_CURRENT) return current;
     if (c->kind == GAL_SC_LIGHTDARK) return gal_colorresolve_(&c->pair[dark ? 1 : 0], current, dark);
+    if (c->kind == GAL_SC_MIX)
+        return gal_mix_(c, gal_colorresolve_(&c->pair[0], current, dark), gal_colorresolve_(&c->pair[1], current, dark));
     return gal_tosrgb_(c);
 }
 
@@ -10350,6 +10600,16 @@ static gal_color gal_colorresolve_(gal_scolor const *c, gal_color current, b32 d
 static void gal_colorserial_(gal_t *t, gal_buf *b, gal_scolor const *c)
 {
     if (c->kind == GAL_SC_CURRENT) { gal_bputs_(t, b, S("currentcolor")); return; }
+    if (c->kind == GAL_SC_MIX) {
+        // resolved (currentcolor as black), in sRGB
+        gal_color k = {0, 0, 0, 1}, r = gal_colorresolve_(c, k, 0);
+        gal_scolor s;
+        gal_zero_(&s, (iz)sizeof(s));
+        s.space = GAL_CS_SRGB;
+        s.c[0] = r.r; s.c[1] = r.g; s.c[2] = r.b; s.alpha = r.a;
+        gal_colorserial_(t, b, &s);
+        return;
+    }
     if (c->legacy) {
         b32 a = c->alpha < 1;
         gal_bputs_(t, b, a ? S("rgba(") : S("rgb("));
@@ -11916,7 +12176,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -11980,6 +12240,9 @@ enum {
     GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
+    GAL_PT_FILTER,      // a list of gal_sfilter, or none
+    GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
+    GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
 };
 
 // Flags of GAL_PT_LP.
@@ -12048,6 +12311,13 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
     X(CLIP_PATH, "clip-path", 0, CLIPPATH, 0, clip_path, clip_path) \
+    X(FILTER, "filter", 0, FILTER, 0, filter, nfilter) \
+    X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
+    X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
+    X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
+    X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
+    X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
+    X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -12186,7 +12456,7 @@ static gal_propdef const gal_props_[] = {
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
     X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
     X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
-    X(WEBKIT_ANIMATION, "-webkit-animation")
+    X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -12227,7 +12497,8 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
     {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
     {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
-    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-filter", GAL_P_FILTER},
+    {"-webkit-backdrop-filter", GAL_P_BACKDROP_FILTER}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
@@ -13733,6 +14004,53 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// contain: none | strict | content | [size | inline-size] || layout ||
+// style || paint
+static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    out->kind = GAL_V_NUM;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    if (gal_vident_(k, "strict")) { p->i++; out->num = GAL_CONTAIN_SIZE | GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    if (gal_vident_(k, "content")) { p->i++; out->num = GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    i32 bits = 0;
+    while ((k = gal_vpeek_(p))) {
+        i32 b = gal_vident_(k, "size") ? GAL_CONTAIN_SIZE : gal_vident_(k, "inline-size") ? GAL_CONTAIN_INLINE_SIZE :
+                gal_vident_(k, "layout") ? GAL_CONTAIN_LAYOUT : gal_vident_(k, "style") ? GAL_CONTAIN_STYLE :
+                gal_vident_(k, "paint") ? GAL_CONTAIN_PAINT : 0;
+        if (!b || (bits & b) || ((bits | b) & 3) == 3) return 0;
+        bits |= b;
+        p->i++;
+    }
+    if (!bits) return 0;
+    out->num = (f32)bits;
+    return 1;
+}
+
+// container-name: none | <custom-ident>+ (stops at a '/', for the
+// container shorthand)
+static b32 gal_pnames_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    out->kind = GAL_V_DATA;
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    gal_str *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p)) && !gal_vdelim_(k, '/')) {
+        if (k->type != GAL_T_IDENT || gal_vident_(k, "none") || gal_vident_(k, "and") || gal_vident_(k, "or") ||
+            gal_vident_(k, "not") || gal_vident_(k, "default") || gal_vident_(k, "initial") || gal_vident_(k, "inherit") ||
+            gal_vident_(k, "unset") || n >= 64) return 0;
+        *PUSH(p->t, v, n, cap) = k->s;
+        p->i++;
+    }
+    if (!n) return 0;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 static b32 gal_panimname1_(gal_vp *p, void *it, i32 arg)
 {
     (void)arg;
@@ -14017,6 +14335,77 @@ static b32 gal_ptfn_(gal_vp *p, gal_stfn *f)
     return ok;
 }
 
+// ---- filters ----
+
+// A filter function as parsed: blur keeps its length (em), drop-shadow
+// its shadow; amounts and angles are numbers.
+typedef struct { u8 kind; f32 v; gal_sval len; gal_sshadow sh; gal_str url; } gal_sfilter;
+
+// filter, backdrop-filter: none | [<filter-function> | <url>]+
+static b32 gal_pfilter_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sfilter *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n >= 64) return 0;   // a sanity bound
+        gal_sfilter f;
+        gal_zero_(&f, (iz)sizeof(f));
+        if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+            gal_sval u;
+            if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+            f.kind = GAL_FILTER_URL;
+            f.url = *(gal_str const *)u.p;
+        } else if (k->type == GAL_T_FUNCTION) {
+            gal_str nm = k->s;
+            i32 close = k->match, end = p->end;
+            p->i++;
+            p->end = close;
+            b32 ok = 1, any = gal_vpeek_(p) != 0;
+#define NM_(z) gal_strieq_(nm, S(z))
+            if (NM_("blur")) {
+                f.kind = GAL_FILTER_BLUR;
+                f.len.kind = GAL_V_LEN;
+                f.len.unit = GAL_U_PX;
+                if (any) ok = gal_plp_(p, GAL_F_NOPCT | GAL_F_NONNEG, &f.len);
+            } else if (NM_("hue-rotate")) {
+                f64 d = 0;
+                f.kind = GAL_FILTER_HUE_ROTATE;
+                if (any) ok = gal_pangle_(p, 1, &d);
+                f.v = (f32)d;
+            } else if (NM_("drop-shadow")) {
+                f.kind = GAL_FILTER_DROP_SHADOW;
+                ok = gal_pshadow1_(p, &f.sh, 0);
+            } else {
+                i32 q = NM_("brightness") ? GAL_FILTER_BRIGHTNESS : NM_("contrast") ? GAL_FILTER_CONTRAST :
+                        NM_("grayscale") ? GAL_FILTER_GRAYSCALE : NM_("invert") ? GAL_FILTER_INVERT :
+                        NM_("opacity") ? GAL_FILTER_OPACITY : NM_("saturate") ? GAL_FILTER_SATURATE :
+                        NM_("sepia") ? GAL_FILTER_SEPIA : -1;
+                if (q < 0) ok = 0;
+                else {
+                    f64 a = 1;
+                    f.kind = (u8)q;
+                    if (any) ok = gal_pnumpct_(p, &a) && a >= 0;
+                    f.v = (f32)a;
+                }
+            }
+#undef NM_
+            ok = ok && gal_vdone_(p);
+            p->end = end;
+            p->i = close + 1;
+            if (!ok) return 0;
+        } else return 0;
+        *PUSH(p->t, v, n, cap) = f;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 // transform: none | <transform-function>+
 static b32 gal_ptransform_(gal_vp *p, gal_sval *out)
 {
@@ -14256,6 +14645,9 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
+    case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
+    case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
+    case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -14332,6 +14724,7 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
                             out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
                             out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
+    case GAL_SH_CONTAINER: out[n++] = GAL_P_CONTAINER_NAME; out[n++] = GAL_P_CONTAINER_TYPE; break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION:
         out[n++] = GAL_P_ANIMATION_NAME; out[n++] = GAL_P_ANIMATION_DURATION; out[n++] = GAL_P_ANIMATION_DELAY;
         out[n++] = GAL_P_ANIMATION_ITERATION_COUNT; out[n++] = GAL_P_ANIMATION_DIRECTION; out[n++] = GAL_P_ANIMATION_FILL_MODE;
@@ -15085,6 +15478,24 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
     case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION: ok = gal_panimation_(p, imp, o); break;
+    case GAL_SH_CONTAINER: {
+        // <'container-name'> [ / <'container-type'> ]?
+        if (!gal_pnames_(p, &v[0])) break;
+        gal_zero_(&v[1], (iz)sizeof(v[1]));
+        v[1] = gal_pinitial_(GAL_P_CONTAINER_TYPE);
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && gal_vdelim_(k, '/')) {
+            p->i++;
+            i32 kw;
+            if (!gal_vkwset_(p, GAL_KS_CONTAINERTYPE, &kw)) break;
+            v[1].kind = GAL_V_KW;
+            v[1].kw = (u16)kw;
+        }
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_NAME, imp, v[0]);
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_TYPE, imp, v[1]);
+        ok = 1;
+        break;
+    }
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:
@@ -15216,6 +15627,7 @@ typedef struct {
     b32 dark;
     gal_calc const *tmpcalc;    // an expression with custom units folded (gal_ccureso_)
     i32 node;                   // the element's node
+    b32 pseudo;                 // computing one of its pseudo-elements
 } gal_cc;
 
 static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
@@ -15236,6 +15648,26 @@ static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
 }
 
 // Fill the relative unit r of c->u (font-relative ones need metrics).
+// The content box size along one axis (0 inline, 1 block) of the
+// element's nearest query container for that axis (for a pseudo-element,
+// its element counts), from the last layout. With none, or before layout,
+// the small viewport's, as Chromium does.
+static f64 gal_cqaxis_(gal_cc *c, i32 axis)
+{
+    gal_doc *d = c->d;
+    f32 const *cq = d->x ? d->x->cq : 0;
+    i32 n = c->pseudo ? c->node : d->nodes[c->node].parent;
+    for (i32 guard = 0; n > 0 && guard < (1 << 20); n = d->nodes[n].parent, guard++) {
+        i32 e = d->nodes[n].type == GAL_ELEMENT ? d->nodes[n].elem : -1;
+        if (e < 0) continue;
+        u8 ct = d->styles[e].container_type;
+        if (ct == GAL_CONTAINER_NORMAL || (axis && ct != GAL_CONTAINER_SIZE)) continue;
+        if (cq && cq[2 * e + axis] >= 0) return cq[2 * e + axis];
+        break;
+    }
+    return axis ? c->m->height : c->m->width;
+}
+
 static f64 gal_rel_(gal_cc *c, i32 r)
 {
     if (c->have >> r & 1) return c->u.rel[r];
@@ -15273,6 +15705,13 @@ static f64 gal_rel_(gal_cc *c, i32 r)
     case GAL_REL_VH: case GAL_REL_VB: v = m->height / 100; break;
     case GAL_REL_VMIN: v = (m->width < m->height ? m->width : m->height) / 100; break;
     case GAL_REL_VMAX: v = (m->width > m->height ? m->width : m->height) / 100; break;
+    case GAL_REL_CQW: case GAL_REL_CQI: v = gal_cqaxis_(c, 0) / 100; break;
+    case GAL_REL_CQH: case GAL_REL_CQB: v = gal_cqaxis_(c, 1) / 100; break;
+    case GAL_REL_CQMIN: case GAL_REL_CQMAX: {
+        f64 a = gal_cqaxis_(c, 0), b = gal_cqaxis_(c, 1);
+        v = (r == GAL_REL_CQMIN ? (a < b ? a : b) : (a > b ? a : b)) / 100;
+        break;
+    }
     }
     c->u.rel[r] = v;
     c->have |= 1u << r;
@@ -15988,6 +16427,33 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CONTAIN: s->contain = (u8)v->num; break;
+    case GAL_PT_FILTER: {
+        gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
+        i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;
+        if (v->kind == GAL_V_KW) { *lp = 0; *np = 0; break; }
+        gal_sfilter const *sf = (gal_sfilter const *)v->p;
+        i32 n = (i32)v->num;
+        gal_filterfn *o = NEW(c->t, n, gal_filterfn);
+        for (i32 q = 0; q < n; q++) {
+            gal_sfilter const *f = &sf[q];
+            o[q].kind = f->kind;
+            o[q].v = f->v;
+            if (f->kind == GAL_FILTER_BLUR) o[q].v = gal_cclenpx_(c, &f->len);
+            if ((f->kind == GAL_FILTER_GRAYSCALE || f->kind == GAL_FILTER_INVERT || f->kind == GAL_FILTER_OPACITY ||
+                 f->kind == GAL_FILTER_SEPIA) && o[q].v > 1) o[q].v = 1;
+            if (f->kind == GAL_FILTER_DROP_SHADOW) {
+                f32 len[3] = {0, 0, 0};
+                for (i32 r = 0; r < f->sh.nlen && r < 3; r++) len[r] = gal_cclenpx_(c, &f->sh.len[r]);
+                o[q].shadow.x = len[0]; o[q].shadow.y = len[1]; o[q].shadow.blur = len[2] < 0 ? 0 : len[2];
+                o[q].shadow.color = f->sh.hascolor ? gal_colorresolve_(&f->sh.color, s->color, c->dark) : s->color;
+            }
+            o[q].url = f->url;
+        }
+        *lp = o;
+        *np = n;
+        break;
+    }
     case GAL_PT_CLIPPATH: {
         if (v->kind == GAL_V_KW) { s->clip_path = 0; break; }
         gal_sclip const *sc = (gal_sclip const *)v->p;
@@ -16009,7 +16475,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         s->clip_path = o;
         break;
     }
-    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST:
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: case GAL_PT_NAMELIST:
         *GAL_LISTP_(s, &gal_props_[prop], void) = v->p;
         *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
         break;
@@ -16431,6 +16897,11 @@ static char const *const gal_uacss_[] = {
     "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
     " font-size: medium; font-style: normal; text-align: start }\n"
     "form:-internal-quirks { margin-bottom: 1em }\n"
+    "img[align=left i]:-internal-quirks { margin-right: 3px }\n"
+    "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
+    "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
+    "nobr { white-space: nowrap }\n"
+    "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -16467,13 +16938,15 @@ static char const *const gal_uacss_[] = {
 
 // A condition on rules (@media, @supports and the like), evaluated per
 // gal_style call; conditions nest through parent.
-enum { GAL_COND_MEDIA, GAL_COND_FIXED };
+// GAL_COND_CONTAINER (@container) holds per element: rules under one are
+// active (3) for the cascade to check element by element.
+enum { GAL_COND_MEDIA, GAL_COND_FIXED, GAL_COND_CONTAINER };
 typedef struct {
     i32 parent;
     u8  kind;
     u8  value;           // GAL_COND_FIXED: the result
     gal_ctoks const *ts;
-    i32 beg, end;        // the media query list
+    i32 beg, end;        // the media query list (container: the prelude)
 } gal_cond;
 
 // A cascade layer: a tree of names, in order of first appearance.
@@ -16628,6 +17101,9 @@ static b32 gal_mqfeature_(gal_mq *q, gal_str name, f64 *v, gal_str *idv, b32 *is
     *isid = 0;
     if (gal_strieq_(name, S("width")) || gal_strieq_(name, S("device-width"))) { *v = m->width; return 1; }
     if (gal_strieq_(name, S("height")) || gal_strieq_(name, S("device-height"))) { *v = m->height; return 1; }
+    // container queries' logical sizes (horizontal writing)
+    if (gal_strieq_(name, S("inline-size"))) { *v = m->width; return 1; }
+    if (gal_strieq_(name, S("block-size"))) { *v = m->height; return 1; }
     if (gal_strieq_(name, S("aspect-ratio")) || gal_strieq_(name, S("device-aspect-ratio"))) { *v = m->height ? m->width / m->height : 0; return 1; }
     if (gal_strieq_(name, S("resolution"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
     if (gal_strieq_(name, S("-webkit-device-pixel-ratio"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
@@ -16845,7 +17321,7 @@ static b32 gal_imgws_(char c) { return c == ' ' || c == '\t' || c == '\n' || c =
 
 // The source size from a sizes attribute: the first entry whose
 // condition holds (default 100vw).
-static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
+static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes, f64 autow)
 {
     f64 dflt = m->width;
     if (!sizes.len) return dflt;
@@ -16856,6 +17332,18 @@ static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
     while (a <= n) {
         i32 e = a;
         while (e < n && ts->t[e].type != GAL_T_COMMA) e = gal_cnext_(ts, e, n);
+        {
+            // "auto": a lazy image's own width (here its width attribute,
+            // as layout comes later); otherwise the entry is skipped
+            i32 i = a, k;
+            while (i < e && ts->t[i].type == GAL_T_WS) i++;
+            for (k = i + 1; k < e && ts->t[k].type == GAL_T_WS; k++) {}
+            if (i < e && k >= e && ts->t[i].type == GAL_T_IDENT && gal_strieq_(ts->t[i].s, S("auto"))) {
+                if (a == 0 && autow > 0) return autow;
+                a = e + 1;
+                continue;
+            }
+        }
         // the length is the last component value
         for (i32 i = a; i < e; i = gal_cnext_(ts, i, e)) {
             if (ts->t[i].type == GAL_T_WS) continue;
@@ -16880,7 +17368,7 @@ static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
 
 // Pick from a srcset (with src as a 1x candidate when given): the
 // smallest density at least the device's, else the largest.
-static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, gal_str src, gal_str *url, f32 *dens)
+static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, f64 autow, gal_str src, gal_str *url, f32 *dens)
 {
     f32 dpr = m->dpr > 0 ? m->dpr : 1;
     f64 ssize = -1;
@@ -16926,7 +17414,7 @@ static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes,
                 if (!digits || v <= 0 || gotd) { ok = 0; continue; }
                 if (unit == 'x') { d = (f32)v; gotd = 1; }
                 else if (unit == 'w') {
-                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes);
+                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes, autow);
                     d = ssize > 0 ? (f32)(v / ssize) : 1;
                     gotd = 1;
                 } else if (unit == 'h') { /* future-compat: ignored */ }
@@ -16973,6 +17461,14 @@ static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_s
         *url = s;
         return 1;
     }
+    f64 autow = -1;
+    if (gal_strieq_(gal_trim_(gal_attr_get(d, node, GAL_A_loading)), S("lazy"))) {
+        gal_str w = gal_trim_(gal_attr_get(d, node, GAL_A_width));
+        iz i = 0;
+        autow = 0;
+        while (i < w.len && gal_isdigit_((u8)w.data[i])) autow = autow * 10 + (w.data[i++] - '0');
+        if (!i || i < w.len) autow = -1;
+    }
     i32 par = n->parent;
     if (par > 0 && d->nodes[par].type == GAL_ELEMENT && d->nodes[par].name == GAL_A_picture && d->nodes[par].ns == GAL_NS_HTML) {
         for (i32 c = d->nodes[par].first; c > 0 && c != node; c = d->nodes[c].next) {
@@ -16999,11 +17495,11 @@ static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_s
                 for (i32 z = 0; z < (i32)countof(ok) && !good; z++) good = gal_strieq_(base, ok[z]);
                 if (!good) continue;
             }
-            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), (gal_str){0, 0}, url, dens)) return 1;
+            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), autow, (gal_str){0, 0}, url, dens)) return 1;
         }
     }
     gal_str src = gal_attr_get(d, node, GAL_A_src), set = gal_attr_get(d, node, GAL_A_srcset);
-    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
+    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), autow, src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
     if (!src.data) return 0;
     *url = src;
     return 1;
@@ -17640,10 +18136,16 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             C->R->nff = nff0;
             *PUSH(t, C->R->ffcond, C->R->nff, C->R->cffc) = cond;
             continue;
-        } else if (gal_strieq_(name, S("container")) || gal_strieq_(name, S("scope")) ||
-                   gal_strieq_(name, S("starting-style"))) {
-            // container queries need layout; @scope and @starting-style
-            // are not supported: their rules never apply
+        } else if (gal_strieq_(name, S("container"))) {
+            // evaluated per element against its query container's size
+            // from layout (gal_layout restyles once sizes are known)
+            importsok = 0;
+            if (!n->hasblock) continue;
+            cond = gal_condnew_(C, cond, GAL_COND_CONTAINER, 0, ts, pb, pe);
+            nest = 1;
+        } else if (gal_strieq_(name, S("scope")) || gal_strieq_(name, S("starting-style"))) {
+            // @scope and @starting-style are not supported: their rules
+            // never apply
             importsok = 0;
             continue;
         } else {
@@ -17735,7 +18237,8 @@ typedef struct {
 // their conditions evaluated for the media.
 typedef struct {
     gal_rule *r; i32 nr;
-    u8 *active;
+    u8 *active;                    // per rule: 0 off, 1 on, 3 on where its @container conditions hold
+    gal_ruleset const **rset;      // per rule: its rule set (for its conditions)
     i32 *layerrank; i32 maxrank;   // per rule
     gal_rindex ix;
 } gal_rules;
@@ -17751,6 +18254,7 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
     b32 v = k->parent >= 0 ? gal_condeval_(t, R, k->parent, m, memo) : 1;
     if (v) {
         if (k->kind == GAL_COND_FIXED) v = k->value;
+        else if (k->kind == GAL_COND_CONTAINER) v = 1;   // per element: gal_cqrule_
         else {
             gal_mq q;
             q.m = m;
@@ -18067,6 +18571,7 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     c.init = &st->init;
     c.root = root ? 0 : &d->styles[d->nodes[d->elems[0]].elem];
     c.node = d->elems[e];
+    c.pseudo = pseudo;
     c.dark = st->dark;
     *s = st->init;
     for (i32 p = 0; p < GAL_P_COUNT; p++) if (gal_props_[p].inherited) gal_copyprop_(s, parent, p);
@@ -18215,6 +18720,56 @@ static void gal_animend_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_c
 }
 
 // Style one element: match, cascade, compute; and its pseudo-elements.
+// Whether element e (self: one of its pseudo-elements) meets one
+// @container condition: [<name>] <condition>, against the nearest
+// ancestor query container (of that name), sized by the last layout.
+// Unknown sizes and style() queries do not match.
+static b32 gal_cqcond_(gal_sjob *J, gal_wstate *W, i32 e, b32 self, gal_cond const *k)
+{
+    gal_doc *d = J->d;
+    gal_ctok const *T = k->ts->t;
+    i32 i = k->beg;
+    while (i < k->end && T[i].type == GAL_T_WS) i++;
+    gal_str name = {0, 0};
+    if (i < k->end && T[i].type == GAL_T_IDENT && !gal_vident_(&T[i], "not")) name = T[i++].s;
+    i32 n = d->elems[e];
+    if (!self) n = d->nodes[n].parent;
+    for (i32 guard = 0; n > 0 && guard < (1 << 20); n = d->nodes[n].parent, guard++) {
+        i32 a = d->nodes[n].type == GAL_ELEMENT ? d->nodes[n].elem : -1;
+        if (a < 0) continue;
+        gal_cstyle const *s = &d->styles[a];
+        if (s->container_type == GAL_CONTAINER_NORMAL) continue;
+        if (name.len) {
+            b32 has = 0;
+            for (i32 q = 0; q < s->ncontainer_name && !has; q++) has = gal_streq_(s->container_name[q], name);
+            if (!has) continue;
+        }
+        f32 const *cq = d->x->cq;
+        if (!cq || cq[2 * a] < 0) return 0;
+        gal_media m2 = *J->m;
+        m2.width = cq[2 * a];
+        m2.height = s->container_type == GAL_CONTAINER_SIZE ? cq[2 * a + 1] : 0;
+        m2.font_size = s->font_size;
+        gal_mq q;
+        q.m = &m2;
+        q.ts = k->ts;
+        q.depth = 0;
+        q.t = &W->t;
+        b32 ok = 1;
+        b32 v = gal_mqcond_(&q, i, k->end, &ok);
+        return ok && v;
+    }
+    return 0;
+}
+
+static b32 gal_cqrule_(gal_sjob *J, gal_wstate *W, i32 e, i32 r, b32 self)
+{
+    gal_ruleset const *R = J->st->RS.rset[r];
+    for (i32 c = J->st->RS.r[r].cond; c >= 0; c = R->c[c].parent)
+        if (R->c[c].kind == GAL_COND_CONTAINER && !gal_cqcond_(J, W, e, self, &R->c[c])) return 0;
+    return 1;
+}
+
 static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
 {
     gal_doc *d = J->d;
@@ -18256,6 +18811,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             if (!gal_bloomok_(cx, ei)) continue;
             mc.S = R->S;
             if (!gal_complexmatch_(&mc, cx, e)) continue;
+            if (RS->active[en->rule] == 3 && !gal_cqrule_(J, W, e, en->rule, cx->pseudo != 0)) continue;
             for (i32 imp = 0; imp < 2; imp++) {
                 if (imp ? !R->hasimp : !R->hasnorm) continue;
                 if (nm + 2 > W->cm) {
@@ -18519,6 +19075,22 @@ static void gal_hintlen_(gal_t *t, gal_buf *b, char const *prop, gal_str v, b32 
     gal_bputc_(t, b, ';');
 }
 
+static void gal_svghint_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
+{
+    v = gal_trim_(v);
+    iz i = 0, j;
+    while (i < v.len && (gal_isdigit_((u8)v.data[i]) || v.data[i] == '.')) i++;
+    if (!i) return;
+    for (j = i; j < v.len; j++) if (!gal_isalpha_((u8)v.data[j]) && v.data[j] != '%') return;
+    iz n = 0;
+    while (prop[n]) n++;
+    gal_bput_(t, b, prop, n);
+    gal_bputc_(t, b, ':');
+    gal_bput_(t, b, v.data, v.len);
+    if (i == v.len) gal_bputs_(t, b, S("px"));
+    gal_bputc_(t, b, ';');
+}
+
 static void gal_hintcolor_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
 {
     v = gal_trim_(v);
@@ -18548,12 +19120,22 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    // cells take their table's cellpadding and border even without attributes
-    if (n->ns != GAL_NS_HTML || (!n->nattr && n->name != GAL_A_td && n->name != GAL_A_th)) { gal_str none = {0, 0}; return none; }
+    // (cells take hints from their table's attributes)
+    if (!n->nattr && !(n->ns == GAL_NS_HTML && (n->name == GAL_A_td || n->name == GAL_A_th))) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
+    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+        // width and height are presentation attributes: CSS lengths, where
+        // a bare number is px and a percentage is of the containing block
+        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        gal_str r = {b.data, b.len};
+        return r;
+    }
+    if (n->ns != GAL_NS_HTML) { gal_str none = {0, 0}; return none; }
     // sizes of embedded content
-    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed ||
+    // (not canvas: its attributes are its natural size, not CSS)
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed ||
         a == GAL_A_object || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_col ||
         a == GAL_A_hr || (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
         if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
@@ -18903,13 +19485,19 @@ static void gal_style_job_(void *arg)
     st->RS.r = NEW(t, nr + 1, gal_rule);
     st->RS.nr = nr;
     st->RS.active = NEW(t, nr + 1, u8);
+    st->RS.rset = NEW(t, nr + 1, gal_ruleset const *);
     st->RS.layerrank = NEW(t, nr + 1, i32);
     for (i32 s = 0; s < st->nsets; s++) {
         gal_ruleset *R = st->sets[s];
         u8 *memo = NEW(t, R->nc + 1, u8);
         for (i32 q = 0; q < R->nr; q++) {
             st->RS.r[st->setfirst[s] + q] = R->r[q];
-            st->RS.active[st->setfirst[s] + q] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
+            i32 rq = st->setfirst[s] + q;
+            st->RS.active[rq] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
+            st->RS.rset[rq] = R;
+            if (st->RS.active[rq])
+                for (i32 c = R->r[q].cond; c >= 0; c = R->c[c].parent)
+                    if (R->c[c].kind == GAL_COND_CONTAINER) { st->RS.active[rq] = 3; break; }
         }
     }
     gal_mergelayers_(t, st);
@@ -18959,7 +19547,7 @@ static void gal_style_job_(void *arg)
         }
         d->fontfaces = v;
         d->nfontfaces = nv;
-        if (cx->host.fontface) for (i32 q = 0; q < nv; q++) cx->host.fontface(cx->host.ctx, &v[q]);
+        if (cx->host.fontface && !d->x->restyle) for (i32 q = 0; q < nv; q++) cx->host.fontface(cx->host.ctx, &v[q]);
     }
 
     // initial style, then levels
@@ -19033,6 +19621,9 @@ int32_t gal_style(gal_doc *d, gal_media const *m)
         gal_diag_(&t, GAL_D_OOM, S("gal_style"), S(""), -1);
         return 0;
     }
+    d->x->smedia = *m;
+    d->x->hascq = 0;
+    for (i32 e = 0; e < d->nelems && !d->x->hascq; e++) d->x->hascq = d->styles[e].container_type != GAL_CONTAINER_NORMAL;
     return 1;
 }
 
@@ -19317,6 +19908,31 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     }
+    case GAL_PT_FILTER: {
+        gal_filterfn const *v = p == GAL_P_FILTER ? s->filter : s->backdrop_filter;
+        i32 n = p == GAL_P_FILTER ? s->nfilter : s->nbackdrop_filter;
+        static char const *const nm[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity",
+                                         "saturate", "sepia", "drop-shadow"};
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, " ");
+            if (v[q].kind == GAL_FILTER_URL) { gal_outz_(o, "url(\""); gal_outs_(o, v[q].url); gal_outz_(o, "\")"); continue; }
+            gal_outz_(o, nm[v[q].kind]);
+            gal_outz_(o, "(");
+            if (v[q].kind == GAL_FILTER_DROP_SHADOW) {
+                gal_outcolor_(o, v[q].shadow.color);
+                gal_outz_(o, " "); gal_outnum_(o, v[q].shadow.x); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.y); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.blur); gal_outz_(o, "px");
+            } else {
+                gal_outnum_(o, v[q].v);
+                if (v[q].kind == GAL_FILTER_BLUR) gal_outz_(o, "px");
+                if (v[q].kind == GAL_FILTER_HUE_ROTATE) gal_outz_(o, "deg");
+            }
+            gal_outz_(o, ")");
+        }
+        break;
+    }
     case GAL_PT_CLIPPATH: {
         gal_clippath const *c = s->clip_path;
         static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
@@ -19350,6 +19966,19 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             gal_outz_(o, ")");
         }
         if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
+        break;
+    }
+    case GAL_PT_CONTAIN: {
+        static char const *const nm[] = {"size", "inline-size", "layout", "style", "paint"};
+        b32 any = 0;
+        for (i32 q = 0; q < 5; q++) if (s->contain >> q & 1) { if (any) gal_outz_(o, " "); gal_outz_(o, nm[q]); any = 1; }
+        if (!any) gal_outz_(o, "none");
+        break;
+    }
+    case GAL_PT_NAMELIST: {
+        i32 n = *GAL_LISTN_(s, pd);
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) { if (q) gal_outz_(o, " "); gal_outs_(o, (*GAL_LISTP_(s, pd, gal_str))[q]); }
         break;
     }
     case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {
@@ -19594,7 +20223,7 @@ typedef struct {
     i32 relto;               // the box its x, y are relative to
     f32 sx, sy;              // abs: static position, relative to the parent box
     f32 iw, ih, ir;          // replaced: intrinsic width, height, ratio (0: none)
-    u8  hasiw, hasih;
+    u8  hasiw, hasih, loaded;   // loaded: the size is the image's, not attributes'
     f32 lastbase;            // block containers: the last line's baseline (-1 none)
     u8  wset;                // the caller set the border-box width
     u8  hset;                // ... and the height (flex and grid stretch)
@@ -19779,6 +20408,48 @@ static f32 gal_ctltextw_(gal_L *L, gal_box const *x, gal_str s)
     return w;
 }
 
+// A plain decimal number (sign, digits, fraction); NaN-free, 0 when bad.
+static f64 gal_svgnum_(gal_str v)
+{
+    f64 x = 0, sc = 1;
+    b32 neg = 0, dot = 0;
+    iz i = 0;
+    if (i < v.len && (v.data[i] == '-' || v.data[i] == '+')) neg = v.data[i++] == '-';
+    for (; i < v.len; i++) {
+        char c = v.data[i];
+        if (c >= '0' && c <= '9') { if (dot) { sc /= 10; x += (c - '0') * sc; } else x = x * 10 + (c - '0'); }
+        else if (c == '.' && !dot) dot = 1;
+        else break;
+    }
+    return neg ? -x : x;
+}
+
+// An <svg> width or height as a natural size: px or a bare number, else -1.
+static f32 gal_svglen_(gal_doc *d, i32 node, gal_atom a)
+{
+    gal_str v = gal_trim_(gal_attr_get(d, node, a));
+    if (v.len > 2 && (v.data[v.len - 2] | 32) == 'p' && (v.data[v.len - 1] | 32) == 'x') v.len -= 2;
+    for (iz i = 0; i < v.len; i++) if (!gal_isdigit_((u8)v.data[i]) && v.data[i] != '.') return -1;
+    return v.len ? (f32)gal_svgnum_(v) : -1;
+}
+
+// The ratio of a viewBox's width to its height, or 0.
+static f32 gal_viewboxratio_(gal_str v)
+{
+    f64 n[4];
+    i32 k = 0;
+    iz i = 0;
+    while (k < 4) {
+        while (i < v.len && (gal_isspace_((u8)v.data[i]) || v.data[i] == ',')) i++;
+        iz j = i;
+        while (j < v.len && !gal_isspace_((u8)v.data[j]) && v.data[j] != ',') j++;
+        if (j == i) return 0;
+        n[k++] = gal_svgnum_((gal_str){v.data + i, j - i});
+        i = j;
+    }
+    return n[2] > 0 && n[3] > 0 ? (f32)(n[2] / n[3]) : 0;
+}
+
 // Intrinsic size of a replaced element.
 static void gal_replacedsize_(gal_L *L, i32 b)
 {
@@ -19793,19 +20464,37 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_str src;
     f32 dens = 1;
     b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
-    if (host->image && hassrc && a != GAL_A_video) {
+    b32 loaded = 0;
+    // (a video's image is its poster, which sizes it until video data
+    // would; an iframe's src is a page)
+    if (host->image && hassrc && a != GAL_A_iframe) {
         f32 iw, ih;
         if (dens <= 0) dens = 1;
-        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
+        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; loaded = 1; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
+    f32 ratio = -1;   // -1: from the natural size
     if (n->ns == GAL_NS_SVG) {
-        if (aw >= 0) w = aw;
-        if (ah >= 0) h = ah;
-        if (w < 0 && h < 0) { w = 300; h = 150; }
+        // natural size from absolute width and height, ratio from the
+        // viewBox (or from both sizes); with neither, the size fills the
+        // containing block (gal_replacedsizes_); with nothing, 300 x 150
+        w = gal_svglen_(d, node, GAL_A_width);
+        h = gal_svglen_(d, node, GAL_A_height);
+        ratio = gal_viewboxratio_(gal_attr_get(d, node, GAL_A_viewBox));
+        if (ratio <= 0) ratio = w > 0 && h > 0 ? w / h : 0;
+        if (w < 0 && h < 0 && !ratio) { w = 300; h = 150; }
     } else if (a == GAL_A_img) {
         if (w < 0 && h < 0 && aw < 0 && ah < 0) { w = 0; h = 0; }
-    } else if (a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+    } else if (a == GAL_A_canvas) {
+        // the attributes are its natural size, 300 x 150 by default
+        if (aw >= 0) w = aw;
+        if (ah >= 0) h = ah;
+        if (w < 0) w = 300;
+        if (h < 0) h = 150;
+    } else if (a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+        // no natural ratio unless a poster gave one: each side defaults
+        // on its own (the attributes come in as CSS width and height)
+        if (w < 0 || h < 0) ratio = 0;
         if (w < 0) w = 300;
         if (h < 0) h = 150;
     } else if (a == GAL_A_input || a == GAL_A_select || a == GAL_A_textarea || a == GAL_A_meter || a == GAL_A_progress) {
@@ -19868,11 +20557,10 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     } else {
         w = h = 0;
     }
-    // width and height attributes give the size (presentational hints
-    // are not yet applied as CSS); the ratio comes from the image
-    f32 ratio = (w > 0 && h > 0) ? w / h : 0;
-    if (n->ns == GAL_NS_HTML && (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe ||
-                                 a == GAL_A_embed || a == GAL_A_object)) {
+    // an image without a loaded source takes its size from width and
+    // height; the ratio comes from the image
+    if (ratio < 0) ratio = (w > 0 && h > 0) ? w / h : 0;
+    if (n->ns == GAL_NS_HTML && a == GAL_A_img && !loaded) {
         if (aw >= 0 && ah >= 0 && !ratio) ratio = ah > 0 ? aw / ah : 0;
         if (aw >= 0) w = aw;
         if (ah >= 0) h = ah;
@@ -19881,6 +20569,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     }
     X->iw = w < 0 ? 0 : w;
     X->ih = h < 0 ? 0 : h;
+    X->loaded = (u8)loaded;
     X->hasiw = w >= 0;
     X->hasih = h >= 0;
     X->ir = ratio;
@@ -20961,11 +21650,50 @@ static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x-
 
 // The height a block container b gives its children as a containing
 // block: its content height when definite, else -1.
+// Quirks mode: an auto-height <html>, and a <body> in it, fill the
+// viewport (cbh: the space they are in); their least border-box height,
+// or -1.
+static f32 gal_quirkfill_(gal_L *L, i32 b, f32 cbh)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    if (L->d->mode != GAL_QUIRKS || cbh < 0 || (x->flags & (GAL_BF_ANON | GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE)) ||
+        x->kind != GAL_BOX_BLOCK || s->height.kind != GAL_L_AUTO) return -1;
+    gal_node const *n = &L->d->nodes[x->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return -1;
+    if (n->name == GAL_A_body) {
+        i32 p = x->parent;
+        if (p < 0 || (L->B[p].flags & GAL_BF_ANON) || L->d->nodes[L->B[p].node].name != GAL_A_html) return -1;
+    } else if (n->name != GAL_A_html || x->parent >= 0) return -1;
+    f32 h = cbh - x->margin[0] - x->margin[2];
+    return h > 0 ? h : 0;
+}
+
+// The containing block height a box gives its children (-1: auto). In
+// quirks mode a percentage looks through auto-height blocks to the next
+// definite height (the percentage height quirk).
 static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
 {
     gal_box *x = &L->B[b];
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
-    return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
+    gal_cstyle const *s = x->style;
+    // an anonymous block is skipped when resolving percentages (CSS 2.1 10.1)
+    if ((x->flags & GAL_BF_ANON) && !(x->flags & GAL_BF_INLINE) && !L->X[b].hset) return cbh;
+    f32 h0 = gal_boxsize_(x, &s->height, cbh, 0);
+    if (h0 < 0 && !L->X[b].hset && s->aspect_ratio > 0 && !s->aspect_auto && !L->X[b].replaced && L->X[b].wset) {
+        // a height from aspect-ratio and the width is definite (as the
+        // box's own height is computed in gal_lbox2_)
+        h0 = s->box_sizing == GAL_BOXSIZING_BORDER_BOX ? x->w / s->aspect_ratio
+                                                        : (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
+        h0 = gal_clamph_(x, h0, cbh);
+    }
+    if (h0 >= 0) return h0 - gal_pbv_(x);
+    if (L->X[b].hset) return x->h - gal_pbv_(x);
+    if (L->d->mode != GAL_QUIRKS) return -1;
+    f32 fill = gal_quirkfill_(L, b, cbh);
+    if (fill >= 0) return fill - gal_pbv_(x) > 0 ? fill - gal_pbv_(x) : 0;
+    if (x->kind == GAL_BOX_BLOCK && s->display == GAL_DISPLAY_BLOCK && s->height.kind == GAL_L_AUTO &&
+        !(x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE))) return cbh;
+    return -1;
 }
 
 // The margin-box width of an atomic inline (laid out on demand).
@@ -21000,7 +21728,19 @@ typedef struct {
 
 // One inline box's vertical extent on a line, relative to the root
 // baseline (negative up).
-typedef struct { i32 box; f32 base, top, bot; f32 ctop, cbot; i32 va; f32 lb, lt; } gal_vbox;
+// nom: no metrics (the quirks-mode line height quirk: a box with no text
+// and no vertical edges takes no room on the line).
+typedef struct { i32 box; f32 base, top, bot; f32 ctop, cbot; i32 va; f32 lb, lt; u8 nom; } gal_vbox;
+
+// Quirks and limited-quirks mode: an inline box (the root included)
+// counts towards the line's height only once it holds text or a <br>, or
+// it has borders or padding (Chromium's line height quirk).
+static b32 gal_lhquirk_(gal_L *L, gal_box const *y)
+{
+    if (L->d->mode == GAL_NO_QUIRKS) return 0;
+    if (!y || y->kind != GAL_BOX_INLINE) return 1;
+    return !(y->border[0] || y->border[2] || y->padding[0] || y->padding[2] || y->border[3] || y->padding[3] || y->margin[3]);
+}
 
 static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 avl, f32 avr, b32 last, b32 forcedend,
                             i32 *openstk, i32 nopen);
@@ -21499,6 +22239,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     vb[0].top = -ra - gal_halflead_(rlh - ra - rd);
     vb[0].bot = vb[0].top + rlh;
     vb[0].va = 0;
+    vb[0].nom = (u8)gal_lhquirk_(L, 0);
     nvb = 1;
     i32 nv = 1;
     vstk[0] = 0;
@@ -21516,6 +22257,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         v->cbot = v->base + d;
         v->top = v->base - a - gal_halflead_(lh - a - d);
         v->bot = v->top + lh;
+        v->nom = (u8)gal_lhquirk_(L, y);
         vstk[nv++] = nvb++;
     }
 
@@ -21588,6 +22330,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->cbot = v->base + d;
                 v->top = v->base - a - gal_halflead_(lh - a - d);
                 v->bot = v->top + lh;
+                v->nom = (u8)gal_lhquirk_(L, y);
                 fx0[nv] = cx + y->margin[3];
                 vstk[nv++] = nvb++;
             }
@@ -21689,6 +22432,16 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         rn->len -= sp.len;
         *PUSH(L->t, L->rn, L->nrn, L->crn) = sp;
     }
+    // the line height quirk: boxes with text placed on this line count
+    if (L->d->mode != GAL_NO_QUIRKS) {
+        for (i32 r = run0; r < L->nrn; r++) {
+            gal_run *rn = &L->rn[r];
+            if (rn->w <= 0) continue;
+            gal_box *tb = &L->B[rn->box];
+            i32 owner = tb->kind == GAL_BOX_MARKER ? b : tb->parent;
+            for (i32 q = 0; q < nvb; q++) if (vb[q].box == owner) { vb[q].nom = 0; break; }
+        }
+    }
     // atomic inlines: their extents around their baselines
     for (i32 q = 0; q < natom; q++) {
         gal_box *y = &L->B[atom[q]];
@@ -21699,6 +22452,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             gal_boxmetrics_(L, y->style, &a, &d, &lh);
             y->y = pv->base - a;   // relative to the baseline for now
             y->h = a + d;
+            if (pv->nom) { y->y = pv->base; y->h = 0; }   // (the line height quirk: no metrics)
             continue;
         }
         f32 mh = y->margin[0] + y->h + y->margin[2];
@@ -21731,6 +22485,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->base = top + asc;
                 v->ctop = v->top;
                 v->cbot = v->bot;
+                v->nom = 0;
             }
             y->y = top + y->margin[0];
             continue;
@@ -21754,6 +22509,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             v->bot = v->top + mh;
             v->ctop = v->top;
             v->cbot = v->bot;
+            v->nom = 0;
         }
         y->y = base - asc + y->margin[0];
     }
@@ -21762,7 +22518,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     f32 top = 0, bot = 0;
     b32 have = 0;
     for (i32 q = 0; q < nvb; q++) {
-        if (vb[q].va == GAL_VALIGN_TOP || vb[q].va == GAL_VALIGN_BOTTOM) continue;
+        if (vb[q].va == GAL_VALIGN_TOP || vb[q].va == GAL_VALIGN_BOTTOM || vb[q].nom) continue;
         if (!have || vb[q].top < top) top = vb[q].top;
         if (!have || vb[q].bot > bot) bot = vb[q].bot;
         have = 1;
@@ -21770,7 +22526,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     for (i32 q = 0; q < nvb; q++) {
         if (vb[q].va != GAL_VALIGN_TOP && vb[q].va != GAL_VALIGN_BOTTOM) continue;
         f32 h = vb[q].bot - vb[q].top;
-        if (h > bot - top) {
+        if (h > bot - top && !vb[q].nom) {
             if (vb[q].va == GAL_VALIGN_TOP) bot = top + h; else top = bot - h;
         }
         f32 nt = vb[q].va == GAL_VALIGN_TOP ? top : bot - h;
@@ -21830,6 +22586,7 @@ static b32 gal_isbfc_(gal_L *L, i32 b)
     if (x->parent < 0) return 1;
     if (x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE | GAL_BF_SCROLL)) return 1;
     if (x->kind != GAL_BOX_BLOCK) return 1;
+    if (s->container_type != GAL_CONTAINER_NORMAL || (s->contain & (GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT))) return 1;   // layout containment
     if (s->display == GAL_DISPLAY_FLOW_ROOT || s->display == GAL_DISPLAY_TABLE_CELL ||
         s->display == GAL_DISPLAY_TABLE_CAPTION || s->display == GAL_DISPLAY_INLINE_BLOCK ||
         s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE) return 1;
@@ -21851,81 +22608,25 @@ static f32 gal_estcontentw_(gal_box *x, f32 cbw)
 
 static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw);
 
-// Quirks mode: the body and table cells drop the user agent's default
-// margins (Blink's "quirky" margins: p, lists, headings, form...) that
-// reach their top, and cells those that reach their bottom. A margin
-// counts as the default when it has the UA's value.
-static b32 gal_quirkycont_(gal_L *L, i32 b)
-{
-    gal_box *x = &L->B[b];
-    if (L->d->mode != GAL_QUIRKS || (x->flags & GAL_BF_ANON) || x->node <= 0) return 0;
-    return x->style->display == GAL_DISPLAY_TABLE_CELL || L->d->nodes[x->node].name == GAL_A_body;
-}
-
-static b32 gal_quirkymargin_(gal_L *L, i32 b, i32 side)
-{
-    gal_box *x = &L->B[b];
-    if (L->d->mode != GAL_QUIRKS || (x->flags & GAL_BF_ANON) || x->node <= 0) return 0;
-    gal_node const *n = &L->d->nodes[x->node];
-    if (n->ns != GAL_NS_HTML) return 0;
-    f32 k;
-    switch (n->name) {
-    case GAL_A_p: case GAL_A_ul: case GAL_A_ol: case GAL_A_dl: case GAL_A_dir: case GAL_A_menu:
-    case GAL_A_blockquote: case GAL_A_pre: case GAL_A_listing: case GAL_A_xmp: case GAL_A_plaintext:
-    case GAL_A_h3: k = 1; break;
-    case GAL_A_h1: k = 0.67f; break;
-    case GAL_A_h2: k = 0.83f; break;
-    case GAL_A_h4: k = 1.33f; break;
-    case GAL_A_h5: k = 1.67f; break;
-    case GAL_A_h6: k = 2.33f; break;
-    case GAL_A_form: if (side != 2) return 0; k = 1; break;
-    default: return 0;
-    }
-    gal_len const *m = &x->style->margin[side];
-    f32 want = k * x->style->font_size;
-    return m->kind == GAL_L_LEN && !m->haspct && m->px > 0 && m->px > want - 0.05f && m->px < want + 0.05f;
-}
-
-// The bottom margins of in-flow block b and its last children that
-// collapse together, without the quirky ones (for a quirky cell's end).
-static gal_strut gal_quirkbotstrut_(gal_L *L, i32 b, i32 depth)
-{
-    gal_box *x = &L->B[b];
-    gal_strut s = {0, 0};
-    if (!gal_quirkymargin_(L, b, 2)) gal_sadd_(&s, x->margin[2]);
-    if (depth > 64 || gal_isbfc_(L, b) || x->border[2] || x->padding[2] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK ||
-        x->style->height.kind != GAL_L_AUTO) return s;
-    for (i32 c = x->last; c >= 0; c = L->B[c].prev) {
-        gal_box *y = &L->B[c];
-        if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
-        gal_sjoin_(&s, gal_quirkbotstrut_(L, c, depth + 1));
-        break;
-    }
-    return s;
-}
-
 // Margins collapsing at the top of in-flow block b (its own and, through
 // it, its first children's), and whether it is empty (margins collapse
-// through it). quirk: b is at the top of a quirky container.
-static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 quirk)
+// through it). fl: floats come before b in its formatting context; a
+// box with clear after floats keeps its margin out of its parents' (it
+// gets clearance, Chromium does not wait to see whether it needs it).
+static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 fl)
 {
     gal_box *x = &L->B[b];
     gal_edges_(x, cbw);
     gal_strut s = {0, 0};
-    if (!(quirk && gal_quirkymargin_(L, b, 0))) gal_sadd_(&s, x->margin[0]);
-    quirk = quirk || gal_quirkycont_(L, b);
+    gal_sadd_(&s, x->margin[0]);
     if (depth > 64 || gal_isbfc_(L, b) || x->border[0] || x->padding[0] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK) return s;
     f32 inner = gal_estcontentw_(x, cbw);
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
+        if (y->flags & GAL_BF_FLOAT) fl = 1;
         if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
-        if (y->style->clear != GAL_CLEAR_NONE) {
-            // clearance past an earlier float keeps its margin inside
-            b32 fl = 0;
-            for (i32 q = y->prev; q >= 0 && !fl; q = L->B[q].prev) fl = (L->B[q].flags & GAL_BF_FLOAT) != 0;
-            if (fl) break;
-        }
-        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1, quirk));
+        if (y->style->clear != GAL_CLEAR_NONE && fl) break;
+        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1, fl));
         if (y->style->clear != GAL_CLEAR_NONE) break;
         if (!gal_isempty_(L, c, inner)) break;
         // an empty child: its bottom margin joins too, then the next child
@@ -21982,6 +22683,8 @@ static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw)
 // The used width of an in-flow block-level box in a block container
 // (CSS 2.1 10.3.3), and its horizontal margins. avail is the width of the
 // space it goes in (the containing block, or less beside floats).
+static f32 gal_replratio_(gal_L *L, i32 b);
+
 static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
 {
     gal_box *x = &L->B[b];
@@ -21990,6 +22693,9 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
     f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    // a replaced box with a ratio and no natural width fills, as a
+    // block does (an svg with only a viewBox)
+    if (L->X[b].replaced && !L->X[b].hasiw && !L->X[b].hasih && gal_replratio_(L, b) > 0) shrink = 0;
     b32 fill = 0;
     if (w < 0) {
         if (shrink) {
@@ -22016,13 +22722,15 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
     else {
-        // a parent's legacy -webkit-center/-webkit-right (<center>,
-        // align=center) moves blocks with fixed margins (Blink does this)
-        i32 pta = x->parent >= 0 ? L->B[x->parent].style->text_align : -1;
-        if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_CENTER) x->margin[3] += rest / 2;
-        else if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_RIGHT && s->direction != GAL_DIRECTION_RTL) x->margin[3] += rest;
-        else if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_LEFT && s->direction == GAL_DIRECTION_RTL) x->margin[1] += rest;
-        if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+        // the parent's text-align: -webkit-center/-left/-right (<center>,
+        // <div align>) aligns block children too, as in Chromium; the
+        // over-constrained margin follows the containing block's direction
+        i32 ta = x->parent >= 0 && L->B[x->parent].style ? L->B[x->parent].style->text_align : -1;
+        b32 rtl = (x->parent >= 0 ? L->B[x->parent].style->direction : s->direction) == GAL_DIRECTION_RTL;
+        if (ta == GAL_TEXTALIGN_WEBKIT_CENTER && rest > 0) x->margin[3] += rest / 2;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_RIGHT && rest > 0 && !rtl) x->margin[3] += rest;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_LEFT && rest > 0 && rtl) x->margin[1] += rest;
+        if (rtl) x->margin[3] = avail - w - x->margin[1];
         else x->margin[1] = avail - w - x->margin[3];
     }
     x->w = w;
@@ -22072,6 +22780,16 @@ static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     L->X[b].wset = 1;
 }
 
+// The preferred aspect ratio of a replaced box (width over height), or 0.
+static f32 gal_replratio_(gal_L *L, i32 b)
+{
+    gal_cstyle const *s = L->B[b].style;
+    f32 ratio = L->X[b].ir;
+    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
+    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    return ratio;
+}
+
 // Replaced elements: CSS 2.1 10.3.2 and 10.6.2 with min and max.
 static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *oh)
 {
@@ -22082,14 +22800,19 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
     f32 w = gal_boxsize_(x, &s->width, cbw, 1), h = gal_boxsize_(x, &s->height, cbh, 0);
     if (w >= 0) w -= pbh;
     if (h >= 0) h -= pbv;
-    f32 ratio = X->ir;
-    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
-    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    f32 ratio = gal_replratio_(L, b);
     if (w < 0 && h < 0) {
         if (X->hasiw) w = X->iw;
         if (X->hasih) h = X->ih;
         if (w < 0 && h >= 0 && ratio > 0) w = h * ratio;
         if (h < 0 && w >= 0 && ratio > 0) h = w / ratio;
+        if (w < 0 && ratio > 0 && cbw >= 0) {
+            // a ratio and no natural size (an svg with only a viewBox):
+            // the width fills the containing block (as Chromium does)
+            f32 m = (s->margin[1].kind == GAL_L_AUTO ? 0 : x->margin[1]) + (s->margin[3].kind == GAL_L_AUTO ? 0 : x->margin[3]);
+            w = cbw - pbh - m;
+            if (w < 0) w = 0;
+        }
         if (w < 0) w = 300;
         if (h < 0) h = ratio > 0 ? w / ratio : 150;
         // min and max with the ratio kept (CSS 2.1 10.4 table, simplified)
@@ -22122,31 +22845,39 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
 static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 {
     gal_lb *X = &L->X[b];
-    f32 mn = 0, mx = 0, line = 0, word = 0;
+    f32 mn = 0, mx = 0, line = 0, word = 0, tail = 0;   // tail: hanging spaces at the line's end
     b32 started = 0;
     for (i32 k = 0; k < X->nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
         if (it->kind == GAL_II_TEXT) {
             gal_lb *TX = &L->X[it->box];
+            // a space under nowrap is no break opportunity (a nowrap
+            // inline in a wrapping block keeps its words together)
+            b32 twrap = L->B[it->box].style->text_wrap != GAL_TEXTWRAP_NOWRAP;
             for (i32 p = 0; p < TX->npc; p++) {
                 gal_piece *pc = &L->pc[TX->pc + p];
                 if (pc->kind == GAL_PK_BREAK) {
-                    if (line > mx) mx = line;
+                    if (line - tail > mx) mx = line - tail;
                     if (word > mn) mn = word;
-                    line = word = 0;
+                    line = word = tail = 0;
                     started = 0;
                     continue;
                 }
-                if (pc->kind == GAL_PK_SPACE && pc->hang) {
+                if (pc->kind == GAL_PK_SPACE && pc->hang && twrap) {
                     if (word > mn) mn = word;
                     word = 0;
-                    if (started) line += pc->w;
+                    if (started) {
+                        line += pc->w;
+                        // collapsible spaces at a line's end take no room (preserved ones hang)
+                        if (L->B[it->box].style->ws_collapse != GAL_WSCOLLAPSE_PRESERVE) tail += pc->w;
+                    }
                     continue;
                 }
                 if (pc->brk && word > mn) { mn = word; word = 0; }
                 if (pc->brk) word = 0;
                 word += pc->w;
                 line += pc->w;
+                tail = 0;
                 started = 1;
             }
         } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
@@ -22155,6 +22886,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             f32 e = it->kind == GAL_II_OPEN ? gal_istart_(y) : gal_iend_(y);
             line += e;
             word += e;
+            if (e != 0) tail = 0;
         } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) {
             f32 a, c;
             gal_intrinsic_(L, it->box, &a, &c);
@@ -22164,16 +22896,16 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             if (word > mn) mn = word;
             word = 0;
             if (a + m > mn) mn = a + m;
-            if (it->kind == GAL_II_BLOCK) { if (line > mx) mx = line; if (c + m > mx) mx = c + m; line = 0; started = 0; }
-            else { line += c + m; started = 1; }
+            if (it->kind == GAL_II_BLOCK) { if (line - tail > mx) mx = line - tail; if (c + m > mx) mx = c + m; line = tail = 0; started = 0; }
+            else { line += c + m; tail = 0; started = 1; }
         } else if (it->kind == GAL_II_BR) {
-            if (line > mx) mx = line;
+            if (line - tail > mx) mx = line - tail;
             if (word > mn) mn = word;
-            line = word = 0;
+            line = word = tail = 0;
             started = 0;
         }
     }
-    if (line > mx) mx = line;
+    if (line - tail > mx) mx = line - tail;
     if (word > mn) mn = word;
     // trailing spaces do not count
     *minc = mn;
@@ -22194,13 +22926,22 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_cstyle const *s = x->style;
     gal_edges_(x, 0);
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
-    if (X->replaced) {
+    if ((s->container_type != GAL_CONTAINER_NORMAL || (s->contain & (GAL_CONTAIN_SIZE | GAL_CONTAIN_INLINE_SIZE))) &&
+        !X->replaced) {
+        // a query container has inline-size containment: its content
+        // does not size it
+    } else if (X->replaced) {
         f32 w, h;
-        // a percentage width contributes as zero (as Chromium does); a
-        // percentage max-width is ignored here (min-content is zeroed below)
-        gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
+        // a percentage width is auto here: an image's natural width (an
+        // unloaded one has none: zero, as Chromium does); a percentage
+        // max-width is ignored here (min-content is zeroed below)
+        gal_replacedsizes_(L, b, s->width.haspct && !X->loaded ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
+        // a ratio with no natural size and no width (an svg with only a
+        // viewBox): it fills where it can, and contributes nothing to a
+        // shrink-to-fit size (as Chromium does)
+        if (!X->hasiw && !X->hasih && s->width.kind == GAL_L_AUTO && gal_replratio_(L, b) > 0) mn = mx = 0;
     } else if (x->kind == GAL_BOX_FLEX) {
         gal_flexintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_GRID) {
@@ -22323,15 +23064,32 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             continue;
         }
         // an in-flow block-level child
-        gal_strut ts = gal_topstrut_(L, ch, cw, 0, !seen && gal_quirkycont_(L, b));
+        gal_strut ts = gal_topstrut_(L, ch, cw, 0, 0);
+        {
+            // a clear inside it that will get clearance past floats here
+            // (placed, or waiting: estimated where they will go) keeps its
+            // margin out of the chain
+            gal_strut s0 = pend;
+            gal_sjoin_(&s0, ts);
+            f32 hyp = c->by + cursor + gal_sres_(s0), fb = gal_clearance_(c->bfc, GAL_CLEAR_BOTH);
+            for (i32 q = 0; q < npf; q++) {
+                gal_box *f = &L->B[pendfloats[q]];
+                f32 b1 = c->by + cursor + gal_sres_(pend) + f->margin[0] + f->h + f->margin[2];
+                if (b1 > fb) fb = b1;
+            }
+            if (fb > hyp) ts = gal_topstrut_(L, ch, cw, 0, 1);
+        }
         gal_strut s = pend;
         if (!(collapsetop && !seen)) gal_sjoin_(&s, ts);
         f32 yy = cursor + gal_sres_(s);
         // floats waiting for this position
+        // (where the margins before them end: the next box's top margin
+        // only counts while it still joins the parent's, as in Chromium)
+        f32 fy0 = collapsetop && !seen ? yy : cursor + gal_sres_(pend);
         for (i32 q = 0; q < npf; q++) {
             gal_box *f = &L->B[pendfloats[q]];
             f32 fw = f->margin[3] + f->w + f->margin[1], fh = f->margin[0] + f->h + f->margin[2];
-            f32 ox, oy, fy = c->by + yy, clr = gal_clearance_(c->bfc, f->style->clear);
+            f32 ox, oy, fy = c->by + fy0, clr = gal_clearance_(c->bfc, f->style->clear);
             if (clr > fy) fy = clr;
             gal_placefloat_(L, c->bfc, fw, fh, f->style->float_ == GAL_FLOAT_RIGHT, fy, c->bx + cl, c->bx + cl + cw, &ox, &oy);
             f->x = ox - c->bx + f->margin[3];
@@ -22339,15 +23097,15 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         }
         npf = 0;
         // clearance
+        b32 cleared = 0;
         if (y->style->clear != GAL_CLEAR_NONE) {
             f32 clr = gal_clearance_(c->bfc, y->style->clear) - c->by;
             // the hypothetical position (top border edge) is below the floats?
             if (clr > yy) {
                 // clearance: no collapsing with what comes before
-                f32 withown = cursor + gal_sres_(pend);   // margins before it, resolved
-                (void)withown;
                 yy = clr;
                 seen = 1;
+                cleared = 1;
             }
         }
         b32 cbfc = gal_isbfc_(L, ch) || L->X[ch].replaced;
@@ -22355,18 +23113,25 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         f32 xoff = 0;
         if (cbfc && c->bfc && c->bfc->n) {
             // a BFC root (or replaced box) goes beside floats, moving down
-            // until it fits
+            // until it fits. Its margins may overlap the floats (as in
+            // Chromium): its border box goes in the band intersected with
+            // the container's content box less its margins.
             gal_blockwidth_(L, ch, cw, cw);
             f32 need = y->w;
-            if (y->style->margin[3].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[3], cw);
-            if (y->style->margin[1].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[1], cw);
+            f32 ml = y->style->margin[3].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[3], cw) : 0;
+            f32 mr = y->style->margin[1].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[1], cw) : 0;
             b32 autow = y->style->width.kind == GAL_L_AUTO;
+            f32 c0 = c->bx + cl, c1 = c->bx + cl + cw;
             for (i32 guard = 0; guard < 10000; guard++) {
                 f32 l, r;
-                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c->bx + cl, c->bx + cl + cw, &l, &r);
-                if (r - l >= need - 0.01f || (autow && r - l > 0) || (l <= c->bx + cl && r >= c->bx + cl + cw)) {
-                    avail = r - l;
-                    xoff = l - (c->bx + cl);
+                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c0, c1, &l, &r);
+                f32 x0 = c0 + ml, x1 = c1 - mr;
+                if (l > c0 && l > x0) x0 = l;
+                if (r < c1 && r < x1) x1 = r;
+                if (x1 - x0 >= need - 0.01f || (autow && x1 - x0 > 0) || (l <= c0 && r >= c1)) {
+                    // the width gal_blockwidth_ takes the margins from
+                    avail = x1 - x0 + ml + mr;
+                    xoff = x0 - ml - c0;
                     break;
                 }
                 f32 nb = gal_nextfloatbottom_(c->bfc, c->by + yy, c->by + yy + 0.01f);
@@ -22391,6 +23156,16 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             // top margin they join, they are already in the parent's (see
             // gal_topstrut_), so nothing is pending
             if (collapsetop && !seen) { y->y = cursor; continue; }
+            if (cleared) {
+                // placed by its clearance: its own margins collapse with
+                // what follows, counted from above its top margin (as
+                // Chromium does)
+                cursor = yy - y->margin[0];
+                pend.pos = pend.neg = 0;
+                gal_sadd_(&pend, y->margin[0]);
+                gal_sadd_(&pend, y->margin[2]);
+                continue;
+            }
             pend = s;
             gal_sjoin_(&pend, ts);
             gal_sadd_(&pend, y->margin[2]);
@@ -22420,14 +23195,6 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 minh = mnh->kind == GAL_L_LEN && (mnh->px != 0 || (mnh->haspct && mnh->pct != 0));
     b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset && !minh;
     *collapsebottom = cb;
-    if (seen && !cb && x->style->display == GAL_DISPLAY_TABLE_CELL && gal_quirkycont_(L, b)) {
-        for (i32 q = x->last; q >= 0; q = L->B[q].prev) {
-            gal_box *y = &L->B[q];
-            if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
-            if (y->y + y->h == cursor) pend = gal_quirkbotstrut_(L, q, 0);
-            break;
-        }
-    }
     f32 end;
     if (cb && seen) {
         end = cursor;
@@ -22588,11 +23355,14 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     if (X->hset) h = x->h;
     else {
         h = gal_boxsize_(x, &s->height, c->cbh, 0);
+        b32 fromratio = 0;
         if (h < 0 && s->aspect_ratio > 0 && !s->aspect_auto) {
             h = (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
+            fromratio = 1;
         }
         f32 ch = contenth;
+        if (s->contain & GAL_CONTAIN_SIZE) ch = 0;   // size containment: sized as if empty
         if (bfc && x->kind == GAL_BOX_BLOCK) {
             // a BFC root's auto height includes its floats
             f32 top = x->border[0] + x->padding[0];
@@ -22601,6 +23371,11 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         f32 auto_h = ch + gal_pbv_(x);
         if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < 0) h = auto_h;
+        // a height from aspect-ratio grows to the content when min-height
+        // is auto and the content is not scrolled (css-sizing-4 5.1)
+        if (fromratio && s->min_height.kind == GAL_L_AUTO && !(x->flags & GAL_BF_SCROLL) && h < auto_h) h = auto_h;
+        f32 fill = gal_quirkfill_(L, b, c->cbh);
+        if (fill > h) h = fill;
         h = gal_clamph_(x, h, c->cbh);
         // min-, max- and fit-content in min/max-height mean the content height
         gal_len const *mx = &s->max_height, *mn = &s->min_height;
@@ -22644,10 +23419,64 @@ static i32 gal_abscb_(gal_L *L, i32 b)
     for (i32 p = L->B[b].parent; p >= 0; p = L->B[p].parent) {
         gal_box const *y = &L->B[p];
         if (y->kind == GAL_BOX_TEXT) continue;
-        b32 tf = y->kind != GAL_BOX_INLINE && gal_hastransform_(y->style);
+        // transforms, filters and layout or paint containment make a
+        // containing block for absolute and fixed descendants
+        b32 tf = y->kind != GAL_BOX_INLINE && (gal_hastransform_(y->style) || y->style->nfilter || y->style->nbackdrop_filter ||
+                                               (y->style->contain & (GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT)));
         if (tf || (!fixed && y->style->position != GAL_POSITION_STATIC)) return p;
     }
     return -1;
+}
+
+// Where a value of justify-content or *-self puts a box of size sz in
+// free room: 0 start, 1 centre, 2 end (flex reversed: flex-start is the
+// far end). For the static position of absolutely positioned children of
+// flex and grid containers.
+static f32 gal_staticalign_(i32 a, f32 free, b32 rev)
+{
+    a &= 0x1f;
+    switch (a) {
+    case GAL_ALIGN_CENTER: case GAL_ALIGN_SPACE_AROUND: case GAL_ALIGN_SPACE_EVENLY: return free / 2;
+    case GAL_ALIGN_FLEX_END: return rev ? 0 : free;
+    case GAL_ALIGN_FLEX_START: return rev ? free : 0;
+    case GAL_ALIGN_END: case GAL_ALIGN_SELF_END: case GAL_ALIGN_RIGHT: return free;
+    default: return 0;
+    }
+}
+
+// The offset of an absolutely positioned child's static position inside
+// its flex or grid container p (CSS Flexbox 4.1, Grid 10.2: placed as the
+// sole item, aligned), from the start the container's layout recorded:
+// its content box for flex, its padding box for grid.
+static void gal_staticoff_(gal_L *L, i32 b, i32 p, f32 *dx, f32 *dy)
+{
+    gal_box const *x = &L->B[b], *y = &L->B[p];
+    gal_cstyle const *s = x->style, *ps = y->style;
+    f32 mw = x->margin[3] + x->w + x->margin[1], mh = x->margin[0] + x->h + x->margin[2];
+    *dx = *dy = 0;
+    if (y->kind == GAL_BOX_FLEX) {
+        f32 cw = y->w - gal_pbh_(y), ch = y->h - gal_pbv_(y);
+        b32 row = ps->flex_direction == GAL_FLEXDIR_ROW || ps->flex_direction == GAL_FLEXDIR_ROW_REVERSE;
+        b32 rev = ps->flex_direction == GAL_FLEXDIR_ROW_REVERSE || ps->flex_direction == GAL_FLEXDIR_COLUMN_REVERSE;
+        i32 as = s->align_self & 0x1f;
+        if (as == GAL_ALIGN_AUTO) as = ps->align_items & 0x1f;
+        // normal and stretch act as flex-start (which reversing flips)
+        i32 jc = ps->justify_content & 0x1f;
+        if (jc == GAL_ALIGN_NORMAL || jc == GAL_ALIGN_STRETCH) jc = GAL_ALIGN_FLEX_START;
+        if (as == GAL_ALIGN_NORMAL || as == GAL_ALIGN_STRETCH) as = GAL_ALIGN_FLEX_START;
+        f32 m = gal_staticalign_(jc, (row ? cw - mw : ch - mh), rev);
+        f32 c = gal_staticalign_(as, (row ? ch - mh : cw - mw), ps->flex_wrap == GAL_FLEXWRAP_WRAP_REVERSE);
+        *dx = row ? m : c;
+        *dy = row ? c : m;
+    } else if (y->kind == GAL_BOX_GRID) {
+        f32 pw = y->w - y->border[1] - y->border[3], ph = y->h - y->border[0] - y->border[2];
+        i32 js = s->justify_self & 0x1f, as = s->align_self & 0x1f;
+        if (js == GAL_ALIGN_AUTO) js = ps->justify_items & 0x1f;
+        if (as == GAL_ALIGN_AUTO) as = ps->align_items & 0x1f;
+        // the grid recorded its content box start; the area is the padding box
+        *dx = gal_staticalign_(js, pw - mw, 0) - y->padding[3];
+        *dy = gal_staticalign_(as, ph - mh, 0) - y->padding[0];
+    }
 }
 
 static void gal_labs_(gal_L *L, i32 b)
@@ -22750,6 +23579,15 @@ static void gal_labs_(gal_L *L, i32 b)
     }
     gal_lbox_(L, b, &c);
     x = &L->B[b];
+    if ((la && ra) || (ta && ba)) {
+        i32 p = x->parent;
+        if (p >= 0 && X->srel == p && (L->B[p].kind == GAL_BOX_FLEX || L->B[p].kind == GAL_BOX_GRID)) {
+            f32 dx, dy;
+            gal_staticoff_(L, b, p, &dx, &dy);
+            if (la && ra) xx += dx;
+            if (ta && ba) sy += dy;
+        }
+    }
     f32 h = x->h, yy;
     if (ta && ba) yy = sy + x->margin[0];
     else if (ta) yy = cbh - bottom - x->margin[2] - h;
@@ -23045,6 +23883,57 @@ static void gal_renumber_(gal_L *L)
 
 typedef struct { gal_t *t; gal_doc *d; gal_media const *m; gal_L *L; } gal_layoutarg;
 
+// Quirks mode: the UA's default ("quirky") top margins of the first
+// blocks in a body or table cell, and bottom margins of the last blocks in
+// a cell, are ignored (Chromium's quirky margins). Quirky: p, lists,
+// blockquote, headings and pre at their UA values; at the bottom only p
+// and pre.
+static b32 gal_quirkymargin_(gal_L *L, i32 c, i32 side)
+{
+    gal_box const *y = &L->B[c];
+    if (y->flags & GAL_BF_ANON) return 0;
+    gal_node const *n = &L->d->nodes[y->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    gal_atom a = n->name;
+    f32 k = 0;
+    if (a == GAL_A_p || a == GAL_A_pre || a == GAL_A_xmp || a == GAL_A_listing || a == GAL_A_plaintext) k = 1;
+    else if (side == 2) return 0;
+    else if (a == GAL_A_ul || a == GAL_A_ol || a == GAL_A_dl || a == GAL_A_menu || a == GAL_A_dir ||
+             a == GAL_A_blockquote || a == GAL_A_h3) k = 1;
+    else if (a == GAL_A_h1) k = 0.67f;
+    else if (a == GAL_A_h2) k = 0.83f;
+    else if (a == GAL_A_h4) k = 1.33f;
+    else if (a == GAL_A_h5) k = 1.67f;
+    else if (a == GAL_A_h6) k = 2.33f;
+    else return 0;
+    gal_len const *m = &y->style->margin[side];
+    f32 d = m->px - k * y->style->font_size;
+    return m->kind == GAL_L_LEN && !m->haspct && d < 0.01f && d > -0.01f;
+}
+
+static void gal_quirkmargins_(gal_L *L, i32 b, b32 bottom)
+{
+    i32 side = bottom ? 2 : 0;
+    for (i32 guard = 0; guard < 64; guard++) {
+        i32 c = bottom ? L->B[b].last : L->B[b].first;
+        while (c >= 0 && (L->B[c].kind == GAL_BOX_MARKER || gal_isoof_(&L->B[c]))) c = bottom ? L->B[c].prev : L->B[c].next;
+        if (c < 0 || L->B[c].kind != GAL_BOX_BLOCK || !gal_isblocklevel_(&L->B[c])) return;
+        gal_box *y = &L->B[c];
+        if (gal_quirkymargin_(L, c, side)) {
+            // a copy of the style without the margin: margins are read from
+            // the style throughout layout
+            gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+            *s = *y->style;
+            s->margin[side].px = 0;
+            y->style = s;
+        } else if (y->style->margin[side].kind != GAL_L_LEN || y->style->margin[side].px != 0 || y->style->margin[side].haspct) return;
+        // the margins of its own first (last) child would join it
+        if (y->style->border_width[side] || y->style->padding[side].px || y->style->padding[side].haspct ||
+            y->style->overflow_x != GAL_OVERFLOW_VISIBLE || y->style->display != GAL_DISPLAY_BLOCK) return;
+        b = c;
+    }
+}
+
 // Mark block containers with inline content, wrap mixed content in
 // anonymous blocks, and collect inline items (processing text).
 static void gal_prepare_(gal_L *L)
@@ -23056,6 +23945,18 @@ static void gal_prepare_(gal_L *L)
         else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) {
             gal_tablefix_(L, b);
             gal_tablecollapse_(L, b);
+        }
+    }
+    if (L->d->mode == GAL_QUIRKS) {
+        for (i32 b = 0; b < n; b++) {
+            gal_box *x = &L->B[b];
+            if (x->kind != GAL_BOX_BLOCK || (x->flags & GAL_BF_ANON)) continue;
+            gal_node const *nd = &L->d->nodes[x->node];
+            if (nd->type != GAL_ELEMENT || nd->ns != GAL_NS_HTML) continue;
+            b32 cell = nd->name == GAL_A_td || nd->name == GAL_A_th;
+            if (!cell && nd->name != GAL_A_body) continue;
+            gal_quirkmargins_(L, b, 0);
+            if (cell) gal_quirkmargins_(L, b, 1);
         }
     }
     for (i32 b = 0; b < L->nb; b++) {
@@ -23316,9 +24217,56 @@ static void gal_layout_job_(void *arg)
     d->frags = L->fr; d->nfrags = L->nfr;
 }
 
+static int32_t gal_layout1_(gal_doc *d, gal_media const *m);
+
+// Query containers' content box sizes from the layout just made, into
+// d->x->cq; whether any changed.
+static b32 gal_cqsizes_(gal_doc *d)
+{
+    struct gal_docx *X = d->x;
+    b32 changed = 0;
+    if (!X->cq) {
+        X->cq = (f32 *)gal_alloc(d->arena, (iz)sizeof(f32) * 2 * ((iz)d->nelems + 1), (iz)sizeof(f32));
+        if (!X->cq) return 0;
+        for (i32 q = 0; q < 2 * d->nelems; q++) X->cq[q] = -1;
+    }
+    for (i32 b = 0; b < d->nboxes; b++) {
+        gal_box const *x = &d->boxes[b];
+        if ((x->flags & GAL_BF_ANON) || x->pseudo || x->node <= 0 || !x->style) continue;
+        if (x->style->container_type == GAL_CONTAINER_NORMAL) continue;
+        i32 e = d->nodes[x->node].elem;
+        if (e < 0 || e >= d->nelems) continue;
+        f32 w = x->w - x->border[1] - x->border[3] - x->padding[1] - x->padding[3];
+        f32 h = x->h - x->border[0] - x->border[2] - x->padding[0] - x->padding[2];
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+        if (X->cq[2 * e] != w || X->cq[2 * e + 1] != h) changed = 1;
+        X->cq[2 * e] = w;
+        X->cq[2 * e + 1] = h;
+    }
+    return changed;
+}
+
+// With query containers (container-type), @container rules and cq units
+// depend on layout: lay out, record the containers' sizes, style again
+// with them and lay out again, while sizes change (at most 3 rounds;
+// size containment makes one enough unless containers nest).
 int32_t gal_layout(gal_doc *d, gal_media const *m)
 {
     if (!d || d->failed || !m || !d->styles) return 0;
+    if (!gal_layout1_(d, m)) return 0;
+    for (i32 round = 0; round < 3 && d->x->hascq && gal_cqsizes_(d); round++) {
+        gal_media sm = d->x->smedia;
+        d->x->restyle = 1;
+        b32 ok = gal_style(d, &sm);
+        d->x->restyle = 0;
+        if (!ok || !gal_layout1_(d, m)) return 0;
+    }
+    return 1;
+}
+
+static int32_t gal_layout1_(gal_doc *d, gal_media const *m)
+{
     gal_t t;
     gal_zero_(&t, (iz)sizeof(t));
     t.cx = d->cx;
@@ -23828,6 +24776,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
                     content = rw;
+                    // an <svg> has no content-based minimum in Chromium
+                    if (L->d->nodes[y->node].ns == GAL_NS_SVG) content = 0;
                 }
             } else {
                 content = f->base;
@@ -24463,8 +25413,8 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
         if (avail >= 0 && mode == 0) {
             // find the fr size: leftover over the flex factors, treating
             // tracks whose base exceeds their share as inflexible
-            u8 inflex[GAL_MAX_TRACKS + 64];
-            for (i32 k = 0; k < nt && k < GAL_MAX_TRACKS + 64; k++) inflex[k] = !tr[k].flex;
+            u8 *inflex = NEW(L->t, nt + 1, u8);
+            for (i32 k = 0; k < nt; k++) inflex[k] = !tr[k].flex;
             for (i32 guard = 0; guard < nt + 2; guard++) {
                 f32 left = avail - gap * (f32)(nt > 0 ? nt - 1 : 0), fsum = 0;
                 for (i32 k = 0; k < nt; k++) {
@@ -24592,6 +25542,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         // clamp lines to the limit
         if (!aa) {
             if (rs[q] < -GAL_MAX_TRACKS) rs[q] = -GAL_MAX_TRACKS;
+            if (rs[q] > GAL_MAX_TRACKS - 1) rs[q] = GAL_MAX_TRACKS - 1;
             if (re[q] > GAL_MAX_TRACKS) re[q] = GAL_MAX_TRACKS;
             if (re[q] <= rs[q]) re[q] = rs[q] + 1;
             if (rs[q] < minr) minr = rs[q];
@@ -24599,6 +25550,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         }
         if (!bb) {
             if (cs[q] < -GAL_MAX_TRACKS) cs[q] = -GAL_MAX_TRACKS;
+            if (cs[q] > GAL_MAX_TRACKS - 1) cs[q] = GAL_MAX_TRACKS - 1;
             if (ce[q] > GAL_MAX_TRACKS) ce[q] = GAL_MAX_TRACKS;
             if (ce[q] <= cs[q]) ce[q] = cs[q] + 1;
             if (cs[q] < minc) minc = cs[q];
@@ -24718,6 +25670,19 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     }
     if (nrows > GAL_MAX_TRACKS * 2) nrows = GAL_MAX_TRACKS * 2;
     if (ncols > GAL_MAX_TRACKS * 2) ncols = GAL_MAX_TRACKS * 2;
+    // items stay inside the clamped grid (every later pass indexes tracks
+    // by an item's lines)
+    for (i32 q = 0; q < n; q++) {
+        gal_gitem *g = &it[q];
+        if (g->r0 < 0) g->r0 = 0;
+        if (g->r0 > nrows - 1) g->r0 = nrows - 1;
+        if (g->r1 > nrows) g->r1 = nrows;
+        if (g->r1 <= g->r0) g->r1 = g->r0 + 1;
+        if (g->c0 < 0) g->c0 = 0;
+        if (g->c0 > ncols - 1) g->c0 = ncols - 1;
+        if (g->c1 > ncols) g->c1 = ncols;
+        if (g->c1 <= g->c0) g->c1 = g->c0 + 1;
+    }
     // tracks: implicit before the explicit grid, explicit, implicit after
     gal_gtrack *R = NEW(L->t, nrows + 1, gal_gtrack), *C = NEW(L->t, ncols + 1, gal_gtrack);
     gal_tracks const *ar = &s->grid_auto_rows, *ac = &s->grid_auto_columns;
@@ -25327,16 +26292,10 @@ static f32 gal_contentextent_(gal_L *L, i32 b)
     for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
         if (L->ln[l].box == b && L->ln[l].y + L->ln[l].h > bot) bot = L->ln[l].y + L->ln[l].h;
     }
-    // quirks mode: a cell drops the default margins reaching its bottom
-    i32 lastflow = -1;
-    if (gal_quirkycont_(L, b))
-        for (i32 c = x->last; c >= 0 && lastflow < 0; c = L->B[c].prev)
-            if (L->B[c].kind == GAL_BOX_BLOCK && !gal_isoof_(&L->B[c])) lastflow = c;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & (GAL_BF_ABS | GAL_BF_INLINE)) || y->kind == GAL_BOX_MARKER) continue;
-        f32 mb = c == lastflow ? gal_sres_(gal_quirkbotstrut_(L, c, 0)) : y->margin[2];
-        if (y->y + y->h + mb > bot) bot = y->y + y->h + mb;
+        if (y->y + y->h + y->margin[2] > bot) bot = y->y + y->h + y->margin[2];
     }
     return bot + x->padding[2] + x->border[2];
 }

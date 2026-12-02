@@ -49,7 +49,12 @@ static float svg_len(char const *s, char const *end, char const *attr)
         if (e == q) return -1;
         if (*e == '%') return -1;
         if (!strncmp(e, "em", 2)) v *= 16;
+        else if (!strncmp(e, "ex", 2)) v *= 8;
         else if (!strncmp(e, "pt", 2)) v *= 4.0 / 3;
+        else if (!strncmp(e, "pc", 2)) v *= 16;
+        else if (!strncmp(e, "in", 2)) v *= 96;
+        else if (!strncmp(e, "cm", 2)) v *= 96 / 2.54;
+        else if (!strncmp(e, "mm", 2)) v *= 96 / 25.4;
         return (float)v;
     }
     return -1;
@@ -75,6 +80,8 @@ static int svg_size(char const *d, ptrdiff_t n, gb_image *out)
             if (k == 4) { vw = v[2]; vh = v[3]; }
             break;
         }
+    out->stretch = vw <= 0;
+    out->xs = 1;
     if (w <= 0 && h <= 0 && vw > 0) { w = vw; h = vh; }
     else if (w > 0 && h <= 0 && vw > 0) h = w * vh / vw;
     else if (h > 0 && w <= 0 && vh > 0) w = h * vw / vh;
@@ -158,9 +165,24 @@ uint32_t const *image_raster(gb_image *im, int w, int h)
     if (!rast) rast = nsvgCreateRasterizer();
     uint8_t *rgba = calloc((size_t)w * h, 4);
     if (!rgba || !rast) { free(rgba); return 0; }
-    // preserveAspectRatio xMidYMid meet
-    float k = fminf((float)w / s->width, (float)h / s->height);
-    float tx = ((float)w - s->width * k) / 2, ty = ((float)h - s->height * k) / 2;
+    // preserveAspectRatio xMidYMid meet; without a viewBox the picture is
+    // scaled to the box on each axis, as browsers do: x is stretched in
+    // the paths themselves (nanosvg scales uniformly)
+    if (im->stretch && s->width > 0 && s->height > 0) {
+        float r = ((float)w / s->width) / ((float)h / s->height), f = r / im->xs;
+        if (fabsf(f - 1) > 1e-4f) {
+            for (NSVGshape *sh = s->shapes; sh; sh = sh->next) {
+                for (NSVGpath *pa = sh->paths; pa; pa = pa->next) {
+                    for (int i = 0; i < pa->npts; i++) pa->pts[2 * i] *= f;
+                    pa->bounds[0] *= f; pa->bounds[2] *= f;
+                }
+                sh->bounds[0] *= f; sh->bounds[2] *= f;
+            }
+            im->xs = r;
+        }
+    }
+    float k = fminf((float)w / (s->width * (im->stretch ? im->xs : 1)), (float)h / s->height);
+    float tx = ((float)w - s->width * (im->stretch ? im->xs : 1) * k) / 2, ty = ((float)h - s->height * k) / 2;
     nsvgRasterize(rast, s, tx, ty, k, rgba, w, h, w * 4);
     im->rpx = malloc((size_t)w * h * 4);
     if (im->rpx) {

@@ -161,6 +161,15 @@ typedef struct { float r, g, b, a; } gal_color;
     X(ANIMDIR, ALTERNATE, "alternate") X(ANIMDIR, ALTERNATE_REVERSE, "alternate-reverse")
 #define GAL_KWS_ANIMFILL(X) X(ANIMFILL, NONE, "none") X(ANIMFILL, FORWARDS, "forwards") \
     X(ANIMFILL, BACKWARDS, "backwards") X(ANIMFILL, BOTH, "both")
+#define GAL_KWS_BLEND(X) X(BLEND, NORMAL, "normal") X(BLEND, MULTIPLY, "multiply") X(BLEND, SCREEN, "screen") \
+    X(BLEND, OVERLAY, "overlay") X(BLEND, DARKEN, "darken") X(BLEND, LIGHTEN, "lighten") \
+    X(BLEND, COLOR_DODGE, "color-dodge") X(BLEND, COLOR_BURN, "color-burn") X(BLEND, HARD_LIGHT, "hard-light") \
+    X(BLEND, SOFT_LIGHT, "soft-light") X(BLEND, DIFFERENCE, "difference") X(BLEND, EXCLUSION, "exclusion") \
+    X(BLEND, HUE, "hue") X(BLEND, SATURATION, "saturation") X(BLEND, COLOR, "color") \
+    X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
+#define GAL_KWS_CONTAINERTYPE(X) X(CONTAINER, NORMAL, "normal") X(CONTAINER, SIZE, "size") \
+    X(CONTAINER, INLINE_SIZE, "inline-size")
+#define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
@@ -221,6 +230,9 @@ enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
+enum { GAL_KWS_BLEND(GAL_KWENUM_) };
+enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
@@ -323,6 +335,27 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// contain (CSS Containment 2): bits. strict is size, layout, paint and
+// style; content is layout, paint and style.
+enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
+       GAL_CONTAIN_PAINT = 16 };
+
+// A filter function (Filter Effects 1), for filter and backdrop-filter.
+// v: blur, the radius in px; hue-rotate, degrees; the others, the amount
+// as a number (100% is 1; grayscale, invert, opacity and sepia at most 1).
+// drop-shadow uses shadow (x, y, blur, color; no spread, not inset).
+// url() is left to the host.
+enum { GAL_FILTER_BLUR, GAL_FILTER_BRIGHTNESS, GAL_FILTER_CONTRAST, GAL_FILTER_GRAYSCALE, GAL_FILTER_HUE_ROTATE,
+       GAL_FILTER_INVERT, GAL_FILTER_OPACITY, GAL_FILTER_SATURATE, GAL_FILTER_SEPIA, GAL_FILTER_DROP_SHADOW,
+       GAL_FILTER_URL };
+typedef struct {
+    uint8_t kind;             // GAL_FILTER_
+    uint8_t pad[3];
+    float   v;
+    gal_shadow shadow;        // GAL_FILTER_DROP_SHADOW
+    gal_str url;              // GAL_FILTER_URL: resolved (see gal_doc.url)
+} gal_filterfn;
+
 // clip-path (CSS Masking 1): a basic shape and/or a geometry box, or a
 // url() for the host. Lengths keep their percentages for layout time;
 // see gal_box_clip for the shape in page px.
@@ -373,6 +406,19 @@ struct gal_cstyle {
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
     gal_clippath const *clip_path;   // none: null
+    // Filter Effects and Compositing. A filter, a backdrop-filter or a
+    // mix-blend-mode other than normal (and isolation: isolate) make a
+    // stacking context; layout is otherwise unchanged.
+    gal_filterfn const *filter; int32_t nfilter;                    // none: 0
+    gal_filterfn const *backdrop_filter; int32_t nbackdrop_filter;  // none: 0
+    uint8_t mix_blend_mode;          // GAL_BLEND_
+    uint8_t isolation;               // GAL_ISOLATION_
+    // Container queries: an element with a container type other than
+    // normal is a query container for @container rules and cq* units
+    // (gal_layout lays the document out again once its size is known).
+    uint8_t container_type;          // GAL_CONTAINER_
+    uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
+    gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
     // state of finite animations that fill forwards is in this style.

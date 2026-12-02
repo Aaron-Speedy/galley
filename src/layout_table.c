@@ -309,16 +309,10 @@ static f32 gal_contentextent_(gal_L *L, i32 b)
     for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
         if (L->ln[l].box == b && L->ln[l].y + L->ln[l].h > bot) bot = L->ln[l].y + L->ln[l].h;
     }
-    // quirks mode: a cell drops the default margins reaching its bottom
-    i32 lastflow = -1;
-    if (gal_quirkycont_(L, b))
-        for (i32 c = x->last; c >= 0 && lastflow < 0; c = L->B[c].prev)
-            if (L->B[c].kind == GAL_BOX_BLOCK && !gal_isoof_(&L->B[c])) lastflow = c;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & (GAL_BF_ABS | GAL_BF_INLINE)) || y->kind == GAL_BOX_MARKER) continue;
-        f32 mb = c == lastflow ? gal_sres_(gal_quirkbotstrut_(L, c, 0)) : y->margin[2];
-        if (y->y + y->h + mb > bot) bot = y->y + y->h + mb;
+        if (y->y + y->h + y->margin[2] > bot) bot = y->y + y->h + y->margin[2];
     }
     return bot + x->padding[2] + x->border[2];
 }

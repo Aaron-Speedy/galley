@@ -426,6 +426,9 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
         *o = 0;
         p->title = tb.data;
     }
+    p->media = gal_screen(w, h);   // image sources choose by it
+    p->media.dpr = scale;
+    p->media.dark = dark;
     // sheets and images named in the document, fetched in parallel once
     if (!p->offline) {
         strlist sheets = {0}, imgs = {0};
@@ -441,8 +444,10 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
                     free(t);
                     if (!sheet_find(p, abs)) sl_add(&sheets, abs); else free(abs);
                 }
-            } else if ((n->name == GAL_A_img || n->name == GAL_A_input) && imgs.n < MAX_IMGS) {
-                gal_str s = gal_attr_get(d, node, GAL_A_src);
+            } else if ((n->name == GAL_A_img || n->name == GAL_A_input || n->name == GAL_A_video) && imgs.n < MAX_IMGS) {
+                gal_str s = {0, 0};
+                float density = 1;
+                if (!gal_image_source(d, node, &p->media, &s, &density)) s = (gal_str){0, 0};
                 if (s.data && s.len) {
                     char *t = cstr(s);
                     char *abs = url_resolve(p->base, t);
@@ -606,6 +611,130 @@ gb_page *page_load(char const *url, float w, float h, float scale, int dark)
     net_free(&f);
     page_build(p, w, h, scale, dark);
     return p;
+}
+
+// ------------------------------------------------------------ inline SVG
+
+static void xml_esc(gb_buf *o, gal_str v, int attr)
+{
+    for (ptrdiff_t i = 0; i < v.len; i++) {
+        char ch = v.data[i];
+        if (ch == '&') buf_put(o, "&amp;", 5);
+        else if (ch == '<') buf_put(o, "&lt;", 4);
+        else if (ch == '>') buf_put(o, "&gt;", 4);
+        else if (attr && ch == '"') buf_put(o, "&quot;", 6);
+        else buf_put(o, &ch, 1);
+    }
+}
+
+static int32_t elem_by_id(gal_doc *d, gal_str id)
+{
+    for (int32_t e = 0; e < d->nelems; e++) {
+        gal_str v = gal_attr_get(d, d->elems[e], GAL_A_id);
+        if (v.data && v.len == id.len && !memcmp(v.data, id.data, (size_t)id.len)) return d->elems[e];
+    }
+    return 0;
+}
+
+static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h);
+
+static void svg_children(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth)
+{
+    for (int32_t c = d->nodes[node].first; c; c = d->nodes[c].next) {
+        if (d->nodes[c].type == GAL_TEXT) xml_esc(o, d->nodes[c].text, 0);
+        else if (d->nodes[c].type == GAL_ELEMENT) svg_out(d, c, o, cur, depth + 1, -1, -1);
+    }
+}
+
+// An element and its subtree as XML for nanosvg. currentColor becomes the
+// element's color; <use> of a local id is expanded in place (sprites).
+static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h)
+{
+    gal_node const *n = &d->nodes[node];
+    if (depth > 64 || o->len > (8 << 20)) return;
+    gal_str name = gal_atom_name(d, n->name);
+    static char const *const skip[] = { "style", "script", "foreignObject", "title", "desc", "metadata", 0 };
+    for (int k = 0; skip[k]; k++) if ((ptrdiff_t)strlen(skip[k]) == name.len && !memcmp(name.data, skip[k], (size_t)name.len)) return;
+    if (name.len == 3 && !memcmp(name.data, "use", 3)) {
+        gal_str ref = {0, 0};
+        for (int32_t a = 0; a < n->nattr; a++) {
+            gal_attr const *at = &d->attrs[n->attr + a];
+            gal_str an = gal_atom_name(d, at->name);
+            if (an.len == 4 && !memcmp(an.data, "href", 4)) ref = at->value;
+        }
+        if (!ref.data || ref.len < 2 || ref.data[0] != '#') return;
+        int32_t t = elem_by_id(d, (gal_str){ref.data + 1, ref.len - 1});
+        if (!t) return;
+        float x = 0, y = 0;
+        gal_str xv = gal_attr_get(d, node, GAL_A_x), yv = gal_attr_get(d, node, GAL_A_y);
+        if (xv.data) { char *t = cstr(xv); x = strtof(t, 0); free(t); }
+        if (yv.data) { char *t = cstr(yv); y = strtof(t, 0); free(t); }
+        char tmp[96];
+        snprintf(tmp, sizeof tmp, "<g transform=\"translate(%g %g)\"", x, y);
+        buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
+        for (int32_t a = 0; a < n->nattr; a++) {   // presentation attributes carry over
+            gal_attr const *at = &d->attrs[n->attr + a];
+            gal_str an = gal_atom_name(d, at->name);
+            if ((an.len == 4 && !memcmp(an.data, "fill", 4)) || (an.len == 6 && !memcmp(an.data, "stroke", 6)) ||
+                (an.len == 5 && !memcmp(an.data, "class", 5))) {
+                buf_put(o, " ", 1); buf_put(o, an.data, an.len); buf_put(o, "=\"", 2);
+                xml_esc(o, at->value, 1); buf_put(o, "\"", 1);
+            }
+        }
+        buf_put(o, ">", 1);
+        gal_str tn = gal_atom_name(d, d->nodes[t].name);
+        if (tn.len == 6 && !memcmp(tn.data, "symbol", 6)) svg_children(d, t, o, cur, depth);
+        else svg_out(d, t, o, cur, depth + 1, -1, -1);
+        buf_put(o, "</g>", 4);
+        return;
+    }
+    buf_put(o, "<", 1); buf_put(o, name.data, name.len);
+    for (int32_t a = 0; a < n->nattr; a++) {
+        gal_attr const *at = &d->attrs[n->attr + a];
+        gal_str an = gal_atom_name(d, at->name);
+        if (w >= 0 && ((an.len == 5 && !memcmp(an.data, "width", 5)) || (an.len == 6 && !memcmp(an.data, "height", 6)))) continue;
+        buf_put(o, " ", 1);
+        if (at->ns == GAL_NS_XLINK) buf_put(o, "xlink:", 6);
+        buf_put(o, an.data, an.len);
+        buf_put(o, "=\"", 2);
+        gal_str v = at->value;
+        if (v.len == 12 && !strncasecmp(v.data, "currentcolor", 12)) xml_esc(o, cur, 1);
+        else xml_esc(o, v, 1);
+        buf_put(o, "\"", 1);
+    }
+    if (w >= 0) {
+        char tmp[80];
+        snprintf(tmp, sizeof tmp, " width=\"%g\" height=\"%g\"", w, h);
+        buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
+    }
+    buf_put(o, ">", 1);
+    svg_children(d, node, o, cur, depth);
+    buf_put(o, "</", 2); buf_put(o, name.data, name.len); buf_put(o, ">", 1);
+}
+
+gb_image *page_inline_svg(gb_page *p, int32_t node, float w, float h)
+{
+    char key[64];
+    snprintf(key, sizeof key, "inline-svg:%d", node);
+    pthread_mutex_lock(&p->lock);
+    gb_imgent *e = img_find(p, key);
+    pthread_mutex_unlock(&p->lock);
+    if (e) return e->img.svg || e->img.px ? &e->img : 0;
+    gal_doc *d = p->doc;
+    gal_cstyle const *s = gal_style_of(d, node);
+    char col[32] = "black";
+    if (s) snprintf(col, sizeof col, "#%02x%02x%02x", (int)(s->color.r * 255 + .5f), (int)(s->color.g * 255 + .5f), (int)(s->color.b * 255 + .5f));
+    gb_buf o = {0};
+    svg_out(d, node, &o, (gal_str){col, (ptrdiff_t)strlen(col)}, 0, w, h);
+    gb_fetch f;
+    memset(&f, 0, sizeof f);
+    f.body = o;
+    pthread_mutex_lock(&p->lock);
+    img_add(p, key, &f, o.len > 0);
+    e = img_find(p, key);
+    pthread_mutex_unlock(&p->lock);
+    buf_free(&o);
+    return e && (e->img.svg || e->img.px) ? &e->img : 0;
 }
 
 void page_free(gb_page *p)
