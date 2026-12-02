@@ -157,6 +157,8 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_BORDERCOLLAPSE(X) X(BORDERCOLLAPSE, SEPARATE, "separate") X(BORDERCOLLAPSE, COLLAPSE, "collapse")
 #define GAL_KWS_CAPTIONSIDE(X) X(CAPTIONSIDE, TOP, "top") X(CAPTIONSIDE, BOTTOM, "bottom")
 #define GAL_KWS_EMPTYCELLS(X) X(EMPTYCELLS, SHOW, "show") X(EMPTYCELLS, HIDE, "hide")
+#define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
+    X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
     X(OBJECTFIT, COVER, "cover") X(OBJECTFIT, NONE, "none") X(OBJECTFIT, SCALE_DOWN, "scale-down")
 #define GAL_KWS_TEXTOVERFLOW(X) X(TEXTOVERFLOW, CLIP, "clip") X(TEXTOVERFLOW, ELLIPSIS, "ellipsis")
@@ -214,6 +216,7 @@ enum { GAL_KWS_BORDERCOLLAPSE(GAL_KWENUM_) };
 enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
+enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
 enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
@@ -301,6 +304,19 @@ typedef struct { uint8_t kind; gal_len w, h; } gal_bgsize;
 // A shadow (box-shadow and text-shadow), px.
 typedef struct { float x, y, blur, spread; gal_color color; uint8_t inset; } gal_shadow;
 
+// A transform function (CSS Transforms 1 and 2). Translations keep their
+// lengths, whose percentages resolve against the reference box at layout
+// time; every other function is a 4x4 matrix, column-major as in
+// matrix3d() (m[12], m[13], m[14]: the translation). See gal_box_transform.
+enum { GAL_TF_TRANSLATE, GAL_TF_MATRIX };
+typedef struct {
+    uint8_t kind;             // GAL_TF_
+    uint8_t pad[3];
+    gal_len x, y;             // GAL_TF_TRANSLATE
+    float   z;                // GAL_TF_TRANSLATE: px
+    float   m[16];            // GAL_TF_MATRIX
+} gal_transformfn;
+
 // The computed style of an element. Lengths that are not percentages are
 // absolute (CSS px); colors are resolved. Lists point into the document's
 // memory and may be shared between elements.
@@ -320,6 +336,14 @@ struct gal_cstyle {
     uint8_t aspect_auto;             // "auto" given (with or without a ratio)
     int32_t z_index; uint8_t z_auto;
     float   opacity;
+    // transforms: none is an empty list, translate[0].kind GAL_L_NONE,
+    // rotate[4] == 0 (no rotate) and scale[3] == 0 (no scale)
+    gal_transformfn const *transform; int32_t ntransform;
+    gal_len transform_origin[2]; float transform_origin_z;   // initial 50% 50% 0
+    gal_len translate[2]; float translate_z;
+    float   rotate[5];               // axis x, y, z, angle (deg), set (1)
+    float   scale[4];                // x, y, z, set (1)
+    uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
     gal_color color, background_color;
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical

@@ -17,6 +17,32 @@
 
 static int threads;
 
+// A rectangle as drawn: through the transforms of box b and its
+// ancestors (the bounding box, as getBoundingClientRect reports it).
+static void drawn(gal_doc *d, int b, float *x, float *y, float *w, float *h)
+{
+    float a[6] = {1, 0, 0, 1, 0, 0}, m[6];
+    int any = 0;
+    for (int p = b; p >= 0; p = d->boxes[p].parent) {
+        if (!gal_box_transform(d, p, m)) continue;
+        float r[6] = {m[0] * a[0] + m[2] * a[1], m[1] * a[0] + m[3] * a[1], m[0] * a[2] + m[2] * a[3],
+                      m[1] * a[2] + m[3] * a[3], m[0] * a[4] + m[2] * a[5] + m[4], m[1] * a[4] + m[3] * a[5] + m[5]};
+        memcpy(a, r, sizeof(a));
+        any = 1;
+    }
+    if (!any) return;
+    float cx[4] = {*x, *x + *w, *x, *x + *w}, cy[4] = {*y, *y, *y + *h, *y + *h};
+    float x0 = 1e30f, y0 = 1e30f, x1 = -1e30f, y1 = -1e30f;
+    for (int q = 0; q < 4; q++) {
+        float tx = a[0] * cx[q] + a[2] * cy[q] + a[4], ty = a[1] * cx[q] + a[3] * cy[q] + a[5];
+        if (tx < x0) x0 = tx;
+        if (tx > x1) x1 = tx;
+        if (ty < y0) y0 = ty;
+        if (ty > y1) y1 = ty;
+    }
+    *x = x0; *y = y0; *w = x1 - x0; *h = y1 - y0;
+}
+
 static void page(char const *path)
 {
     gal_arena a = gal_newarena(1 << 20);
@@ -47,7 +73,9 @@ static void page(char const *path)
         int b = first[node];
         if (b < 0) { printf("E %d %.*s none\n", e, (int)nm.len, nm.data); continue; }
         gal_box const *x = &d->boxes[b];
-        printf("E %d %.*s %g %g %g %g\n", e, (int)nm.len, nm.data, x->x, x->y, x->w, x->h);
+        float bx = x->x, by = x->y, bw = x->w, bh = x->h;
+        drawn(d, b, &bx, &by, &bw, &bh);
+        printf("E %d %.*s %g %g %g %g\n", e, (int)nm.len, nm.data, bx, by, bw, bh);
     }
     // text runs, by text node in tree order
     for (int n = 1; n < d->nnodes; n++) {
@@ -59,7 +87,9 @@ static void page(char const *path)
         gal_box const *x = &d->boxes[b];
         for (int r = x->run; r < x->run + x->nruns; r++) {
             gal_run const *rn = &d->runs[r];
-            printf("T %d %g %g %g %g\n", d->nodes[p].elem, rn->x, rn->y, rn->w, rn->h);
+            float rx = rn->x, ry = rn->y, rw = rn->w, rh = rn->h;
+            drawn(d, b, &rx, &ry, &rw, &rh);
+            printf("T %d %g %g %g %g\n", d->nodes[p].elem, rx, ry, rw, rh);
         }
     }
     free(first);

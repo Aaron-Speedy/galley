@@ -192,12 +192,16 @@ static void gal_relpos_(gal_L *L, i32 b, i32 a, f32 *ox, f32 *oy)
 }
 
 // The containing block of an absolutely positioned box: the nearest
-// positioned ancestor (-1: the initial containing block).
+// positioned ancestor, or transformed one (-1: the initial containing
+// block). For fixed boxes, only a transformed ancestor.
 static i32 gal_abscb_(gal_L *L, i32 b)
 {
-    if (L->B[b].style->position == GAL_POSITION_FIXED) return -1;
+    b32 fixed = L->B[b].style->position == GAL_POSITION_FIXED;
     for (i32 p = L->B[b].parent; p >= 0; p = L->B[p].parent) {
-        if (L->B[p].style->position != GAL_POSITION_STATIC && L->B[p].kind != GAL_BOX_TEXT) return p;
+        gal_box const *y = &L->B[p];
+        if (y->kind == GAL_BOX_TEXT) continue;
+        b32 tf = y->kind != GAL_BOX_INLINE && gal_hastransform_(y->style);
+        if (tf || (!fixed && y->style->position != GAL_POSITION_STATIC)) return p;
     }
     return -1;
 }
@@ -888,11 +892,32 @@ int32_t gal_hit(gal_doc *d, float px, float py)
     // over in-flow ones (z-index orders positioned boxes among themselves)
     i32 best = -1, bestz = -2147483647 - 1;
     b32 bestpos = 0;
+    b32 anytf = 0;
+    for (i32 b = 0; b < d->nboxes && !anytf; b++) anytf = d->boxes[b].style && gal_hastransform_(d->boxes[b].style);
+    f32 qx = px, qy = py;
     for (i32 b = 0; b < d->nboxes; b++) {
         gal_box const *x = &d->boxes[b];
         if (x->style && x->style->visibility != GAL_VISIBILITY_VISIBLE) continue;
         if (x->style && x->style->pointer_events == GAL_POINTEREVENTS_NONE) continue;
         b32 in = 0;
+        px = qx; py = qy;
+        if (anytf) {
+            // the point in the box's own space: through the inverse of its
+            // and its ancestors' transforms
+            f32 a[6] = {1, 0, 0, 1, 0, 0}, m[6];
+            i32 guard = 0;
+            for (i32 p = b; p >= 0 && guard < GAL_MAX_DEPTH * 4; p = d->boxes[p].parent, guard++) {
+                if (!gal_box_transform(d, p, m)) continue;
+                f32 r[6] = {m[0] * a[0] + m[2] * a[1], m[1] * a[0] + m[3] * a[1], m[0] * a[2] + m[2] * a[3],
+                            m[1] * a[2] + m[3] * a[3], m[0] * a[4] + m[2] * a[5] + m[4], m[1] * a[4] + m[3] * a[5] + m[5]};
+                for (i32 q = 0; q < 6; q++) a[q] = r[q];
+            }
+            f32 det = a[0] * a[3] - a[1] * a[2];
+            if (det > -1e-12f && det < 1e-12f) continue;   // flattened to nothing
+            f32 dx = qx - a[4], dy = qy - a[5];
+            px = (a[3] * dx - a[2] * dy) / det;
+            py = (a[0] * dy - a[1] * dx) / det;
+        }
         if (x->kind == GAL_BOX_INLINE) {
             for (i32 f = x->frag; f < x->frag + x->nfrags && !in; f++) {
                 gal_frag const *fr = &d->frags[f];
@@ -919,6 +944,48 @@ int32_t gal_hit(gal_doc *d, float px, float py)
     gal_box const *x = &d->boxes[best];
     // anonymous boxes answer with their element; text with its node
     return x->node > 0 ? x->node : 0;
+}
+
+int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
+{
+    out[0] = 1; out[1] = 0; out[2] = 0; out[3] = 1; out[4] = 0; out[5] = 0;
+    if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
+    gal_box const *x = &d->boxes[b];
+    gal_cstyle const *s = x->style;
+    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON) || !gal_hastransform_(s)) return 0;
+    // the reference box
+    f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
+    if (s->transform_box == GAL_TRANSFORMBOX_CONTENT_BOX || s->transform_box == GAL_TRANSFORMBOX_FILL_BOX) {
+        rx += x->border[3] + x->padding[3];
+        ry += x->border[0] + x->padding[0];
+        rw -= x->border[1] + x->border[3] + x->padding[1] + x->padding[3];
+        rh -= x->border[0] + x->border[2] + x->padding[0] + x->padding[2];
+    }
+#define TL_(l, base) ((l).kind == GAL_L_CALC ? (f32)gal_calceval_((l).calc, 0, (base)) : (l).px + (l).pct * (base) / 100)
+    f32 ox = rx + TL_(s->transform_origin[0], rw), oy = ry + TL_(s->transform_origin[1], rh), oz = s->transform_origin_z;
+    f32 m[16], t[16];
+    gal_m4id_(m);
+    m[12] = ox; m[13] = oy; m[14] = oz;
+    if (s->translate[0].kind != GAL_L_NONE) {
+        gal_m4id_(t);
+        t[12] = TL_(s->translate[0], rw); t[13] = TL_(s->translate[1], rh); t[14] = s->translate_z;
+        gal_m4mul_(m, m, t);
+    }
+    if (s->rotate[4]) { gal_m4rot_(t, s->rotate[0], s->rotate[1], s->rotate[2], s->rotate[3]); gal_m4mul_(m, m, t); }
+    if (s->scale[3]) { gal_m4id_(t); t[0] = s->scale[0]; t[5] = s->scale[1]; t[10] = s->scale[2]; gal_m4mul_(m, m, t); }
+    for (i32 q = 0; q < s->ntransform; q++) {
+        gal_transformfn const *f = &s->transform[q];
+        if (f->kind == GAL_TF_TRANSLATE) { gal_m4id_(t); t[12] = TL_(f->x, rw); t[13] = TL_(f->y, rh); t[14] = f->z; gal_m4mul_(m, m, t); }
+        else gal_m4mul_(m, m, f->m);
+    }
+#undef TL_
+    gal_m4id_(t);
+    t[12] = -ox; t[13] = -oy; t[14] = -oz;
+    gal_m4mul_(m, m, t);
+    // flattened to 2D (z dropped, as Chromium flattens)
+    out[0] = m[0]; out[1] = m[1]; out[2] = m[4]; out[3] = m[5]; out[4] = m[12]; out[5] = m[13];
+    for (i32 q = 0; q < 6; q++) if (!(out[q] == out[q])) out[q] = q == 0 || q == 3 ? 1 : 0;   // NaN
+    return !(out[0] == 1 && out[1] == 0 && out[2] == 0 && out[3] == 1 && out[4] == 0 && out[5] == 0) ? 1 : 2;
 }
 
 ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)

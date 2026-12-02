@@ -275,6 +275,11 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->mask_origin = &borderbox; s->nmask_origin = 1;
     s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
+    s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
+    s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
+    s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
+    s->translate[0].kind = GAL_L_NONE;
+    s->translate[1].kind = GAL_L_LEN;
     s->text_decoration_thickness.kind = GAL_L_AUTO;
     for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) s->border_radius[q][r].kind = GAL_L_LEN;
     // currentcolor initial values: a marker resolved after color is known
@@ -500,6 +505,75 @@ static void gal_ccareas_(gal_cc *c, gal_sareas const *A)
     s->ngrid_areas = k;
     s->grid_area_rows = A->rows;
     s->grid_area_cols = A->cols;
+}
+
+// A transform other than none (transform, translate, rotate or scale).
+static b32 gal_hastransform_(gal_cstyle const *s)
+{
+    return s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] || s->scale[3];
+}
+
+// 4x4 matrices, column-major (CSS matrix3d order): r = a * b.
+static void gal_m4mul_(f32 *r, f32 const *a, f32 const *b)
+{
+    f32 t[16];
+    for (i32 col = 0; col < 4; col++)
+        for (i32 row = 0; row < 4; row++) {
+            f32 v = 0;
+            for (i32 k = 0; k < 4; k++) v += a[k * 4 + row] * b[col * 4 + k];
+            t[col * 4 + row] = v;
+        }
+    for (i32 q = 0; q < 16; q++) r[q] = t[q];
+}
+static void gal_m4id_(f32 *m) { for (i32 q = 0; q < 16; q++) m[q] = (q % 5 == 0) ? 1.0f : 0.0f; }
+// rotation by deg about axis (x, y, z) (CSS Transforms 2's rotate3d)
+static void gal_m4rot_(f32 *m, f64 x, f64 y, f64 z, f64 deg)
+{
+    gal_m4id_(m);
+    f64 len = gal_sqrt_(x * x + y * y + z * z);
+    if (len <= 0) return;
+    x /= len; y /= len; z /= len;
+    f64 a = deg * gal_pi_ / 180, sc = gal_sin_(a / 2) * gal_cos_(a / 2), sq = gal_sin_(a / 2) * gal_sin_(a / 2);
+    m[0] = (f32)(1 - 2 * (y * y + z * z) * sq);
+    m[1] = (f32)(2 * (x * y * sq + z * sc));
+    m[2] = (f32)(2 * (x * z * sq - y * sc));
+    m[4] = (f32)(2 * (x * y * sq - z * sc));
+    m[5] = (f32)(1 - 2 * (x * x + z * z) * sq);
+    m[6] = (f32)(2 * (y * z * sq + x * sc));
+    m[8] = (f32)(2 * (x * z * sq + y * sc));
+    m[9] = (f32)(2 * (y * z * sq - x * sc));
+    m[10] = (f32)(1 - 2 * (x * x + y * y) * sq);
+}
+
+// A transform function's computed value.
+static void gal_cctfn_(gal_cc *c, gal_stfn const *f, gal_transformfn *o)
+{
+    gal_zero_(o, (iz)sizeof(*o));
+    if (f->fn == GAL_TFP_TRANSLATE) {
+        o->kind = GAL_TF_TRANSLATE;
+        o->x = gal_cclen_(c, &f->l[0]);
+        o->y = gal_cclen_(c, &f->l[1]);
+        o->z = gal_cclenpx_(c, &f->l[2]);
+        return;
+    }
+    o->kind = GAL_TF_MATRIX;
+    f32 *m = o->m;
+    gal_m4id_(m);
+    switch (f->fn) {
+    case GAL_TFP_MATRIX:
+        m[0] = f->n[0]; m[1] = f->n[1]; m[4] = f->n[2]; m[5] = f->n[3]; m[12] = f->n[4]; m[13] = f->n[5];
+        break;
+    case GAL_TFP_MATRIX3D: for (i32 q = 0; q < 16; q++) m[q] = f->n[q]; break;
+    case GAL_TFP_SCALE: m[0] = f->n[0]; m[5] = f->n[1]; m[10] = f->n[2]; break;
+    case GAL_TFP_ROTATE3D: gal_m4rot_(m, f->n[0], f->n[1], f->n[2], f->n[3]); break;
+    case GAL_TFP_SKEW:
+        m[4] = (f32)(gal_sin_(f->n[0] * gal_pi_ / 180) / gal_cos_(f->n[0] * gal_pi_ / 180));
+        m[1] = (f32)(gal_sin_(f->n[1] * gal_pi_ / 180) / gal_cos_(f->n[1] * gal_pi_ / 180));
+        break;
+    case GAL_TFP_PERSPECTIVE:
+        if (f->l[0].kind != GAL_V_KW) { f32 d = gal_cclenpx_(c, &f->l[0]); if (d < 1) d = 1; m[11] = -1 / d; }
+        break;
+    }
 }
 
 static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
@@ -737,6 +811,47 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         break;
     }
     case GAL_PT_DECOLINE: s->text_decoration_line = (u8)v->kw; break;
+    case GAL_PT_TRANSFORM: {
+        if (v->kind == GAL_V_KW) { s->transform = 0; s->ntransform = 0; break; }
+        gal_stfn const *sf = (gal_stfn const *)v->p;
+        i32 n = (i32)v->num;
+        gal_transformfn *o = NEW(c->t, n, gal_transformfn);
+        for (i32 q = 0; q < n; q++) gal_cctfn_(c, &sf[q], &o[q]);
+        s->transform = o;
+        s->ntransform = n;
+        break;
+    }
+    case GAL_PT_TORIGIN: {
+        gal_sval const *sv = (gal_sval const *)v->p;
+        s->transform_origin[0] = gal_cclen_(c, &sv[0]);
+        s->transform_origin[1] = gal_cclen_(c, &sv[1]);
+        s->transform_origin_z = gal_cclenpx_(c, &sv[2]);
+        break;
+    }
+    case GAL_PT_TRANSLATE: {
+        if (v->kind == GAL_V_KW) { gal_zero_(s->translate, (iz)sizeof(s->translate)); s->translate[0].kind = GAL_L_NONE; s->translate[1].kind = GAL_L_LEN; s->translate_z = 0; break; }
+        gal_sval const *sv = (gal_sval const *)v->p;
+        s->translate[0] = gal_cclen_(c, &sv[0]);
+        s->translate[1] = gal_cclen_(c, &sv[1]);
+        s->translate_z = gal_cclenpx_(c, &sv[2]);
+        break;
+    }
+    case GAL_PT_ROTATE: {
+        gal_zero_(s->rotate, (iz)sizeof(s->rotate));
+        if (v->kind == GAL_V_KW) break;
+        f32 const *a = (f32 const *)v->p;
+        for (i32 q = 0; q < 4; q++) s->rotate[q] = a[q];
+        s->rotate[4] = 1;
+        break;
+    }
+    case GAL_PT_SCALE: {
+        gal_zero_(s->scale, (iz)sizeof(s->scale));
+        if (v->kind == GAL_V_KW) break;
+        f32 const *a = (f32 const *)v->p;
+        for (i32 q = 0; q < 3; q++) s->scale[q] = a[q];
+        s->scale[3] = 1;
+        break;
+    }
     }
 }
 

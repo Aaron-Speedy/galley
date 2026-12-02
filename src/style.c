@@ -2621,6 +2621,44 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     }
+    case GAL_PT_TRANSFORM:
+        if (!s->ntransform) gal_outz_(o, "none");
+        for (i32 q = 0; q < s->ntransform; q++) {
+            gal_transformfn const *t = &s->transform[q];
+            if (q) gal_outz_(o, " ");
+            if (t->kind == GAL_TF_TRANSLATE) {
+                gal_outz_(o, t->z ? "translate3d(" : "translate(");
+                gal_outlen_(o, &t->x); gal_outz_(o, ", "); gal_outlen_(o, &t->y);
+                if (t->z) { gal_outz_(o, ", "); gal_outnum_(o, t->z); gal_outz_(o, "px"); }
+                gal_outz_(o, ")");
+            } else {
+                f32 const *m = t->m;
+                b32 is2d = !m[2] && !m[3] && !m[6] && !m[7] && !m[8] && !m[9] && m[10] == 1 && !m[11] && !m[14] && m[15] == 1;
+                static i32 const ix2[6] = {0, 1, 4, 5, 12, 13};
+                gal_outz_(o, is2d ? "matrix(" : "matrix3d(");
+                for (i32 r = 0; r < (is2d ? 6 : 16); r++) { if (r) gal_outz_(o, ", "); gal_outnum_(o, m[is2d ? ix2[r] : r]); }
+                gal_outz_(o, ")");
+            }
+        }
+        break;
+    case GAL_PT_TORIGIN:
+        gal_outlen_(o, &s->transform_origin[0]); gal_outz_(o, " "); gal_outlen_(o, &s->transform_origin[1]);
+        if (s->transform_origin_z) { gal_outz_(o, " "); gal_outnum_(o, s->transform_origin_z); gal_outz_(o, "px"); }
+        break;
+    case GAL_PT_TRANSLATE:
+        if (s->translate[0].kind == GAL_L_NONE) { gal_outz_(o, "none"); break; }
+        gal_outlen_(o, &s->translate[0]); gal_outz_(o, " "); gal_outlen_(o, &s->translate[1]);
+        if (s->translate_z) { gal_outz_(o, " "); gal_outnum_(o, s->translate_z); gal_outz_(o, "px"); }
+        break;
+    case GAL_PT_ROTATE:
+        if (!s->rotate[4]) { gal_outz_(o, "none"); break; }
+        for (i32 q = 0; q < 3; q++) { gal_outnum_(o, s->rotate[q]); gal_outz_(o, " "); }
+        gal_outnum_(o, s->rotate[3]); gal_outz_(o, "deg");
+        break;
+    case GAL_PT_SCALE:
+        if (!s->scale[3]) { gal_outz_(o, "none"); break; }
+        for (i32 q = 0; q < 3; q++) { if (q) gal_outz_(o, " "); gal_outnum_(o, s->scale[q]); }
+        break;
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
