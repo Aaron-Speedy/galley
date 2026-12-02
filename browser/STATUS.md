@@ -67,7 +67,7 @@ Chromium with scripts off.
   | small     | 16 | 14    | 93.9 |
   | news      | 14 | 9     | 90.7 |
   | shop      | 6  | 3     | 87.9 |
-  | ref       | 27 | 16    | 86.5 |
+  | ref       | 25 | 16    | 91.5 |
   | wordpress | 10 | 3     | 82.4 |
   | gov       | 13 | 6     | 78.8 |
   | builder   | 9  | 4     | 75.9 |
