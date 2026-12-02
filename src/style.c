@@ -996,6 +996,7 @@ typedef struct {
     u8 wlev[GAL_P_COUNT];
     gal_decl const **cust; i32 ncust, ccust;
     b32 failed;
+    gal_nthcache nth;
 } gal_wstate;
 
 typedef struct {
@@ -1247,6 +1248,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     mc.d = d;
     mc.E = st->E;
     mc.scope = -1;
+    W->nth.t = &W->t;
+    mc.nth = &W->nth;
     i32 nm = 0;
     u32 pseudos = 0;
     // candidate buckets
@@ -1664,6 +1667,9 @@ static void gal_style_job_(void *arg)
     }
     gal_mergelayers_(t, st);
     gal_buildindex_(t, d, &st->RS);
+    // :has() with simple arguments, once for the document (the UA sheet
+    // has none, and its selectors are shared between documents)
+    for (i32 s0 = 1; s0 < st->nsets; s0++) gal_hasprecompute_(t, d, st->E, &st->sets[s0]->S);
     // registered custom properties: the context's, then @property rules
     // (a later registration of the same name is ignored, as CSS does)
     {

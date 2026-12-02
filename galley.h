@@ -10420,6 +10420,7 @@ typedef struct {
     gal_simple  *s;   i32 ns, cs;
     gal_complex *c;   i32 nc, cc;
     gal_sellist *lists; i32 nl, cl;
+    u8 **hasbits;     // per list: precomputed :has() results by element (or null)
 } gal_sels;
 
 // Per-element facts used by matching, computed once per document.
@@ -10928,12 +10929,19 @@ static i32 gal_sellist_(gal_spar *p, i32 beg, i32 end, b32 relative, b32 forgivi
 
 // ---- matching ----
 
+// :nth-child(An+B of S) counts per sibling list, computed once per
+// (parent, list) and kept by the worker (a pure function of the tree, so
+// every worker gets the same answers).
+typedef struct { i32 parent, list; void const *S; i32 *fwd; i32 total; } gal_nthent;
+typedef struct { gal_t *t; gal_nthent *v; i32 n, cap; } gal_nthcache;
+
 typedef struct {
     gal_doc *d;
     gal_sels const *S;
     gal_einfo const *E;
     i32 scope;            // :scope element, -1 for the root
     i32 hasdepth;
+    gal_nthcache *nth;    // may be null
 } gal_mctx;
 
 enum { GAL_M_YES, GAL_M_LOCAL, GAL_M_ALLSIB, GAL_M_ALL };
@@ -11061,6 +11069,32 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
         b32 last = s->op == GAL_PC_NTH_LAST_CHILD;
         if (s->sub < 0) return gal_nth_(s->a, s->b, last ? E[e].nsib - E[e].idx + 1 : E[e].idx);
         if (!gal_listmatch_(m, s->sub, e)) return 0;
+        if (m->nth) {
+            // count matching siblings once per sibling list
+            gal_nthcache *C = m->nth;
+            i32 pnode = d->nodes[d->elems[e]].parent;
+            gal_nthent *f = 0;
+            for (i32 q = C->n - 1; q >= 0 && q >= C->n - 64 && !f; q--) {
+                if (C->v[q].parent == pnode && C->v[q].list == s->sub && C->v[q].S == m->S) f = &C->v[q];
+            }
+            if (!f) {
+                f = PUSH(C->t, C->v, C->n, C->cap);
+                f->parent = pnode;
+                f->list = s->sub;
+                f->S = m->S;
+                f->fwd = NEW(C->t, E[e].nsib + 1, i32);
+                i32 k = 0, cnt = 0;
+                for (i32 c = d->nodes[pnode].first; c; c = d->nodes[c].next) {
+                    if (d->nodes[c].type != GAL_ELEMENT) continue;
+                    if (gal_listmatch_(m, s->sub, d->nodes[c].elem)) cnt++;
+                    if (k <= E[e].nsib) f->fwd[k] = cnt;
+                    k++;
+                }
+                f->total = cnt;
+            }
+            i32 at = f->fwd[E[e].idx - 1];
+            return gal_nth_(s->a, s->b, last ? f->total - at + 1 : at);
+        }
         // count matching siblings before (or after) e
         i32 idx = 1;
         i32 node = d->elems[e];
@@ -11309,6 +11343,7 @@ static i32 gal_relmatch_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i32 e, 
 static b32 gal_hasmatch_(gal_mctx *m, i32 list, i32 e)
 {
     gal_doc *d = m->d;
+    if (m->S->hasbits && m->S->hasbits[list]) return m->S->hasbits[list][e];
     gal_sellist L = m->S->lists[list];
     if (m->hasdepth > 0) return 0;   // :has() inside :has() is invalid; be safe
     m->hasdepth++;
@@ -11438,6 +11473,75 @@ static b32 gal_bloomok_(gal_complex const *c, gal_einfo const *ei)
         if (!(ei->bloom[(h >> 14) & 3] >> ((h >> 8) & 63) & 1)) return 0;
     }
     return 1;
+}
+
+// Precompute :has() for relative selectors that are one compound after
+// their combinator (":has(> img)", ":has(.x)", ":has(+ p)", ":has(~ p)"):
+// the compound's matches do not depend on the anchor, so each kind is one
+// pass over the tree (children before parents, later siblings first)
+// instead of a search per element. Other :has() arguments are searched.
+static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sels *S)
+{
+    for (i32 k = 0; k < S->ns; k++) {
+        gal_simple const *sp = &S->s[k];
+        if (sp->kind != GAL_SS_PSEUDO || sp->op != GAL_PC_HAS || sp->sub < 0) continue;
+        i32 list = sp->sub;
+        if (S->hasbits && S->hasbits[list]) continue;
+        gal_sellist L = S->lists[list];
+        b32 simple = 1;
+        for (i32 q = 0; q < L.n && simple; q++) {
+            gal_complex const *c = &S->c[L.first + q];
+            for (i32 r = 0; r < c->n - 1 && simple; r++) if (S->s[c->first + r].kind == GAL_SS_COMB) simple = 0;
+            if (S->s[c->first + c->n - 1].kind != GAL_SS_COMB) simple = 0;
+            // a nested :has() keeps the search (it is invalid anyway)
+            for (i32 r = 0; r < c->n && simple; r++) {
+                gal_simple const *x = &S->s[c->first + r];
+                if (x->kind == GAL_SS_PSEUDO && x->op == GAL_PC_HAS) simple = 0;
+            }
+        }
+        if (!simple) continue;
+        if (!S->hasbits) S->hasbits = NEW(t, S->nl + 1, u8 *);
+        i32 n = d->nelems;
+        u8 *res = NEW(t, n + 1, u8), *mt = NEW(t, n + 1, u8), *sub = NEW(t, n + 1, u8);
+        gal_mctx m;
+        gal_zero_(&m, (iz)sizeof(m));
+        m.d = d;
+        m.S = S;
+        m.E = E;
+        m.scope = -1;
+        m.hasdepth = 1;   // nested :has() inside the compound never matches
+        for (i32 q = 0; q < L.n; q++) {
+            gal_complex const *c = &S->c[L.first + q];
+            i32 comb = S->s[c->first + c->n - 1].op;
+            for (i32 e = 0; e < n; e++) {
+                i32 nx;
+                mt[e] = (u8)gal_compoundmatch_(&m, S->s + c->first, c->n, 0, e, &nx);
+            }
+            if (comb == GAL_SC_DESC) {
+                gal_zero_(sub, n + 1);
+                // children come after parents in tree order: walk backwards
+                for (i32 e = n - 1; e >= 0; e--) {
+                    i32 p = E[e].parent;
+                    if (p >= 0 && (mt[e] || sub[e])) sub[p] = 1;
+                }
+                for (i32 e = 0; e < n; e++) res[e] |= sub[e];
+            } else if (comb == GAL_SC_CHILD) {
+                for (i32 e = 0; e < n; e++) if (mt[e] && E[e].parent >= 0) res[E[e].parent] = 1;
+            } else {
+                // siblings: the next element sibling, or any later one
+                for (i32 e = n - 1; e >= 0; e--) {
+                    i32 nxs = -1;
+                    for (i32 x = d->nodes[d->elems[e]].next; x; x = d->nodes[x].next) {
+                        if (d->nodes[x].type == GAL_ELEMENT) { nxs = d->nodes[x].elem; break; }
+                    }
+                    if (nxs < 0) { sub[e] = 0; continue; }
+                    if (comb == GAL_SC_NEXT) res[e] |= mt[nxs];
+                    else { sub[e] = (u8)(mt[nxs] || sub[nxs]); res[e] |= sub[e]; }
+                }
+            }
+        }
+        S->hasbits[list] = res;
+    }
 }
 // ----------------------------------------------------------------------
 // Properties: the table, specified values and their parsers
@@ -15477,6 +15581,7 @@ typedef struct {
     u8 wlev[GAL_P_COUNT];
     gal_decl const **cust; i32 ncust, ccust;
     b32 failed;
+    gal_nthcache nth;
 } gal_wstate;
 
 typedef struct {
@@ -15728,6 +15833,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     mc.d = d;
     mc.E = st->E;
     mc.scope = -1;
+    W->nth.t = &W->t;
+    mc.nth = &W->nth;
     i32 nm = 0;
     u32 pseudos = 0;
     // candidate buckets
@@ -16145,6 +16252,9 @@ static void gal_style_job_(void *arg)
     }
     gal_mergelayers_(t, st);
     gal_buildindex_(t, d, &st->RS);
+    // :has() with simple arguments, once for the document (the UA sheet
+    // has none, and its selectors are shared between documents)
+    for (i32 s0 = 1; s0 < st->nsets; s0++) gal_hasprecompute_(t, d, st->E, &st->sets[s0]->S);
     // registered custom properties: the context's, then @property rules
     // (a later registration of the same name is ignored, as CSS does)
     {
@@ -16586,6 +16696,15 @@ typedef struct { u8 kind; i32 box; } gal_iitem;
 // A collapsing margin: the largest positive and the most negative.
 typedef struct { f32 pos, neg; } gal_strut;
 
+// A cached layout result (see gal_lbox_).
+typedef struct {
+    u8  valid;
+    f32 w, h, cbw, cbh;
+    f32 outh, baseline, lastbase;
+    gal_strut bstrut;
+    i32 line0;
+} gal_lcache;
+
 // Layout scratch per box.
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
@@ -16610,6 +16729,7 @@ typedef struct {
     gal_strut bstrut;        // in-flow blocks: margins collapsing at the bottom
     i32 run0, run1, frag0, frag1;   // inline content: runs and fragments of its last layout
     i32 line0;               // the first line made while laying it out (-1 none)
+    gal_lcache lc[2];        // measure (height auto) and final (height given)
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
@@ -19169,7 +19289,55 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
+static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
+
+// Lay out box b, reusing an earlier result when the same box was laid out
+// under the same sizes. Flex, grid and table layouts measure an item (at
+// its width, height auto) and then lay it out for real (at a definite
+// height); nested containers would repeat that at every level, doubling
+// the work per level. Each formatting context root (which floats outside
+// cannot affect) keeps one result for each of the two kinds of call, so
+// every box is laid out at most twice per distinct size. The box's
+// subtree holds the state of its latest actual layout; a cached measure
+// only reports sizes.
 static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
+{
+    gal_box *x = &L->B[b];
+    gal_lb *X = &L->X[b];
+    if (!X->wset || X->replaced || !gal_isbfc_(L, b)) {
+        X->lc[0].valid = X->lc[1].valid = 0;
+        gal_lbox2_(L, b, c);
+        return;
+    }
+    i32 slot = X->hset ? 1 : 0;
+    gal_lcache *k = &X->lc[slot];
+    f32 h = X->hset ? x->h : 0;
+    if (k->valid && k->w == x->w && k->h == h && k->cbw == c->cbw && k->cbh == c->cbh) {
+        x->h = k->outh;
+        x->baseline = k->baseline;
+        X->lastbase = k->lastbase;
+        X->bstrut = k->bstrut;
+        X->line0 = k->line0;
+        X->wset = X->hset = 0;
+        return;
+    }
+    f32 w = x->w;
+    gal_lbox2_(L, b, c);
+    x = &L->B[b];
+    k = &L->X[b].lc[slot];
+    k->valid = 1;
+    k->w = w;
+    k->h = h;
+    k->cbw = c->cbw;
+    k->cbh = c->cbh;
+    k->outh = x->h;
+    k->baseline = x->baseline;
+    k->lastbase = L->X[b].lastbase;
+    k->bstrut = L->X[b].bstrut;
+    k->line0 = L->X[b].line0;
+}
+
+static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
 {
     gal_box *x = &L->B[b];
     gal_lb *X = &L->X[b];
@@ -20920,6 +21088,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     // 2. locked to the fixed axis (rows definite for row flow)
     // 3. auto: the cursor
     i32 cur_major = 0, cur_minor = 0;   // major: the growing axis
+    i32 densefree = 0;   // dense: every track before it is full
     for (i32 pass = 0; pass < 3; pass++) {
         for (i32 q = 0; q < n; q++) {
             b32 majauto = colflow ? ca[q] : ra[q], minauto = colflow ? ra[q] : ca[q];
@@ -20969,7 +21138,14 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
                     if (nn + nspan > fixed) nn = 0;
                     *m0 = a; *m1 = e; *n0 = nn; *n1 = nn + nspan;
                 } else {
-                    i32 pm = dense ? 0 : cur_major, pn = dense ? 0 : cur_minor;
+                    // dense packing starts at the first track with room
+                    while (densefree < cap) {
+                        b32 full = 1;
+                        for (i32 k2 = 0; k2 < fixed && full; k2++) full = occ[(iz)densefree * fixed + k2] != 0;
+                        if (!full) break;
+                        densefree++;
+                    }
+                    i32 pm = dense ? densefree : cur_major, pn = dense ? 0 : cur_minor;
                     for (; pm + mspan <= cap; pm++, pn = 0) {
                         i32 nn = pn;
                         for (; nn + nspan <= fixed; nn++) {

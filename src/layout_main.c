@@ -10,7 +10,55 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
+static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
+
+// Lay out box b, reusing an earlier result when the same box was laid out
+// under the same sizes. Flex, grid and table layouts measure an item (at
+// its width, height auto) and then lay it out for real (at a definite
+// height); nested containers would repeat that at every level, doubling
+// the work per level. Each formatting context root (which floats outside
+// cannot affect) keeps one result for each of the two kinds of call, so
+// every box is laid out at most twice per distinct size. The box's
+// subtree holds the state of its latest actual layout; a cached measure
+// only reports sizes.
 static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
+{
+    gal_box *x = &L->B[b];
+    gal_lb *X = &L->X[b];
+    if (!X->wset || X->replaced || !gal_isbfc_(L, b)) {
+        X->lc[0].valid = X->lc[1].valid = 0;
+        gal_lbox2_(L, b, c);
+        return;
+    }
+    i32 slot = X->hset ? 1 : 0;
+    gal_lcache *k = &X->lc[slot];
+    f32 h = X->hset ? x->h : 0;
+    if (k->valid && k->w == x->w && k->h == h && k->cbw == c->cbw && k->cbh == c->cbh) {
+        x->h = k->outh;
+        x->baseline = k->baseline;
+        X->lastbase = k->lastbase;
+        X->bstrut = k->bstrut;
+        X->line0 = k->line0;
+        X->wset = X->hset = 0;
+        return;
+    }
+    f32 w = x->w;
+    gal_lbox2_(L, b, c);
+    x = &L->B[b];
+    k = &L->X[b].lc[slot];
+    k->valid = 1;
+    k->w = w;
+    k->h = h;
+    k->cbw = c->cbw;
+    k->cbh = c->cbh;
+    k->outh = x->h;
+    k->baseline = x->baseline;
+    k->lastbase = L->X[b].lastbase;
+    k->bstrut = L->X[b].bstrut;
+    k->line0 = L->X[b].line0;
+}
+
+static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
 {
     gal_box *x = &L->B[b];
     gal_lb *X = &L->X[b];

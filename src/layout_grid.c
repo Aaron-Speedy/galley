@@ -465,6 +465,7 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     // 2. locked to the fixed axis (rows definite for row flow)
     // 3. auto: the cursor
     i32 cur_major = 0, cur_minor = 0;   // major: the growing axis
+    i32 densefree = 0;   // dense: every track before it is full
     for (i32 pass = 0; pass < 3; pass++) {
         for (i32 q = 0; q < n; q++) {
             b32 majauto = colflow ? ca[q] : ra[q], minauto = colflow ? ra[q] : ca[q];
@@ -514,7 +515,14 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
                     if (nn + nspan > fixed) nn = 0;
                     *m0 = a; *m1 = e; *n0 = nn; *n1 = nn + nspan;
                 } else {
-                    i32 pm = dense ? 0 : cur_major, pn = dense ? 0 : cur_minor;
+                    // dense packing starts at the first track with room
+                    while (densefree < cap) {
+                        b32 full = 1;
+                        for (i32 k2 = 0; k2 < fixed && full; k2++) full = occ[(iz)densefree * fixed + k2] != 0;
+                        if (!full) break;
+                        densefree++;
+                    }
+                    i32 pm = dense ? densefree : cur_major, pn = dense ? 0 : cur_minor;
                     for (; pm + mspan <= cap; pm++, pn = 0) {
                         i32 nn = pn;
                         for (; nn + nspan <= fixed; nn++) {
