@@ -14,7 +14,10 @@ load at once, each in its own tab.
 For each page, once fonts are ready, a script records:
 
   elements  every element in tree order (document.querySelectorAll('*'),
-            html first): its local name, its border box from
+            html first; an open shadow root as galley keeps it: a
+            "template" with no box, then the shadow tree, then the
+            host's children; an inert template's content follows the
+            template, boxless, as galley keeps it): its local name, its border box from
             getBoundingClientRect (x, y, w, h in CSS px, page coordinates
             at scroll 0), or null when it generates no box (display:none,
             inside one, or display:contents: getClientRects() is empty);
@@ -81,10 +84,26 @@ MEASURE_JS = r"""
     }
     return false;
   };
-  const els = Array.from(document.querySelectorAll('*'));
+  // Elements in tree order. A declarative shadow root (open) is walked
+  // where galley keeps its <template>: a placeholder for the template, then
+  // the shadow tree, then the host's light children (tests put the
+  // template first in its host).
+  const els = [];
+  const shadowed = [];
   const index = new Map();
+  const walk = (root) => {
+    for (const c of root.children) {
+      els.push(c);
+      if (c.shadowRoot) { index.set(c.shadowRoot, els.length); els.push({template: true}); shadowed.push(c.shadowRoot); walk(c.shadowRoot); }
+      walk(c);
+      // an inert template's content: galley keeps it under the template
+      if (c.localName === 'template' && c.content) walk(c.content);
+    }
+  };
+  walk(document);
   els.forEach((e, i) => index.set(e, i));
   const elements = els.map((e, i) => {
+    if (e.template) return {i: i, tag: 'template', box: null, display: 'none'};
     const o = {i: i, tag: e.localName};
     const rects = hidden(e) ? [] : e.getClientRects();
     if (rects.length === 0) {
@@ -118,16 +137,21 @@ MEASURE_JS = r"""
   });
 
   const texts = [];
-  const tw = document.createTreeWalker(document.documentElement, NodeFilter.SHOW_TEXT);
   const range = document.createRange();
-  for (let n = tw.nextNode(); n; n = tw.nextNode()) {
-    const p = n.parentElement;
+  const textnodes = [];
+  for (const root of [document.documentElement, ...shadowed]) {
+    const tw = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) textnodes.push(n);
+  }
+  for (const n of textnodes) {
+    // a text directly in a shadow root belongs to its template placeholder
+    const p = n.parentElement || n.parentNode;
     if (!p || !index.has(p) || hidden(n)) continue;
     range.selectNodeContents(n);
     const rs = Array.from(range.getClientRects());
     if (!rs.length) continue;
     texts.push({p: index.get(p), rects: rs.map(r4), text: n.data.slice(0, 40),
-                 ahem: /^\s*["']?ahem\b/i.test(getComputedStyle(p).fontFamily)});
+                 ahem: /^\s*["']?ahem\b/i.test(getComputedStyle(p.host || p).fontFamily)});
   }
   return JSON.stringify({
     viewport: [innerWidth, innerHeight],

@@ -14,6 +14,9 @@ The first release. Everything below is new.
   (SVG, MathML), fragments, quirks modes, the scripting flag.
 - `gal_parse`, `gal_parse_ex`, `gal_dump_tree`, `gal_attr_get`,
   `gal_doctype_public`/`_system`, `gal_html_tokens`.
+- Declarative shadow DOM: `<template shadowrootmode>` attaches its
+  contents as the host's shadow root (`GAL_N_SHADOWROOT`,
+  `GAL_N_SHADOWHOST`).
 
 ### CSS
 - Syntax Level 3: tokenizer and parser entry points (`gal_css_tokenize`,
@@ -108,6 +111,9 @@ The first release. Everything below is new.
   user-agent style sheet. Painting values are computed as data
   (backgrounds and gradients, masks, shadows, outlines, decorations,
   radii, cursor).
+- Shadow tree scoping: sheets in a shadow root apply only within it;
+  `:host`, `:host()`, `:host-context()` and `::slotted()`; inheritance
+  follows the flat tree.
 
 ### Layout
 - Block formatting with margin collapsing; inline formatting (line
@@ -194,6 +200,8 @@ The first release. Everything below is new.
   ends after the clamp's last line; that line's last run is cut to fit
   an ellipsis and flagged (`gal_run.ellipsis`). A vertical
   `-webkit-box` without a clamp is a flex column.
+- Boxes follow the flat tree: a shadow host lays out its shadow tree,
+  and slots hold their assigned light children or their fallback.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

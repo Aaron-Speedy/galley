@@ -1,0 +1,6 @@
+<!doctype html>
+<link rel=stylesheet href=../ahem.css>
+<title>shadow/slots</title>
+<style>p{margin:0}span{color:blue}x-card{display:block;border:2px solid;width:300px}</style>
+<x-card><template shadowrootmode="open"><style>:host{padding:5px} header{height:10px;background:red} .b{display:flex} slot[name=side]{display:block;width:50px}</style><header><slot name="title">No title</slot></header><div class="b"><slot name="side"></slot><div><slot>Default fallback</slot></div></div><footer><slot name="none">Fallback XX</slot></footer></template><span slot="title">Title</span><i slot="side">S1</i><b>Body one</b> text <em>two</em><u slot="nomatch">gone</u></x-card>
+<ul><template shadowrootmode="open"><li>not a host</li></template><li>item</li></ul>

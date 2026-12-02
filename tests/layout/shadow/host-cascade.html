@@ -1,0 +1,7 @@
+<!doctype html>
+<link rel=stylesheet href=../ahem.css>
+<title>shadow/host-cascade</title>
+<style>x-a{display:block;margin:4px;padding:1px;font-size:20px} p{margin:30px;font-size:30px} .in{width:100px} x-b,x-c{display:block}</style>
+<x-a id=a><template shadowrootmode="open"><style>:host{display:inline-block;margin:10px;padding:3px;border:1px solid} :host(#a){width:200px} p{margin:2px 0} .in{width:50px;height:5px} :host-context(body) .in{height:8px}</style><p>XX</p><div class="in"></div></template></x-a>
+<x-b><template shadowrootmode="open"><style>::slotted(*){display:block;font-size:12px} ::slotted(p){margin:7px} div ::slotted(i){width:40px;display:inline-block}</style><div><slot></slot></div></template><p class=q>slotted p</p><i>II</i><span>sp</span></x-b>
+<x-c style="font-size:16px"><template shadowrootmode="open"><div style="border:1px solid"><x-d><template shadowrootmode="open"><span>inner</span> <slot></slot></template><b>nested light</b></x-d></div></template></x-c>

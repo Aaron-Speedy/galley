@@ -23,6 +23,17 @@ resize, print): each call replaces the previous results. Memory comes
 from the document's arena and is freed with it (`gal_freechain`, or the
 host's own arena management).
 
+Declarative shadow DOM: a `<template shadowrootmode=open|closed>` that is
+the first in a valid host becomes the host's shadow root. It stays in
+the node tree, flagged `GAL_N_SHADOWROOT` (the host `GAL_N_SHADOWHOST`),
+with the shadow tree as its children. Sheets inside apply only there,
+with `:host`, `:host()`, `:host-context()` and `::slotted()`; document
+rules do not reach in. Styles inherit, and boxes are built, along the
+flat tree: the host's boxes come from its shadow tree, and each `<slot>`
+(display: contents) holds the light children assigned to it by `slot=`
+name, or its own fallback content when none are. `::part()` is not
+supported.
+
 ## Memory and failure
 
 Galley allocates only from arenas the caller provides. A fixed arena
