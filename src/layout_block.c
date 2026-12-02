@@ -599,6 +599,12 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 p.k++; p.p = 0;
                 forced = 1;
                 any = 1;
+                // inline boxes closing right after the break end on this
+                // line (Blink), not with an empty fragment on the next
+                while (gal_ipos_ok_(L, b, p) && gal_iat_(L, b, p.k)->kind == GAL_II_CLOSE) {
+                    if (nopen2) nopen2--;
+                    p.k++;
+                }
                 break;
             }
             if (it->kind == GAL_II_FLOAT) {
@@ -666,7 +672,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             gal_lc bc;
             gal_zero_(&bc, (iz)sizeof(bc));
             bc.cbw = cw;
-            bc.cbh = -1;
+            bc.cbh = gal_childcbh_(L, b, c->cbh);   // (its anonymous wrapper is skipped)
             bc.bfc = F;
             gal_edges_(bx, cw);
             bx->x = I.cl + bx->margin[3];
@@ -910,6 +916,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     f32 cx = startx + off;
     for (i32 q = 1; q < nv; q++) fx0[q] = cx;
     i32 run0 = L->nrn, frag0 = L->nfr;
+    b32 textseen = 0;   // a word, tab or atomic inline placed so far (a <br>'s line height quirk)
     started = 0;
     i32 lastcontentrun = -1;
     f32 cend = cx;   // the end of the content placed so far (no hanging space)
@@ -951,6 +958,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 cx += pw;
                 r->w = cx - rx;
                 if (!(pc->kind == GAL_PK_SPACE && pc->hang)) cend = cx;
+                if (pc->kind == GAL_PK_WORD || pc->kind == GAL_PK_TAB) textseen = 1;
                 if (pc->kind == GAL_PK_TAB) r->hyphen = 2;   // (marks the run closed)
                 if (p + 1 < TX->npc && L->pc[TX->pc + p + 1].brk == GAL_BRK_HYPHEN && p + 1 == p1) r->hyphen = 1;
             }
@@ -977,7 +985,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 vstk[nv++] = nvb++;
             }
             cx += gal_istart_(y);
-            cend = cx;
+            if (gal_istart_(y) != 0) cend = cx;   // (an edgeless box leaves spaces before it hanging)
             continue;
         }
         if (it->kind == GAL_II_CLOSE) {
@@ -996,12 +1004,13 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 nv--;
             }
             cx += y->margin[1];
-            cend = cx;
+            if (gal_iend_(y) != 0) cend = cx;
             continue;
         }
         if (it->kind == GAL_II_ATOMIC) {
             gal_box *y = &L->B[it->box];
             started = 1;
+            textseen = 1;
             y->x = cx + y->margin[3];
             cx += y->margin[3] + y->w + y->margin[1];
             cend = cx;
@@ -1014,8 +1023,12 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         }
         if (it->kind == GAL_II_BR) {
             gal_box *y = &L->B[it->box];
-            y->x = cx;
+            // after the content: collapsible spaces before it hang
+            y->x = y->style->ws_collapse == GAL_WSCOLLAPSE_PRESERVE ? cx : cend;
             y->w = 0;
+            // quirks: a <br> gives its box metrics when nothing came before
+            // it on the line
+            if (!textseen) vb[vstk[nv - 1]].nom = 0;
             if (natom < vcap) { atom[natom] = it->box; atomvb[natom] = vstk[nv - 1]; natom++; }
             continue;
         }
@@ -1042,6 +1055,13 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f->w = (cend > fx0[q] ? cend : fx0[q]) - fx0[q];
         f->y = v->ctop - y->padding[0] - y->border[0];
         f->h = (v->cbot - v->ctop) + y->padding[0] + y->border[0] + y->padding[2] + y->border[2];
+    }
+    // inline boxes closed on this line end at its content (collapsible
+    // spaces hanging at the end are not in them)
+    for (i32 f = frag0; f < L->nfr; f++) {
+        gal_frag *fr = &L->fr[f];
+        if (fr->x + fr->w <= cend + 0.001f || L->B[fr->box].style->ws_collapse == GAL_WSCOLLAPSE_PRESERVE) continue;
+        fr->w = cend > fr->x ? cend - fr->x : 0;
     }
     // trailing hanging spaces at the end of the line take no room; when
     // preserved (pre-wrap) they keep their width as a fragment of their own
@@ -1653,6 +1673,18 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 
 // Lay out the children of block container b (block children, or inline
 // content). Returns the content height; sets the box's bottom strut.
+// The static position of a block-level absolutely positioned child at
+// its sy: the start of the band beside floats there, as in Chromium (the
+// right end in rtl: gal_labs_ puts the box's right edge there).
+static void gal_absbeside_(gal_L *L, gal_lc const *c, i32 ch, f32 cl, f32 cw)
+{
+    gal_lb *A = &L->X[ch];
+    b32 rtl = L->B[L->B[ch].parent].style->direction == GAL_DIRECTION_RTL;
+    f32 l = c->bx + cl, r = c->bx + cl + cw;
+    if (c->bfc && c->bfc->n) gal_band_(c->bfc, c->by + A->sy, c->by + A->sy + 0.001f, l, r, &l, &r);
+    A->sx = (rtl ? r : l) - c->bx;
+}
+
 static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 {
     gal_box *x = &L->B[b];
@@ -1673,7 +1705,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 seen = 0;
     f32 cursor = top;
     gal_strut pend = {0, 0};
-    i32 pendfloats[64], npf = 0;
+    i32 pendfloats[64], npf = 0, pendabs[64], npa = 0;
     f32 lastbase = -1;
     f32 cbh = c->cbh;
     // the content box height, for percentages of children
@@ -1685,6 +1717,10 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             L->X[ch].sx = cl;
             L->X[ch].sy = cursor + gal_sres_(pend);
             L->X[ch].srel = b;
+            // its static position goes beside floats (once the waiting
+            // ones are placed)
+            if (npf && npa < 64) pendabs[npa++] = ch;
+            else gal_absbeside_(L, c, ch, cl, cw);
             continue;
         }
         if (y->flags & GAL_BF_FLOAT) {
@@ -1738,6 +1774,8 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             f->y = oy - c->by + f->margin[0];
         }
         npf = 0;
+        for (i32 q = 0; q < npa; q++) gal_absbeside_(L, c, pendabs[q], cl, cw);
+        npa = 0;
         // clearance
         b32 cleared = 0;
         if (y->style->clear != GAL_CLEAR_NONE) {
@@ -1831,6 +1869,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         f->x = ox - c->bx + f->margin[3];
         f->y = oy - c->by + f->margin[0];
     }
+    for (i32 q = 0; q < npa; q++) gal_absbeside_(L, c, pendabs[q], cl, cw);
     X->lastbase = lastbase;
     b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
     gal_len const *mnh = &x->style->min_height;

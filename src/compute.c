@@ -309,6 +309,9 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->mask_origin = &borderbox; s->nmask_origin = 1;
     s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
+    s->object_position[0].kind = s->object_position[1].kind = GAL_L_LEN;
+    s->object_position[0].haspct = s->object_position[1].haspct = 1;
+    s->object_position[0].pct = s->object_position[1].pct = 50;
     s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
@@ -937,6 +940,13 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         s->ntransform = n;
         break;
     }
+    case GAL_PT_POSITION: {
+        gal_sval const *sv = (gal_sval const *)v->p;
+        gal_len *o = (gal_len *)f;
+        o[0] = gal_cclen_(c, &sv[0]);
+        o[1] = gal_cclen_(c, &sv[1]);
+        break;
+    }
     case GAL_PT_TORIGIN: {
         gal_sval const *sv = (gal_sval const *)v->p;
         s->transform_origin[0] = gal_cclen_(c, &sv[0]);
@@ -1074,6 +1084,14 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
     for (i32 q = 0; q < 4; q++) {
         if (s->border_style[q] == GAL_BORDERSTYLE_NONE || s->border_style[q] == GAL_BORDERSTYLE_HIDDEN) s->border_width[q] = 0;
         else s->border_width[q] = gal_snapborder_(s->border_width[q], c->m->dpr);
+    }
+    // tables never take -webkit-center/-left/-right (inherited from
+    // <center> or align=): they reset to start, so their cells' text is not
+    // centered (Blink's style adjuster)
+    if ((s->text_align == GAL_TEXTALIGN_WEBKIT_CENTER || s->text_align == GAL_TEXTALIGN_WEBKIT_LEFT ||
+         s->text_align == GAL_TEXTALIGN_WEBKIT_RIGHT) && c->node > 0 && c->node < c->d->nnodes) {
+        gal_node const *nd = &c->d->nodes[c->node];
+        if (nd->type == GAL_ELEMENT && nd->ns == GAL_NS_HTML && nd->name == GAL_A_table) s->text_align = GAL_TEXTALIGN_START;
     }
     // display: position and float blockify; flex and grid items too
     i32 d = s->display;

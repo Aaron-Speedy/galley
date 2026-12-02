@@ -298,6 +298,20 @@ int main(void)
         CHECK(d6->nfontfaces == 1 && seq(d6->fontfaces[0].src[0].url, GAL_S("https://cdn.ex.com/f.woff2")) &&
               seq(d6->fontfaces[0].src[1].url, GAL_S("https://ex.com/f/../f.ttf#x") ) == 0 &&
               seq(d6->fontfaces[0].src[1].url, GAL_S("https://ex.com/f.ttf#x")), "font urls: network-path and dot segments");
+        // attribute values that wrap, spaces in file names (census.gov)
+        gal_doc *d7 = gal_parse(cx, &a, GAL_S("<p style='background:url(\"../Content Area\\\\x{1}.jpg?a b#c d\")'>x"
+                                              "<p style='background:url(\"data:image/svg+xml,<svg a=\\\"b\\\"/>\")'>y"
+                                              "<table background=\"\n  /img/\nx.png \"><tr><td>z</table>"));
+        d7->url = GAL_S("https://ex.com/a/b/page.html");
+        CHECK(gal_style(d7, &m6), "style with odd urls");
+        gal_str u7[3] = {{0, 0}, {0, 0}, {0, 0}};
+        for (int32_t q = 0, k = 0; q < 16 && k < 3; q++) {
+            gal_cstyle const *z = gal_style_of(d7, q);
+            if (z && z->nbackground_image == 1 && z->background_image[0].url.len) u7[k++] = z->background_image[0].url;
+        }
+        CHECK(seq(u7[0], GAL_S("https://ex.com/a/Content%20Area/x%7B1%7D.jpg?a%20b#c%20d")), "url: spaces, braces and backslashes encoded");
+        CHECK(seq(u7[1], GAL_S("data:image/svg+xml,<svg a=\"b\"/>")), "url: data: kept as written");
+        CHECK(seq(u7[2], GAL_S("https://ex.com/img/x.png")), "url: tabs and newlines dropped, ends trimmed");
     }
     // out of memory at every stage: fixed arenas of growing sizes; each
     // run unwinds to the entry point and reports failure, or succeeds
