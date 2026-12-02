@@ -1177,6 +1177,8 @@ static void paint_run(P *P_, int32_t r, float op)
             free(mask.px);
         }
         if (u->hyphen && pass == 0) pt_text(c, u->font, u->size, sc, pen, base, "-", 1, pc);
+        if (u->ellipsis && pass == 0)   // line-clamp: the run was cut to make room
+            pt_text(c, u->font, u->size, sc, ox + (u->x + u->w) * sc, base, "\xe2\x80\xa6", 3, pc);
     }
     (void)cp_index;
     // decorations
