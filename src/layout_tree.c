@@ -755,6 +755,41 @@ static void gal_altboxes_(gal_L *L, i32 bi, gal_str alt, b32 icon)
 // DOM nodes to visit, with exit markers for counters and ::after.
 typedef struct { i32 node, pbox, exit; } gal_bstk;
 
+// Declarative shadow DOM: the flat tree's children of a node, pushed in
+// reverse onto the build stack. A host's are its shadow root's children;
+// a slot's are the light children assigned to it, or its own (fallback)
+// when none is; other nodes' are their own. only: the one child to keep
+// (0: all).
+static void gal_pushkids_(gal_L *L, gal_bstk **stk, i32 *ns, i32 *cs, i32 node, i32 pbox, i32 only)
+{
+    gal_doc *d = L->d;
+    gal_node const *N = d->nodes;
+    i32 const *slotof = d->x->slotof;
+    i32 from = node, assigned = 0;
+    if (slotof) {
+        if (N[node].flags & GAL_N_SHADOWHOST) {
+            for (i32 c = N[node].first; c; c = N[c].next) if (N[c].flags & GAL_N_SHADOWROOT) { from = c; break; }
+        } else if (N[node].type == GAL_ELEMENT && N[node].ns == GAL_NS_HTML && N[node].name == GAL_A_slot) {
+            // the host: the parent of the shadow root the slot is in
+            i32 root = N[node].parent;
+            while (root && !(N[root].flags & GAL_N_SHADOWROOT)) root = N[root].parent;
+            if (root) {
+                i32 h = N[root].parent;
+                for (i32 c = N[h].first; c && !assigned; c = N[c].next) assigned = slotof[c] == node;
+                if (assigned) from = h;
+            }
+        }
+    }
+    for (i32 c = N[from].last; c; c = N[c].prev) {
+        if (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT) continue;
+        if (only && c != only) continue;
+        if (assigned && slotof[c] != node) continue;
+        if (N[c].flags & GAL_N_SHADOWROOT) continue;
+        gal_bstk *z = PUSH(L->t, *stk, *ns, *cs);
+        z->node = c; z->pbox = pbox; z->exit = 0;
+    }
+}
+
 static void gal_buildboxes_(gal_L *L)
 {
     gal_t *t = L->t;
@@ -804,10 +839,7 @@ static void gal_buildboxes_(gal_L *L)
         gal_bstk *x = PUSH(t, stk, ns, cs);
         x->node = node; x->exit = 1; x->pbox = e.pbox;
         if (s->display == GAL_DISPLAY_CONTENTS) {
-            for (i32 c = n->last; c; c = N[c].prev) {
-                gal_bstk *y = PUSH(t, stk, ns, cs);
-                y->node = c; y->pbox = e.pbox; y->exit = 0;
-            }
+            gal_pushkids_(L, &stk, &ns, &cs, node, e.pbox, 0);
             continue;
         }
         b32 rep = gal_isreplaced_(d, node);
@@ -865,12 +897,7 @@ static void gal_buildboxes_(gal_L *L)
                 L->X[L->nb - 1].text = S("Details");
             }
         }
-        for (i32 c = n->last; c; c = N[c].prev) {
-            if (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT) continue;
-            if (only && c != only) continue;
-            gal_bstk *z = PUSH(t, stk, ns, cs);
-            z->node = c; z->pbox = bi; z->exit = 0;
-        }
+        gal_pushkids_(L, &stk, &ns, &cs, node, bi, only);
     }
 }
 

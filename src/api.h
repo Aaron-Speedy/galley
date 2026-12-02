@@ -711,6 +711,7 @@ typedef int32_t gal_atom;
     X(xml_space, "xml:space") \
     X(xmlns_xlink, "xmlns:xlink") \
     X(aria_hidden, "aria-hidden") \
+    X(shadowrootmode, "shadowrootmode") \
 
 enum {
     GAL_A_NONE,
@@ -757,6 +758,12 @@ typedef struct {
 enum {
     GAL_N_SELFCLOSING = 1<<0,  // the start tag was written <x/>
     GAL_N_TEMPLATE    = 1<<1,  // the children are a template's contents
+    // Declarative shadow DOM: a <template shadowrootmode> that became its
+    // parent's shadow root stays in the tree with SHADOWROOT; its
+    // children are the shadow tree, and the parent is marked SHADOWHOST.
+    // Styles and boxes follow the flat tree (see GUIDE.md).
+    GAL_N_SHADOWROOT  = 1<<2,
+    GAL_N_SHADOWHOST  = 1<<3,
 };
 
 // A doctype's public and system identifiers follow its name in text, as

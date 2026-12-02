@@ -1699,6 +1699,32 @@ static i32 gal_hinsert_(gal_hp *p, i32 ns, gal_atom name, i32 adj)
     gal_hpush_(p, n);
     return n;
 }
+// Declarative shadow DOM: a <template shadowrootmode="open|closed">
+// whose parent can host a shadow root and has none yet becomes it. The
+// template stays in the tree, flagged (galley keeps nodes where they are).
+static void gal_hshadowroot_(gal_hp *p, i32 n)
+{
+    gal_doc *d = p->d;
+    gal_str mode = gal_attr_get(d, n, GAL_A_shadowrootmode);
+    if (!gal_strieq_(mode, S("open")) && !gal_strieq_(mode, S("closed"))) return;
+    i32 h = NODE(n).parent;
+    if (h <= 0 || NODE(h).type != GAL_ELEMENT || NODE(h).ns != GAL_NS_HTML || (NODE(h).flags & GAL_N_SHADOWHOST)) return;
+    gal_atom a = NODE(h).name;
+    b32 ok = a == GAL_A_article || a == GAL_A_aside || a == GAL_A_blockquote || a == GAL_A_body ||
+             a == GAL_A_div || a == GAL_A_footer || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 ||
+             a == GAL_A_h4 || a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_header || a == GAL_A_main ||
+             a == GAL_A_nav || a == GAL_A_p || a == GAL_A_section || a == GAL_A_span;
+    if (!ok) {
+        // a valid custom element name: has a hyphen, starts with a-z
+        gal_str nm = gal_atom_name(d, a);
+        for (iz i = 0; i < nm.len && !ok; i++) ok = nm.data[i] == '-';
+        ok = ok && nm.len && nm.data[0] >= 'a' && nm.data[0] <= 'z';
+    }
+    if (!ok) return;
+    NODE(n).flags |= GAL_N_SHADOWROOT;
+    NODE(h).flags |= GAL_N_SHADOWHOST;
+}
+
 static i32 gal_hinserthtml_(gal_hp *p) { return gal_hinsert_(p, GAL_NS_HTML, p->tag, GAL_ADJ_NONE); }
 
 // Insert an HTML element with no attributes, as for an implied tag.
@@ -2244,6 +2270,7 @@ static b32 gal_hinhead_(gal_hp *p)
             p->tm[p->ntm++] = GAL_IM_INTEMPLATE;
             i32 n = gal_hinserthtml_(p);
             NODE(n).flags |= GAL_N_TEMPLATE;
+            gal_hshadowroot_(p, n);
             return 0;
         }
         case GAL_A_head: gal_herr_(p, "unexpected-start-tag"); return 0;

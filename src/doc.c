@@ -72,6 +72,7 @@ struct gal_docx {
     i32       fragment;     // fragment parsing: the root html element
     gal_t     t;            // the calling thread's work state
     struct gal_sstate_ *style;          // style state (gal_style)
+    i32      *slotof;       // per node: its assigned slot node, 0 (null: no shadow roots)
     struct gal_extrasheet *extra;       // sheets from gal_add_sheet
     // Container queries: each query container's content box size (w, h
     // per element) from the last layout, -1 before; gal_layout styles

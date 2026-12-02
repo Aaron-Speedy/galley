@@ -711,6 +711,7 @@ typedef int32_t gal_atom;
     X(xml_space, "xml:space") \
     X(xmlns_xlink, "xmlns:xlink") \
     X(aria_hidden, "aria-hidden") \
+    X(shadowrootmode, "shadowrootmode") \
 
 enum {
     GAL_A_NONE,
@@ -757,6 +758,12 @@ typedef struct {
 enum {
     GAL_N_SELFCLOSING = 1<<0,  // the start tag was written <x/>
     GAL_N_TEMPLATE    = 1<<1,  // the children are a template's contents
+    // Declarative shadow DOM: a <template shadowrootmode> that became its
+    // parent's shadow root stays in the tree with SHADOWROOT; its
+    // children are the shadow tree, and the parent is marked SHADOWHOST.
+    // Styles and boxes follow the flat tree (see GUIDE.md).
+    GAL_N_SHADOWROOT  = 1<<2,
+    GAL_N_SHADOWHOST  = 1<<3,
 };
 
 // A doctype's public and system identifiers follow its name in text, as
@@ -2532,6 +2539,7 @@ struct gal_docx {
     i32       fragment;     // fragment parsing: the root html element
     gal_t     t;            // the calling thread's work state
     struct gal_sstate_ *style;          // style state (gal_style)
+    i32      *slotof;       // per node: its assigned slot node, 0 (null: no shadow roots)
     struct gal_extrasheet *extra;       // sheets from gal_add_sheet
     // Container queries: each query container's content box size (w, h
     // per element) from the last layout, -1 before; gal_layout styles
@@ -6268,6 +6276,32 @@ static i32 gal_hinsert_(gal_hp *p, i32 ns, gal_atom name, i32 adj)
     gal_hpush_(p, n);
     return n;
 }
+// Declarative shadow DOM: a <template shadowrootmode="open|closed">
+// whose parent can host a shadow root and has none yet becomes it. The
+// template stays in the tree, flagged (galley keeps nodes where they are).
+static void gal_hshadowroot_(gal_hp *p, i32 n)
+{
+    gal_doc *d = p->d;
+    gal_str mode = gal_attr_get(d, n, GAL_A_shadowrootmode);
+    if (!gal_strieq_(mode, S("open")) && !gal_strieq_(mode, S("closed"))) return;
+    i32 h = NODE(n).parent;
+    if (h <= 0 || NODE(h).type != GAL_ELEMENT || NODE(h).ns != GAL_NS_HTML || (NODE(h).flags & GAL_N_SHADOWHOST)) return;
+    gal_atom a = NODE(h).name;
+    b32 ok = a == GAL_A_article || a == GAL_A_aside || a == GAL_A_blockquote || a == GAL_A_body ||
+             a == GAL_A_div || a == GAL_A_footer || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 ||
+             a == GAL_A_h4 || a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_header || a == GAL_A_main ||
+             a == GAL_A_nav || a == GAL_A_p || a == GAL_A_section || a == GAL_A_span;
+    if (!ok) {
+        // a valid custom element name: has a hyphen, starts with a-z
+        gal_str nm = gal_atom_name(d, a);
+        for (iz i = 0; i < nm.len && !ok; i++) ok = nm.data[i] == '-';
+        ok = ok && nm.len && nm.data[0] >= 'a' && nm.data[0] <= 'z';
+    }
+    if (!ok) return;
+    NODE(n).flags |= GAL_N_SHADOWROOT;
+    NODE(h).flags |= GAL_N_SHADOWHOST;
+}
+
 static i32 gal_hinserthtml_(gal_hp *p) { return gal_hinsert_(p, GAL_NS_HTML, p->tag, GAL_ADJ_NONE); }
 
 // Insert an HTML element with no attributes, as for an implied tag.
@@ -6813,6 +6847,7 @@ static b32 gal_hinhead_(gal_hp *p)
             p->tm[p->ntm++] = GAL_IM_INTEMPLATE;
             i32 n = gal_hinserthtml_(p);
             NODE(n).flags |= GAL_N_TEMPLATE;
+            gal_hshadowroot_(p, n);
             return 0;
         }
         case GAL_A_head: gal_herr_(p, "unexpected-start-tag"); return 0;
@@ -11281,7 +11316,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(AUTOFILL, "autofill") X(INVALID, "invalid") X(VALID, "valid") \
     X(IN_RANGE, "in-range") X(OUT_OF_RANGE, "out-of-range") X(USER_INVALID, "user-invalid") \
     X(USER_VALID, "user-valid") X(PLAYING, "playing") X(PAUSED, "paused") \
-    X(CUSTOM, "-galley-custom")
+    X(SLOTTED, "-galley-slotted") X(CUSTOM, "-galley-custom")
 enum {
 #define X(id, s) GAL_PC_##id,
     GAL_PSEUDOCLASSES(X)
@@ -11328,6 +11363,8 @@ typedef struct {
     i32 idx, nsib;       // 1-based index among element siblings, and their count
     i32 tidx, ntsib;     // the same among siblings with the same name
     u64 bloom[4];        // ancestors' ids, classes and names
+    i32 scope;           // the template node whose contents hold it (a
+                         // shadow root, or inert), 0 for the document
 } gal_einfo;
 
 // ---- parsing ----
@@ -11568,8 +11605,25 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                            (name.len >= 17 && gal_strieq_((gal_str){name.data, 17}, S("-webkit-scrollbar")));
                 }
                 if (elem && pe < 0) { p->bad = 1; return 0; }
+            } else if (elem && gal_strieq_(name, S("slotted"))) {
+                // ::slotted(compound): matches light children assigned to a
+                // slot; the rest of its compound and what is left of it
+                // match the slot (see gal_matchfrom_)
+                if (*pseudo) { p->bad = 1; return 0; }
+                i32 close = n->match > end ? end : n->match;
+                if (++p->depth > GAL_MAX_SELECTOR_DEPTH) { p->bad = 1; return 0; }
+                i32 l = gal_sellist_(p, j + 1, close, 0, 0);
+                p->depth--;
+                if (l < 0 || p->S->lists[l].n != 1) { p->bad = 1; return 0; }
+                gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
+                s->op = GAL_PC_SLOTTED;
+                s->sub = l;
+                *spec += 1 + p->S->c[p->S->lists[l].first].spec;
+                i = close + 1;
+                count++;
+                continue;
             } else if (elem) {
-                pe = GAL_PSEUDO_COUNT;   // ::part(), ::slotted(), ::highlight(): never match
+                pe = GAL_PSEUDO_COUNT;   // ::part(), ::highlight(): never match
             }
             if (pe >= 0) {
                 if (*pseudo) { p->bad = 1; return 0; }
@@ -11644,14 +11698,25 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             b32 fn = n->type == GAL_T_FUNCTION;
+            if (pc == GAL_PC_SLOTTED) pc = -1;   // internal
             if (pc == GAL_PC_HOST || pc == GAL_PC_HOST_CONTEXT) {
-                // shadow hosts: valid, but galley has no shadow trees, so
-                // they never match (and do not void a selector list)
+                // shadow hosts, from their shadow tree's style sheets; the
+                // argument is a compound selector
                 if (pc == GAL_PC_HOST_CONTEXT && !fn) { p->bad = 1; return 0; }
                 gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
                 s->op = (u8)pc;
-                *spec += fn ? 2u << 10 : 1u << 10;
-                i = fn ? (n->match > end ? end : n->match) + 1 : j + 1;
+                i32 sidx = (i32)(s - p->cs);
+                *spec += 1u << 10;
+                if (fn) {
+                    i32 close = n->match > end ? end : n->match;
+                    if (++p->depth > GAL_MAX_SELECTOR_DEPTH) { p->bad = 1; return 0; }
+                    i32 l = gal_sellist_(p, j + 1, close, 0, 0);
+                    p->depth--;
+                    if (l < 0 || p->S->lists[l].n != 1) { p->bad = 1; return 0; }
+                    p->cs[sidx].sub = l;
+                    *spec += p->S->c[p->S->lists[l].first].spec;
+                    i = close + 1;
+                } else i = j + 1;
                 continue;
             }
             b32 wantfn = pc == GAL_PC_NTH_CHILD || pc == GAL_PC_NTH_LAST_CHILD || pc == GAL_PC_NTH_OF_TYPE ||
@@ -11906,6 +11971,11 @@ typedef struct {
     gal_sels const *S;
     gal_einfo const *E;
     i32 scope;            // :scope element, -1 for the root
+    // Matching a shadow tree's rules: its host element (featureless, the
+    // ancestor of the tree's top elements) and shadow root node; -1, 0
+    // for document rules. slotof: per node, its assigned slot node (0).
+    i32 host, hscope;
+    i32 const *slotof;
     i32 hasdepth;
     gal_nthcache *nth;    // may be null
 } gal_mctx;
@@ -12118,7 +12188,19 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     case GAL_PC_OPEN:
         return html && (n->name == GAL_A_details || n->name == GAL_A_dialog) && gal_hasattr_(d, n, GAL_A_open);
     case GAL_PC_DEFINED: return 1;
-    case GAL_PC_HOST: case GAL_PC_HOST_CONTEXT: return 0;
+    case GAL_PC_HOST: case GAL_PC_HOST_CONTEXT: {
+        if (m->host < 0 || e != m->host) return 0;
+        if (s->sub < 0) return 1;
+        // the argument matches the host (or, for :host-context(), it or
+        // an ancestor) in the document's context
+        gal_mctx o = *m;
+        o.host = -1;
+        o.hscope = 0;
+        for (i32 a = e; a >= 0; a = s->op == GAL_PC_HOST_CONTEXT ? E[a].parent : -1)
+            if (gal_listmatch_(&o, s->sub, a)) return 1;
+        return 0;
+    }
+    case GAL_PC_SLOTTED: return 1;   // checked by gal_matchfrom_
     case GAL_PC_LANG: {
         gal_str l = gal_langof_(d, E, e), w = s->value;
         if (w.len == 1 && w.data[0] == '*') return l.len > 0;
@@ -12151,6 +12233,16 @@ static b32 gal_compoundmatch_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i3
     gal_doc *d = m->d;
     gal_node const *nd = gal_enode_(d, e);
     gal_einfo const *ei = &m->E[e];
+    if (m->host >= 0 && e == m->host) {
+        // the host is featureless in its shadow tree's rules: only a
+        // compound of :host() and :host-context() matches it
+        b32 any = 0;
+        for (i32 q = k; q < n && s[q].kind != GAL_SS_COMB; q++) {
+            if (s[q].kind == GAL_SS_PSEUDO && (s[q].op == GAL_PC_HOST || s[q].op == GAL_PC_HOST_CONTEXT)) any = 1;
+            else if (s[q].kind != GAL_SS_UNIVERSAL) return 0;
+        }
+        if (!any) return 0;
+    }
     for (; k < n; k++) {
         gal_simple const *x = &s[k];
         switch (x->kind) {
@@ -12201,8 +12293,28 @@ static b32 gal_compoundmatch_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i3
 static i32 gal_prevelem_(gal_doc *d, i32 e)
 {
     for (i32 c = d->nodes[d->elems[e]].prev; c; c = d->nodes[c].prev) {
-        if (d->nodes[c].type == GAL_ELEMENT) return d->nodes[c].elem;
+        // (a shadow root's template is not one of its host's children)
+        if (d->nodes[c].type == GAL_ELEMENT && !(d->nodes[c].flags & GAL_N_SHADOWROOT)) return d->nodes[c].elem;
     }
+    return -1;
+}
+
+// The parent element for matching: in a shadow tree's rules its top
+// elements have the host above them, and nothing is above the host.
+static i32 gal_mparent_(gal_mctx const *m, i32 e)
+{
+    if (m->host < 0) return m->E[e].parent;
+    if (e == m->host) return -1;
+    i32 p = m->E[e].parent;
+    if (p < 0 && m->E[e].scope == m->hscope) return m->host;
+    return p;
+}
+
+// Does the compound starting at k have ::slotted()? Its index, or -1.
+static i32 gal_slottedat_(gal_simple const *s, i32 n, i32 k)
+{
+    for (; k < n && s[k].kind != GAL_SS_COMB; k++)
+        if (s[k].kind == GAL_SS_PSEUDO && s[k].op == GAL_PC_SLOTTED) return k;
     return -1;
 }
 
@@ -12212,6 +12324,22 @@ static i32 gal_prevelem_(gal_doc *d, i32 e)
 static i32 gal_matchfrom_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i32 e)
 {
     i32 nx;
+    i32 sl = m->host >= 0 ? gal_slottedat_(s, n, k) : -1;
+    if (sl >= 0 || (m->host < 0 && gal_slottedat_(s, n, k) >= 0)) {
+        // ::slotted(X): e is a light child of the host matching X, assigned
+        // to a slot of this shadow tree; the compound's other selectors and
+        // everything to their left match that slot
+        if (sl < 0 || !m->slotof) return GAL_M_LOCAL;
+        i32 slot = m->slotof[m->d->elems[e]];
+        if (!slot || m->d->nodes[slot].elem < 0) return GAL_M_LOCAL;
+        i32 se = m->d->nodes[slot].elem;
+        if (m->E[se].scope != m->hscope) return GAL_M_LOCAL;
+        gal_mctx o = *m;
+        o.host = -1;
+        o.hscope = 0;
+        if (!gal_listmatch_(&o, s[sl].sub, e)) return GAL_M_LOCAL;
+        e = se;
+    }
     if (!gal_compoundmatch_(m, s, n, k, e, &nx)) return GAL_M_LOCAL;
     if (nx >= n) return GAL_M_YES;
     i32 comb = s[nx].op;
@@ -12219,23 +12347,25 @@ static i32 gal_matchfrom_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i32 e)
     if (k >= n) return GAL_M_YES;   // relative selector anchor handled by caller
     switch (comb) {
     case GAL_SC_DESC:
-        for (i32 a = m->E[e].parent; a >= 0; a = m->E[a].parent) {
+        for (i32 a = gal_mparent_(m, e); a >= 0; a = gal_mparent_(m, a)) {
             i32 r = gal_matchfrom_(m, s, n, k, a);
             if (r == GAL_M_YES || r == GAL_M_ALL) return r;
         }
         return GAL_M_ALL;
     case GAL_SC_CHILD: {
-        i32 a = m->E[e].parent;
+        i32 a = gal_mparent_(m, e);
         if (a < 0) return GAL_M_ALL;
         i32 r = gal_matchfrom_(m, s, n, k, a);
         return r == GAL_M_ALLSIB ? GAL_M_LOCAL : r;
     }
     case GAL_SC_NEXT: {
+        if (m->host >= 0 && e == m->host) return GAL_M_ALLSIB;
         i32 a = gal_prevelem_(m->d, e);
         if (a < 0) return GAL_M_ALLSIB;
         return gal_matchfrom_(m, s, n, k, a);
     }
     case GAL_SC_SUBSEQ:
+        if (m->host >= 0 && e == m->host) return GAL_M_ALLSIB;
         for (i32 a = gal_prevelem_(m->d, e); a >= 0; a = gal_prevelem_(m->d, a)) {
             i32 r = gal_matchfrom_(m, s, n, k, a);
             if (r == GAL_M_YES || r == GAL_M_ALLSIB || r == GAL_M_ALL) return r;
@@ -12353,6 +12483,52 @@ static b32 gal_hasmatch_(gal_mctx *m, i32 list, i32 e)
 // Element facts for matching: ids, classes, sibling indices, ancestor
 // blooms. One pass in tree order (elems are in tree order, so a parent's
 // entry is done before its children's).
+// Declarative shadow DOM: the shadow root (template node) of a host
+// node, or 0.
+static i32 gal_shadowof_(gal_doc const *d, i32 host)
+{
+    if (!(d->nodes[host].flags & GAL_N_SHADOWHOST)) return 0;
+    for (i32 c = d->nodes[host].first; c; c = d->nodes[c].next)
+        if (d->nodes[c].flags & GAL_N_SHADOWROOT) return c;
+    return 0;
+}
+
+// Slot assignment: per node, the slot node a host's light child (element
+// or text) is assigned to, by its slot attribute's name (text: the
+// default slot), the first slot of that name in tree order in the shadow
+// tree; 0 for none. Null when the document has no shadow roots.
+static i32 *gal_assignslots_(gal_t *t, gal_doc *d)
+{
+    gal_node const *N = d->nodes;
+    i32 *slotof = 0;
+    for (i32 h = 1; h < d->nnodes; h++) {
+        i32 root = gal_shadowof_(d, h);
+        if (!root) continue;
+        if (!slotof) slotof = NEW(t, d->nnodes + 1, i32);
+        // the shadow tree's slots in tree order (not inside nested templates)
+        i32 *sl = 0, ns = 0, cs = 0;
+        for (i32 x = N[root].first; x;) {
+            gal_node const *n = &N[x];
+            b32 tmpl = n->type == GAL_ELEMENT && n->ns == GAL_NS_HTML && n->name == GAL_A_template;
+            if (n->type == GAL_ELEMENT && n->ns == GAL_NS_HTML && n->name == GAL_A_slot) *PUSH(t, sl, ns, cs) = x;
+            if (n->first && !tmpl) { x = n->first; continue; }
+            while (x != root && !N[x].next) x = N[x].parent;
+            if (x == root) break;
+            x = N[x].next;
+        }
+        if (!ns) continue;
+        for (i32 c = N[h].first; c; c = N[c].next) {
+            if (c == root || (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT)) continue;
+            gal_str name = N[c].type == GAL_ELEMENT ? gal_attr_get(d, c, GAL_A_slot) : (gal_str){0, 0};
+            for (i32 q = 0; q < ns; q++) {
+                gal_str sn = gal_attr_get(d, sl[q], GAL_A_name);
+                if (sn.len == name.len && (!sn.len || gal_streq_(sn, name))) { slotof[c] = sl[q]; break; }
+            }
+        }
+    }
+    return slotof;
+}
+
 static void gal_einfo_(gal_t *t, gal_doc *d, gal_einfo *E)
 {
     gal_node *N = d->nodes;
@@ -12361,6 +12537,7 @@ static void gal_einfo_(gal_t *t, gal_doc *d, gal_einfo *E)
         gal_node *n = &N[d->elems[e]];
         i32 p = n->parent;
         ei->parent = (p && N[p].type == GAL_ELEMENT) ? N[p].elem : -1;
+        ei->scope = ei->parent < 0 ? 0 : N[p].ns == GAL_NS_HTML && N[p].name == GAL_A_template ? p : E[ei->parent].scope;
         // a template's contents are a fragment of their own: no ancestors
         // to match, and no part of the template's subtree for :has()
         if (ei->parent >= 0 && N[p].ns == GAL_NS_HTML && N[p].name == GAL_A_template) ei->parent = -1;
@@ -12422,14 +12599,14 @@ static void gal_einfo_(gal_t *t, gal_doc *d, gal_einfo *E)
         if (!pn->first) continue;
         i32 k = 0;
         for (i32 c = pn->first; c; c = N[c].next) {
-            if (N[c].type != GAL_ELEMENT) continue;
+            if (N[c].type != GAL_ELEMENT || (N[c].flags & GAL_N_SHADOWROOT)) continue;
             gal_atom a = N[c].name;
             if (stamp[a] != pnode + 1) { stamp[a] = pnode + 1; cnt[a] = 0; }
             E[N[c].elem].idx = ++k;
             E[N[c].elem].tidx = ++cnt[a];
         }
         for (i32 c = pn->first; c; c = N[c].next) {
-            if (N[c].type != GAL_ELEMENT) continue;
+            if (N[c].type != GAL_ELEMENT || (N[c].flags & GAL_N_SHADOWROOT)) continue;
             E[N[c].elem].nsib = k;
             E[N[c].elem].ntsib = cnt[N[c].name];
         }
@@ -12481,6 +12658,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
         m.S = S;
         m.E = E;
         m.scope = -1;
+        m.host = -1;
         m.hasdepth = 1;   // nested :has() inside the compound never matches
         for (i32 q = 0; q < L.n; q++) {
             gal_complex const *c = &S->c[L.first + q];
@@ -18102,6 +18280,7 @@ typedef struct {
     i32 depth;           // @import depth
     i32 cond;            // condition the import was under
     i32 layer;           // layer the import was put in
+    i32 scope;           // the shadow root (template node) it is in, 0 for the document
 } gal_sheetsrc;
 
 // ---- media queries ----
@@ -19382,10 +19561,13 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
 static i32 gal_rkey_(gal_sels const *S, gal_complex const *c, gal_atom *key)
 {
     i32 best = 3;
+    for (i32 q = 0; q < c->n && S->s[c->first + q].kind != GAL_SS_COMB; q++)
+        if (S->s[c->first + q].kind == GAL_SS_PSEUDO && S->s[c->first + q].op == GAL_PC_SLOTTED) return 3;
     for (i32 q = 0; q < c->n; q++) {
         gal_simple const *s = &S->s[c->first + q];
         if (s->kind == GAL_SS_COMB) break;
-        if (s->kind == GAL_SS_ID && s->name) { *key = s->name; return 0; }
+        // ::slotted(): the compound's names are the slot's, not the element's
+        if (s->kind == GAL_SS_PSEUDO && s->op == GAL_PC_SLOTTED) return 3;
         if (s->kind == GAL_SS_CLASS && s->name && best > 1) { *key = s->name; best = 1; }
         if (s->kind == GAL_SS_TYPE && s->lname && s->lname == s->name && !s->ns && best > 2) { *key = s->lname; best = 2; }
     }
@@ -19499,6 +19681,13 @@ typedef struct gal_sstate_ {
     b32 dark;
     gal_extprop *props; i32 nprops, cprops;   // registered custom properties
     gal_kfrule const **kf; gal_kfblock const **kfb; i32 nkf, ckf, ckfb;   // @keyframes that apply, in order
+    // Shadow trees (declarative shadow DOM): per rule, the shadow root its
+    // sheet is in (0: the document's or the UA's); per element, the
+    // element it inherits from in the flat tree (-1: none); per node, the
+    // slot it is assigned to (null: no shadow roots)
+    i32 *rscope;
+    i32 *fpar;
+    i32 const *slotof;
 } gal_sstate;
 
 // Scratch for one worker.
@@ -19528,7 +19717,7 @@ typedef struct {
 
 static gal_cstyle const *gal_parentstyle_(gal_doc *d, gal_sstate *st, i32 e)
 {
-    i32 p = st->E[e].parent;
+    i32 p = st->fpar[e];
     return p >= 0 ? &d->styles[p] : &st->init;
 }
 
@@ -19893,6 +20082,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     mc.d = d;
     mc.E = st->E;
     mc.scope = -1;
+    mc.host = -1;
+    mc.slotof = st->slotof;
     W->nth.t = &W->t;
     mc.nth = &W->nth;
     i32 nm = 0;
@@ -19918,7 +20109,24 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             gal_rule const *R = &RS->r[en->rule];
             gal_complex const *cx = &R->S->c[en->complex];
             if (cx->pseudo == GAL_PSEUDO_COUNT) continue;   // pseudo-elements galley does not make
-            if (!gal_bloomok_(cx, ei)) continue;
+            // shadow trees: a sheet styles its own tree, and from there its
+            // host (:host) and the light children in its slots (::slotted());
+            // the document's author sheets do not reach into shadow trees
+            i32 rs = st->rscope[en->rule];
+            b32 outer = 0;
+            mc.host = -1;
+            mc.hscope = 0;
+            if (rs) {
+                i32 host = d->nodes[d->nodes[rs].parent].elem;
+                if (ei->scope != rs) {
+                    i32 sl = st->slotof ? st->slotof[d->elems[e]] : 0;
+                    if (e != host && !(sl && st->E[d->nodes[sl].elem].scope == rs)) continue;
+                    outer = 1;
+                }
+                mc.host = host;
+                mc.hscope = rs;
+            } else if (ei->scope && R->origin == GAL_ORIGIN_AUTHOR) continue;
+            if (!outer && !gal_bloomok_(cx, ei)) continue;
             mc.S = R->S;
             if (!gal_complexmatch_(&mc, cx, e)) continue;
             if (RS->active[en->rule] == 3 && !gal_cqrule_(J, W, e, en->rule, cx->pseudo != 0)) continue;
@@ -19934,6 +20142,10 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
                 }
                 gal_match *mt = &W->m[nm++];
                 mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0);
+                // a shadow tree's rules for its host and slotted children
+                // lose to the document's normal rules (the outer context
+                // wins): lowest layer rank, no specificity
+                if (outer && !imp) mt->key &= ~((u64)0xfff << 49 | (u64)0xffffff << 24);
                 mt->rule = en->rule;
                 mt->imp = (u8)imp;
                 mt->pseudo = cx->pseudo;
@@ -19987,7 +20199,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     gal_cascade_(W, RS, W->m, nm, 0, sa, nsa, hn, nhn);
     gal_cstyle *s = &d->styles[e];
     gal_cstyle const *parent = gal_parentstyle_(d, st, e);
-    b32 root = ei->parent < 0;
+    b32 root = st->fpar[e] < 0;
     i32 pdisp = root ? GAL_DISPLAY_BLOCK : parent->display;
     gal_computeone_(J, W, e, s, parent, root, pdisp, 0);
     gal_animend_(J, W, e, s, parent, root, pdisp, 0);
@@ -20110,12 +20322,17 @@ static b32 gal_csstype_(gal_str ty, b32 link)
     return !ty.len || gal_strieq_(ty, S("text/css"));
 }
 
-// Inside a template's contents: inert, never styles the document.
-static b32 gal_intemplate_(gal_doc *d, i32 node)
+// The shadow root (template node) a node is in, 0 for the document, or
+// -1 inside an inert template's contents (never styles anything).
+static i32 gal_sheetscope_(gal_doc *d, i32 node)
 {
-    for (i32 a = d->nodes[node].parent; a; a = d->nodes[a].parent)
-        if (d->nodes[a].ns == GAL_NS_HTML && d->nodes[a].name == GAL_A_template) return 1;
-    return 0;
+    i32 scope = 0;
+    for (i32 a = d->nodes[node].parent; a; a = d->nodes[a].parent) {
+        if (d->nodes[a].ns != GAL_NS_HTML || d->nodes[a].name != GAL_A_template) continue;
+        if (!(d->nodes[a].flags & GAL_N_SHADOWROOT)) return -1;
+        if (!scope) scope = a;
+    }
+    return scope;
 }
 
 // Host-added sheets (gal_add_sheet), kept on the document.
@@ -20544,6 +20761,19 @@ static void gal_style_job_(void *arg)
     // element facts (interns ids and classes before selectors look them up)
     st->E = NEW(t, d->nelems + 1, gal_einfo);
     gal_einfo_(t, d, st->E);
+    // shadow trees: slots, and the flat tree's parents
+    st->slotof = d->x->slotof = gal_assignslots_(t, d);
+    st->fpar = NEW(t, d->nelems + 1, i32);
+    for (i32 e = 0; e < d->nelems; e++) {
+        i32 p = st->E[e].parent;
+        if (st->slotof) {
+            i32 node = d->elems[e], pn = d->nodes[node].parent;
+            gal_node const *P = &d->nodes[pn];
+            if (P->flags & GAL_N_SHADOWROOT) p = d->nodes[P->parent].elem;            // a shadow tree's top: the host
+            else if (st->slotof[node]) p = d->nodes[st->slotof[node]].elem;           // assigned: its slot
+        }
+        st->fpar[e] = p;
+    }
 
     // sheet sources: host sheets (user, then author), then the document's
     gal_sheetsrc *srcs = 0;
@@ -20562,7 +20792,8 @@ static void gal_style_job_(void *arg)
         gal_node *n = &N[node];
         if (n->ns != GAL_NS_HTML && !(n->ns == GAL_NS_SVG && n->name == GAL_A_style)) continue;
         if (n->name != GAL_A_style && n->name != GAL_A_link) continue;
-        if (!gal_csstype_(gal_attr_get(d, node, GAL_A_type), n->name == GAL_A_link) || gal_intemplate_(d, node)) continue;
+        i32 scope = gal_sheetscope_(d, node);
+        if (!gal_csstype_(gal_attr_get(d, node, GAL_A_type), n->name == GAL_A_link) || scope < 0) continue;
         // titled sheets: the first title is the preferred set, other
         // titles are alternatives and start disabled
         gal_str title = n->ns == GAL_NS_HTML ? gal_attr_get(d, node, GAL_A_title) : (gal_str){0, 0};
@@ -20592,6 +20823,7 @@ static void gal_style_job_(void *arg)
         gal_sheetsrc *s = PUSH(t, srcs, ns, cs);
         s->css = css; s->url = url; s->origin = GAL_ORIGIN_AUTHOR; s->cond = -1;
         s->layer = 0;
+        s->scope = scope;
         s->media = media;   // the media attribute: a condition made when compiling
     }
     // style attributes
@@ -20680,10 +20912,12 @@ static void gal_style_job_(void *arg)
     st->RS.active = NEW(t, nr + 1, u8);
     st->RS.rset = NEW(t, nr + 1, gal_ruleset const *);
     st->RS.layerrank = NEW(t, nr + 1, i32);
+    st->rscope = NEW(t, nr + 1, i32);
     for (i32 s = 0; s < st->nsets; s++) {
         gal_ruleset *R = st->sets[s];
         u8 *memo = NEW(t, R->nc + 1, u8);
         for (i32 q = 0; q < R->nr; q++) {
+            st->rscope[st->setfirst[s] + q] = s ? srcs[s - 1].scope : 0;
             st->RS.r[st->setfirst[s] + q] = R->r[q];
             i32 rq = st->setfirst[s] + q;
             st->RS.active[rq] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
@@ -20749,11 +20983,22 @@ static void gal_style_job_(void *arg)
     st->pseudo = (gal_cstyle const **)NEW(t, (iz)(d->nelems + 1) * GAL_PSEUDO_COUNT, gal_cstyle *);
     i32 *depth = NEW(t, d->nelems + 1, i32);
     i32 maxd = 0;
+    // (flat-tree parents may come later in tree order: a slot after the
+    // light children assigned to it)
+    for (i32 e = 0; e < d->nelems; e++) depth[e] = -1;
     for (i32 e = 0; e < d->nelems; e++) {
-        i32 p = st->E[e].parent;
-        depth[e] = p >= 0 ? depth[p] + 1 : 0;
-        if (depth[e] > maxd) maxd = depth[e];
+        if (depth[e] >= 0) continue;
+        i32 n0 = 0, x = e;
+        while (x >= 0 && depth[x] < 0 && n0 <= d->nelems) { n0++; x = st->fpar[x]; }
+        i32 base = x >= 0 && depth[x] >= 0 ? depth[x] : -1;
+        // set the chain from its top down
+        for (i32 k = n0; k > 0; k--) {
+            i32 y = e;
+            for (i32 j = 1; j < k; j++) y = st->fpar[y];
+            depth[y] = ++base;
+        }
     }
+    for (i32 e = 0; e < d->nelems; e++) if (depth[e] > maxd) maxd = depth[e];
     i32 *ls = NEW(t, maxd + 3, i32), *order = NEW(t, d->nelems + 1, i32);
     for (i32 e = 0; e < d->nelems; e++) ls[depth[e] + 1]++;
     for (i32 l = 1; l <= maxd + 2; l++) ls[l] += ls[l - 1];
@@ -22158,6 +22403,41 @@ static void gal_altboxes_(gal_L *L, i32 bi, gal_str alt, b32 icon)
 // DOM nodes to visit, with exit markers for counters and ::after.
 typedef struct { i32 node, pbox, exit; } gal_bstk;
 
+// Declarative shadow DOM: the flat tree's children of a node, pushed in
+// reverse onto the build stack. A host's are its shadow root's children;
+// a slot's are the light children assigned to it, or its own (fallback)
+// when none is; other nodes' are their own. only: the one child to keep
+// (0: all).
+static void gal_pushkids_(gal_L *L, gal_bstk **stk, i32 *ns, i32 *cs, i32 node, i32 pbox, i32 only)
+{
+    gal_doc *d = L->d;
+    gal_node const *N = d->nodes;
+    i32 const *slotof = d->x->slotof;
+    i32 from = node, assigned = 0;
+    if (slotof) {
+        if (N[node].flags & GAL_N_SHADOWHOST) {
+            for (i32 c = N[node].first; c; c = N[c].next) if (N[c].flags & GAL_N_SHADOWROOT) { from = c; break; }
+        } else if (N[node].type == GAL_ELEMENT && N[node].ns == GAL_NS_HTML && N[node].name == GAL_A_slot) {
+            // the host: the parent of the shadow root the slot is in
+            i32 root = N[node].parent;
+            while (root && !(N[root].flags & GAL_N_SHADOWROOT)) root = N[root].parent;
+            if (root) {
+                i32 h = N[root].parent;
+                for (i32 c = N[h].first; c && !assigned; c = N[c].next) assigned = slotof[c] == node;
+                if (assigned) from = h;
+            }
+        }
+    }
+    for (i32 c = N[from].last; c; c = N[c].prev) {
+        if (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT) continue;
+        if (only && c != only) continue;
+        if (assigned && slotof[c] != node) continue;
+        if (N[c].flags & GAL_N_SHADOWROOT) continue;
+        gal_bstk *z = PUSH(L->t, *stk, *ns, *cs);
+        z->node = c; z->pbox = pbox; z->exit = 0;
+    }
+}
+
 static void gal_buildboxes_(gal_L *L)
 {
     gal_t *t = L->t;
@@ -22207,10 +22487,7 @@ static void gal_buildboxes_(gal_L *L)
         gal_bstk *x = PUSH(t, stk, ns, cs);
         x->node = node; x->exit = 1; x->pbox = e.pbox;
         if (s->display == GAL_DISPLAY_CONTENTS) {
-            for (i32 c = n->last; c; c = N[c].prev) {
-                gal_bstk *y = PUSH(t, stk, ns, cs);
-                y->node = c; y->pbox = e.pbox; y->exit = 0;
-            }
+            gal_pushkids_(L, &stk, &ns, &cs, node, e.pbox, 0);
             continue;
         }
         b32 rep = gal_isreplaced_(d, node);
@@ -22268,12 +22545,7 @@ static void gal_buildboxes_(gal_L *L)
                 L->X[L->nb - 1].text = S("Details");
             }
         }
-        for (i32 c = n->last; c; c = N[c].prev) {
-            if (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT) continue;
-            if (only && c != only) continue;
-            gal_bstk *z = PUSH(t, stk, ns, cs);
-            z->node = c; z->pbox = bi; z->exit = 0;
-        }
+        gal_pushkids_(L, &stk, &ns, &cs, node, bi, only);
     }
 }
 
