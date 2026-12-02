@@ -18,6 +18,16 @@ static gal_str gal_hprep_(gal_t *t, gal_str in, b32 bom)
     gal_str r = {(char const *)s, n};
     b32 clean = 1;
     while (i < n) {
+        // eight ASCII bytes at a time when none is a CR or non-ASCII
+        while (i + 8 <= n) {
+            u64 w = 0;
+            for (i32 k = 0; k < 8; k++) w |= (u64)s[i+k] << (8*k);
+            u64 cr = w ^ 0x0d0d0d0d0d0d0d0dull;
+            u64 zero = (cr - 0x0101010101010101ull) & ~cr & 0x8080808080808080ull;
+            if ((w & 0x8080808080808080ull) || zero) break;
+            i += 8;
+        }
+        if (i >= n) break;
         u8 c = s[i];
         if (c < 0x80) {
             if (c == '\r') { clean = 0; break; }

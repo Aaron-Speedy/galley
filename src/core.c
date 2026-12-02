@@ -265,7 +265,8 @@ static void *gal_grow_(gal_t *t, void *p, i32 *cap, iz need, iz size, iz align)
     return n;
 }
 #define GROW(t, arr, cap, need) \
-    ((arr) = gal_grow_(t, arr, &(cap), need, (iz)sizeof(*(arr)), (iz)gal_alignof_(*(arr))))
+    ((iz)(need) <= (iz)(cap) ? (arr) : \
+     ((arr) = gal_grow_(t, arr, &(cap), need, (iz)sizeof(*(arr)), (iz)gal_alignof_(*(arr)))))
 #define PUSH(t, arr, n, cap) (GROW(t, arr, cap, (iz)(n)+1), &(arr)[(n)++])
 
 // A growable byte buffer.
