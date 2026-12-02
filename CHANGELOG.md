@@ -29,6 +29,10 @@ The first release. Everything below is new.
   `transform-box`, `translate`, `rotate`, `scale`. A transformed box
   contains absolute and fixed descendants; `gal_box_transform` gives its
   matrix (3D flattened) and `gal_hit` hits through transforms.
+- Animations: `@keyframes`, the `animation-*` longhands and `animation`.
+  Galley draws no frames; the computed style holds the settled end state
+  of finite animations that fill forwards (on scripts-off pages, content
+  faded in with CSS is visible).
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

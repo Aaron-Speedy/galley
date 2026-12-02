@@ -1130,6 +1130,10 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_BORDERCOLLAPSE(X) X(BORDERCOLLAPSE, SEPARATE, "separate") X(BORDERCOLLAPSE, COLLAPSE, "collapse")
 #define GAL_KWS_CAPTIONSIDE(X) X(CAPTIONSIDE, TOP, "top") X(CAPTIONSIDE, BOTTOM, "bottom")
 #define GAL_KWS_EMPTYCELLS(X) X(EMPTYCELLS, SHOW, "show") X(EMPTYCELLS, HIDE, "hide")
+#define GAL_KWS_ANIMDIR(X) X(ANIMDIR, NORMAL, "normal") X(ANIMDIR, REVERSE, "reverse") \
+    X(ANIMDIR, ALTERNATE, "alternate") X(ANIMDIR, ALTERNATE_REVERSE, "alternate-reverse")
+#define GAL_KWS_ANIMFILL(X) X(ANIMFILL, NONE, "none") X(ANIMFILL, FORWARDS, "forwards") \
+    X(ANIMFILL, BACKWARDS, "backwards") X(ANIMFILL, BOTH, "both")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
@@ -1190,6 +1194,8 @@ enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
+enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
+enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
 enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
@@ -1317,6 +1323,15 @@ struct gal_cstyle {
     float   rotate[5];               // axis x, y, z, angle (deg), set (1)
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
+    // CSS animations (lists, cycled to the length of animation_name; a
+    // name of length 0 is none). Galley draws no frames: the settled end
+    // state of finite animations that fill forwards is in this style.
+    gal_str const *animation_name;           int32_t nanimation_name;
+    float   const *animation_duration;       int32_t nanimation_duration;     // s
+    float   const *animation_delay;          int32_t nanimation_delay;        // s
+    float   const *animation_iteration_count; int32_t nanimation_iteration_count; // -1 infinite
+    uint8_t const *animation_direction;      int32_t nanimation_direction;    // GAL_ANIMDIR_
+    uint8_t const *animation_fill_mode;      int32_t nanimation_fill_mode;    // GAL_ANIMFILL_
     gal_color color, background_color;
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
@@ -11851,7 +11866,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -11911,6 +11926,9 @@ enum {
     GAL_PT_TRANSLATE,   // 3 gal_sval, or none
     GAL_PT_ROTATE,      // 4 numbers (axis, deg), or none
     GAL_PT_SCALE,       // 3 numbers, or none
+    GAL_PT_STRLIST,     // a comma list of names (none: empty)
+    GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
+    GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
 };
 
 // Flags of GAL_PT_LP.
@@ -11978,6 +11996,12 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TRANSLATE, "translate", 0, TRANSLATE, 0, translate, translate_z) \
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
+    X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
+    X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
+    X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
+    X(ANIMATION_ITERATION_COUNT, "animation-iteration-count", 0, ITERLIST, 0, animation_iteration_count, nanimation_iteration_count) \
+    X(ANIMATION_DIRECTION, "animation-direction", 0, KWLIST, GAL_KS_ANIMDIR, animation_direction, nanimation_direction) \
+    X(ANIMATION_FILL_MODE, "animation-fill-mode", 0, KWLIST, GAL_KS_ANIMFILL, animation_fill_mode, nanimation_fill_mode) \
     X(BACKGROUND_COLOR, "background-color", 0, COLOR, 0, background_color, background_color) \
     X(BORDER_TOP_LEFT_RADIUS, "border-top-left-radius", 0, RADIUS, 0, border_radius[0], border_radius[0]) \
     X(BORDER_TOP_RIGHT_RADIUS, "border-top-right-radius", 0, RADIUS, 0, border_radius[1], border_radius[1]) \
@@ -12109,7 +12133,8 @@ static gal_propdef const gal_props_[] = {
     X(BORDER_BLOCK, "border-block") X(BORDER_INLINE, "border-inline") \
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
     X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
-    X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask")
+    X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
+    X(WEBKIT_ANIMATION, "-webkit-animation")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -12147,6 +12172,9 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-order", GAL_P_ORDER}, {"grid-row-gap", GAL_P_ROW_GAP}, {"grid-column-gap", GAL_P_COLUMN_GAP},
     {"-webkit-text-decoration-line", GAL_P_TEXT_DECORATION_LINE}, {"-webkit-box-shadow", GAL_P_BOX_SHADOW},
     {"-webkit-background-size", GAL_P_BACKGROUND_SIZE}, {"-webkit-background-clip", GAL_P_BACKGROUND_CLIP},
+    {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
+    {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
+    {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
     {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
@@ -13617,6 +13645,72 @@ static b32 gal_pcursor_(gal_vp *p, gal_sval *out)
 }
 
 
+// ---- animations ----
+
+// A time in seconds (arg: negative allowed).
+static b32 gal_ptime1_(gal_vp *p, void *it, i32 arg)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    f64 v;
+    if (k->type == GAL_T_DIMENSION) {
+        i32 u = gal_unitfind2_(p->cx, k->s);
+        if (u < 0 || u >= GAL_U_COUNT || gal_units_[u].type != GAL_TY_TIME) return 0;
+        v = gal_tocanon_(k->num, u, 0);
+        p->i++;
+    } else if (k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+        gal_calc *c = gal_calcparse_(p, GAL_TY_TIME, -1);
+        if (!c) return 0;
+        v = gal_calceval_(c, 0, 0);
+    } else return 0;
+    if (!arg && v < 0) return 0;
+    *(f32 *)it = (f32)v;
+    return 1;
+}
+
+// infinite (-1) or a number >= 0.
+static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
+{
+    (void)arg;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "infinite")) { *(f32 *)it = -1; p->i++; return 1; }
+    f64 v;
+    if (!gal_pnum_(p, 1, 0, &v)) return 0;
+    *(f32 *)it = (f32)v;
+    return 1;
+}
+
+// An animation name: an identifier (none: empty) or a string.
+static b32 gal_panimname1_(gal_vp *p, void *it, i32 arg)
+{
+    (void)arg;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    gal_str *o = (gal_str *)it;
+    if (gal_vident_(k, "none")) { o->data = ""; o->len = 0; p->i++; return 1; }
+    if (k->type == GAL_T_STRING) { *o = k->s; p->i++; return 1; }
+    if (k->type != GAL_T_IDENT || gal_vident_(k, "initial") || gal_vident_(k, "inherit") || gal_vident_(k, "unset") ||
+        gal_vident_(k, "default")) return 0;
+    *o = k->s;
+    p->i++;
+    return 1;
+}
+
+// A timing function (kept by nobody: galley draws no frames).
+static b32 gal_peasing_(gal_vp *p)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    static char const *const kw[] = {"linear", "ease", "ease-in", "ease-out", "ease-in-out", "step-start", "step-end"};
+    for (i32 q = 0; q < (i32)countof(kw); q++) if (gal_vident_(k, kw[q])) { p->i++; return 1; }
+    if (k->type == GAL_T_FUNCTION && (gal_strieq_(k->s, S("cubic-bezier")) || gal_strieq_(k->s, S("steps")) ||
+                                      gal_strieq_(k->s, S("linear")))) {
+        p->i = (k->match > p->i ? k->match : p->end - 1) + 1;
+        return 1;
+    }
+    return 0;
+}
+
 // ---- transforms ----
 
 // A transform function as parsed: lengths are kept for computing (em,
@@ -13974,6 +14068,9 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_TRANSLATE: ok = gal_ptranslate_(p, out); break;
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
+    case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
+    case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
+    case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
     }
     return ok && gal_vdone_(p);
 }
@@ -14047,6 +14144,10 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
                             out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
                             out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
+    case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION:
+        out[n++] = GAL_P_ANIMATION_NAME; out[n++] = GAL_P_ANIMATION_DURATION; out[n++] = GAL_P_ANIMATION_DELAY;
+        out[n++] = GAL_P_ANIMATION_ITERATION_COUNT; out[n++] = GAL_P_ANIMATION_DIRECTION; out[n++] = GAL_P_ANIMATION_FILL_MODE;
+        break;
     case GAL_SH_OUTLINE: out[n++] = GAL_P_OUTLINE_WIDTH; out[n++] = GAL_P_OUTLINE_STYLE; out[n++] = GAL_P_OUTLINE_COLOR; break;
     case GAL_SH_TEXT_DECORATION: out[n++] = GAL_P_TEXT_DECORATION_LINE; out[n++] = GAL_P_TEXT_DECORATION_STYLE;
                                  out[n++] = GAL_P_TEXT_DECORATION_COLOR; out[n++] = GAL_P_TEXT_DECORATION_THICKNESS; break;
@@ -14411,6 +14512,55 @@ static b32 gal_pfont_(gal_vp *p, b32 imp, gal_declv *o)
     return 1;
 }
 
+// animation: a comma list of [<time> || <easing> || <time> || <count> ||
+// <direction> || <fill> || <play-state> || <name>].
+static b32 gal_panimation_(gal_vp *p, b32 imp, gal_declv *o)
+{
+    i32 nl = 1;
+    for (i32 i = p->i; i < p->end; i = gal_cnext_(p->ts, i, p->end)) if (p->ts->t[i].type == GAL_T_COMMA) nl++;
+    if (nl > 1024) return 0;
+    gal_str *name = NEW(p->t, nl, gal_str);
+    f32 *dur = NEW(p->t, nl, f32), *del = NEW(p->t, nl, f32), *cnt = NEW(p->t, nl, f32);
+    u8 *dir = NEW(p->t, nl, u8), *fill = NEW(p->t, nl, u8);
+    for (i32 l = 0; l < nl; l++) {
+        b32 gname = 0, gdur = 0, gdel = 0, gcnt = 0, gdir = 0, gfill = 0, gease = 0, gplay = 0;
+        name[l].data = "";
+        cnt[l] = 1;
+        for (;;) {
+            gal_ctok const *k = gal_vpeek_(p);
+            if (!k || k->type == GAL_T_COMMA) break;
+            i32 save = p->i, kw;
+            if (!gdel && gal_ptime1_(p, gdur ? (void *)&del[l] : (void *)&dur[l], gdur)) { if (gdur) gdel = 1; else gdur = 1; continue; }
+            p->i = save;
+            if (!gease && gal_peasing_(p)) { gease = 1; continue; }
+            p->i = save;
+            if (!gcnt && gal_piter1_(p, &cnt[l], 0)) { gcnt = 1; continue; }
+            p->i = save;
+            if (!gdir && gal_vkwset_(p, GAL_KS_ANIMDIR, &kw)) { dir[l] = (u8)kw; gdir = 1; continue; }
+            p->i = save;
+            if (!gfill && gal_vkwset_(p, GAL_KS_ANIMFILL, &kw)) { fill[l] = (u8)kw; gfill = 1; continue; }
+            p->i = save;
+            if (!gplay && (gal_vident_(k, "running") || gal_vident_(k, "paused"))) { p->i++; gplay = 1; continue; }
+            if (!gname && gal_panimname1_(p, &name[l], 0)) { gname = 1; continue; }
+            return 0;
+        }
+        gal_ctok const *c = gal_vpeek_(p);
+        if (c && c->type == GAL_T_COMMA) p->i++;
+    }
+    gal_sval v;
+    gal_zero_(&v, (iz)sizeof(v));
+    v.kind = GAL_V_DATA;
+    v.num = (f32)nl;
+    v.p = name; gal_dpush_(p->t, o, GAL_P_ANIMATION_NAME, imp, v);
+    v.p = dur; gal_dpush_(p->t, o, GAL_P_ANIMATION_DURATION, imp, v);
+    v.p = del; gal_dpush_(p->t, o, GAL_P_ANIMATION_DELAY, imp, v);
+    v.p = cnt; gal_dpush_(p->t, o, GAL_P_ANIMATION_ITERATION_COUNT, imp, v);
+    v.p = dir; gal_dpush_(p->t, o, GAL_P_ANIMATION_DIRECTION, imp, v);
+    v.p = fill; gal_dpush_(p->t, o, GAL_P_ANIMATION_FILL_MODE, imp, v);
+    p->i = p->end;
+    return 1;
+}
+
 // background: layers separated by commas, each [image || position [/
 // size]? || repeat || attachment || box || box], the last also a color.
 static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o, b32 mask)
@@ -14746,6 +14896,7 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
     }
     case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
+    case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION: ok = gal_panimation_(p, imp, o); break;
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:
@@ -15131,6 +15282,15 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
     s->translate[0].kind = GAL_L_NONE;
+    static gal_str const noname = {"", 0};
+    static f32 const zero1 = 0, one1 = 1;
+    static u8 const z8 = 0;
+    s->animation_name = &noname; s->nanimation_name = 1;
+    s->animation_duration = &zero1; s->nanimation_duration = 1;
+    s->animation_delay = &zero1; s->nanimation_delay = 1;
+    s->animation_iteration_count = &one1; s->nanimation_iteration_count = 1;
+    s->animation_direction = &z8; s->nanimation_direction = 1;
+    s->animation_fill_mode = &z8; s->nanimation_fill_mode = 1;
     s->translate[1].kind = GAL_L_LEN;
     s->text_decoration_thickness.kind = GAL_L_AUTO;
     for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) s->border_radius[q][r].kind = GAL_L_LEN;
@@ -15640,6 +15800,10 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST:
+        *GAL_LISTP_(s, &gal_props_[prop], void) = v->p;
+        *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
+        break;
     case GAL_PT_BGREPEAT: case GAL_PT_KWLIST:
         *GAL_LISTP_(s, &gal_props_[prop], u8) = (u8 const *)v->p;
         *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
@@ -16130,7 +16294,12 @@ typedef struct gal_ruleset_ {
     gal_layer *l;  i32 nl, cl;
     gal_extprop *props; i32 nprops, cprops;   // @property rules
     gal_fontface *ff; i32 *ffcond; i32 nff, cff, cffc;   // @font-face rules and their conditions
+    struct gal_kfrule_ *kfr; i32 nkfr, ckfr;             // @keyframes rules
+    struct gal_kfblock_ *kfb; i32 nkfb, ckfb;            // their keyframe blocks
 } gal_ruleset;
+// @keyframes name { offsets { declarations } ... }
+typedef struct gal_kfrule_ { gal_str name; i32 cond, b0, nb; } gal_kfrule;
+typedef struct gal_kfblock_ { f32 *offs; i32 noffs; gal_decl *d; i32 nd; } gal_kfblock;
 
 // A style sheet of a document, before compiling.
 typedef struct {
@@ -17003,6 +17172,61 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             if (pr.inherits < 0 || (!hasinit && !(pr.syntax.len == 1 && pr.syntax.data[0] == '*'))) continue;
             *PUSH(t, C->R->props, C->R->nprops, C->R->cprops) = pr;
             continue;
+        } else if (gal_strieq_(name, S("keyframes")) || gal_strieq_(name, S("-webkit-keyframes"))) {
+            importsok = 0;
+            if (!n->hasblock) continue;
+            i32 i = pb, e2 = pe;
+            while (i < e2 && ts->t[i].type == GAL_T_WS) i++;
+            while (e2 > i && ts->t[e2-1].type == GAL_T_WS) e2--;
+            if (i + 1 != e2 || (ts->t[i].type != GAL_T_IDENT && ts->t[i].type != GAL_T_STRING)) continue;
+            gal_kfrule kr;
+            kr.name = ts->t[i].s;
+            kr.cond = cond;
+            kr.b0 = C->R->nkfb;
+            kr.nb = 0;
+            gal_cpar q;
+            gal_zero_(&q, (iz)sizeof(q));
+            q.t = t;
+            q.ts = ts;
+            gal_cparse_(&q, n->blk, n->blk + n->nblk, GAL_CP_RULES);
+            for (i32 r = 0; r < q.n; r++) {
+                gal_cssnode *kn = &q.v[r];
+                if (kn->kind != GAL_CN_QUALIFIED) continue;
+                // offsets: from, to, percentages
+                f32 *offs = 0;
+                i32 no = 0, co = 0;
+                b32 ok = 1, want = 1;
+                for (i32 a = kn->pre; a < kn->pre + kn->npre && ok; a++) {
+                    gal_ctok const *k = &ts->t[a];
+                    if (k->type == GAL_T_WS) continue;
+                    if (k->type == GAL_T_COMMA) { ok = !want; want = 1; continue; }
+                    if (!want) { ok = 0; break; }
+                    f32 v;
+                    if (gal_vident_(k, "from")) v = 0;
+                    else if (gal_vident_(k, "to")) v = 1;
+                    else if (k->type == GAL_T_PERCENTAGE && k->num >= 0 && k->num <= 100) v = (f32)(k->num / 100);
+                    else { ok = 0; break; }
+                    *PUSH(t, offs, no, co) = v;
+                    want = 0;
+                }
+                if (!ok || want || !no) continue;
+                gal_cpar dq;
+                gal_zero_(&dq, (iz)sizeof(dq));
+                dq.t = t;
+                dq.ts = ts;
+                gal_cparse_(&dq, kn->blk, kn->blk + kn->nblk, GAL_CP_DECLS);
+                gal_declv o = {0, 0, 0};
+                for (i32 z = 0; z < dq.n; z++) {
+                    if (dq.v[z].kind != GAL_CN_DECL || dq.v[z].important) continue;   // !important is ignored in keyframes
+                    gal_parsedecl_(t, C->cx, ts, &dq.v[z], &o);
+                }
+                gal_kfblock kb;
+                kb.offs = offs; kb.noffs = no; kb.d = o.v; kb.nd = o.n;
+                *PUSH(t, C->R->kfb, C->R->nkfb, C->R->ckfb) = kb;
+                kr.nb++;
+            }
+            *PUSH(t, C->R->kfr, C->R->nkfr, C->R->ckfr) = kr;
+            continue;
         } else if (gal_strieq_(name, S("font-face"))) {
             importsok = 0;
             if (!n->hasblock) continue;
@@ -17257,6 +17481,7 @@ typedef struct gal_sstate_ {
     gal_media media;
     b32 dark;
     gal_extprop *props; i32 nprops, cprops;   // registered custom properties
+    gal_kfrule const **kf; gal_kfblock const **kfb; i32 nkf, ckf, ckfb;   // @keyframes that apply, in order
 } gal_sstate;
 
 // Scratch for one worker.
@@ -17534,6 +17759,58 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     gal_fixup_(&c, root, parentdisplay, pseudo);
 }
 
+// The settled end state of CSS animations: finite ones that fill
+// forwards (or both) end on a keyframe (100%, or 0% when the last
+// iteration runs backwards); its declarations override the cascade below
+// !important, and the style is computed again. Animations later in the
+// list win. Fractional iteration counts end between keyframes: skipped.
+static void gal_animend_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_cstyle const *parent, b32 root,
+                         i32 pdisp, b32 pseudo)
+{
+    gal_sstate *st = J->st;
+    if (!st->nkf || !s->nanimation_name) return;
+    gal_decl const *over[GAL_P_COUNT];
+    b32 any = 0;
+    for (i32 q = 0; q < GAL_P_COUNT; q++) over[q] = 0;
+    for (i32 a = 0; a < s->nanimation_name; a++) {
+        gal_str nm = s->animation_name[a];
+        if (!nm.len) continue;
+        u8 fill = s->animation_fill_mode[a % s->nanimation_fill_mode];
+        f32 it = s->animation_iteration_count[a % s->nanimation_iteration_count];
+        u8 dir = s->animation_direction[a % s->nanimation_direction];
+        if (fill != GAL_ANIMFILL_FORWARDS && fill != GAL_ANIMFILL_BOTH) continue;
+        if (it < 0 || it != (f32)(i32)it || it > 1e6f) continue;
+        // the last iteration's direction
+        i32 last = it > 0 ? (i32)it - 1 : 0;
+        b32 fwd = dir == GAL_ANIMDIR_NORMAL || (dir == GAL_ANIMDIR_ALTERNATE && !(last & 1)) ||
+                  (dir == GAL_ANIMDIR_ALTERNATE_REVERSE && (last & 1));
+        f32 at = it == 0 ? (fwd ? 0.0f : 1.0f) : (fwd ? 1.0f : 0.0f);
+        i32 k = -1;
+        for (i32 q = st->nkf - 1; q >= 0 && k < 0; q--) if (gal_streq_(st->kf[q]->name, nm)) k = q;
+        if (k < 0) continue;
+        gal_kfrule const *kr = st->kf[k];
+        for (i32 b = kr->b0; b < kr->b0 + kr->nb; b++) {
+            gal_kfblock const *kb = &st->kfb[k][b];
+            b32 hit = 0;
+            for (i32 o = 0; o < kb->noffs && !hit; o++) hit = kb->offs[o] == at;
+            if (!hit) continue;
+            for (i32 q = 0; q < kb->nd; q++) {
+                i32 p = kb->d[q].prop;
+                if (p == GAL_P_CUSTOM || (p >= GAL_P_ANIMATION_NAME && p <= GAL_P_ANIMATION_FILL_MODE)) continue;
+                over[p] = &kb->d[q];
+                any = 1;
+            }
+        }
+    }
+    if (!any) return;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) {
+        if (!over[p] || (W->win[p] && W->win[p]->imp)) continue;
+        W->prev[p] = W->win[p];
+        W->win[p] = over[p];
+    }
+    gal_computeone_(J, W, e, s, parent, root, pdisp, pseudo);
+}
+
 // Style one element: match, cascade, compute; and its pseudo-elements.
 static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
 {
@@ -17644,6 +17921,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     b32 root = ei->parent < 0;
     i32 pdisp = root ? GAL_DISPLAY_BLOCK : parent->display;
     gal_computeone_(J, W, e, s, parent, root, pdisp, 0);
+    gal_animend_(J, W, e, s, parent, root, pdisp, 0);
     struct gal_ctxx *XX = d->cx->x;
     for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], 0, s);
     // pseudo-elements: ::before and ::after with content, ::marker on
@@ -17656,6 +17934,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         gal_cascade_(W, RS, W->m, nm, pk, 0, 0, 0, 0);
         gal_cstyle *ps = NEW(&W->t, 1, gal_cstyle);
         gal_computeone_(J, W, e, ps, s, 0, s->display, 1);
+        gal_animend_(J, W, e, ps, s, 0, s->display, 1);
         for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], pk, ps);
         if (pk == GAL_PSEUDO_BEFORE || pk == GAL_PSEUDO_AFTER) {
             if (ps->content_kind != GAL_CONTENT_LIST || ps->display == GAL_DISPLAY_NONE) continue;
@@ -18249,6 +18528,20 @@ static void gal_style_job_(void *arg)
         }
     }
 
+    // @keyframes that apply (a later rule of the same name wins)
+    for (i32 s0 = 0; s0 < st->nsets; s0++) {
+        gal_ruleset *R = st->sets[s0];
+        if (!R->nkfr) continue;
+        u8 *memo = NEW(t, R->nc + 1, u8);
+        for (i32 q = 0; q < R->nkfr; q++) {
+            if (!gal_condeval_(t, R, R->kfr[q].cond, m, memo)) continue;
+            i32 nk = st->nkf;
+            *PUSH(t, st->kf, st->nkf, st->ckf) = &R->kfr[q];
+            st->nkf = nk;
+            *PUSH(t, st->kfb, st->nkf, st->ckfb) = R->kfb;
+        }
+    }
+
     // @font-face rules that apply, for the host to load before matching
     {
         gal_fontface *v = 0;
@@ -18617,6 +18910,19 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             gal_outnum_(o, v[q].blur); gal_outz_(o, "px");
             if (p == GAL_P_BOX_SHADOW) { gal_outz_(o, " "); gal_outnum_(o, v[q].spread); gal_outz_(o, "px"); }
             if (v[q].inset) gal_outz_(o, " inset");
+        }
+        break;
+    }
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {
+        i32 n = *GAL_LISTN_(s, pd);
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, ", ");
+            if (pd->type == GAL_PT_STRLIST) { gal_str v = (*GAL_LISTP_(s, pd, gal_str))[q]; if (v.len) gal_outs_(o, v); else gal_outz_(o, "none"); }
+            else {
+                f32 v = (*GAL_LISTP_(s, pd, f32))[q];
+                if (pd->type == GAL_PT_ITERLIST && v < 0) gal_outz_(o, "infinite");
+                else { gal_outnum_(o, v); if (pd->type == GAL_PT_TIMELIST) gal_outz_(o, "s"); }
+            }
         }
         break;
     }
