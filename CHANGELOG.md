@@ -121,6 +121,12 @@ The first release. Everything below is new.
   without attributes take their table's `cellpadding`, and in quirks
   mode the body and cells drop default margins at their edges (lists
   and paragraphs in cells) and forms get a bottom margin.
+- Table sizing as Chromium's: automatic column widths by its guesses
+  (minimums, percentages, specified widths, maximums; a specified width
+  gives way to a narrower table), spanning cells' widths to auto columns
+  first, rowspan and table height going to rows in proportion to their
+  heights (percentage rows first, constrained rows last), and a table
+  never shorter than its rows.
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
