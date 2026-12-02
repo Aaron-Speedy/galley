@@ -558,9 +558,12 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         (void)ek;
         gal_track t;
         if (xi >= 0 && xi < ner && xi < s->grid_template_rows.n + (rrep - 1) * s->grid_template_rows.nrep) t = er[xi];
-        else if (xi >= 0 && xi < ner) { gal_zero_(&t, (iz)sizeof(t)); t.min.kind = t.max.kind = GAL_L_AUTO; }
         else {
-            i32 ai = xi >= ner ? (xi - ner) % (ar->n ? ar->n : 1) : ((xi % (ar->n ? ar->n : 1)) + (ar->n ? ar->n : 1)) % (ar->n ? ar->n : 1);
+            // implicit tracks, and explicit ones the areas add past the
+            // template list: grid-auto-rows, repeating
+            i32 an = ar->n ? ar->n : 1;
+            i32 tn = s->grid_template_rows.n + (rrep - 1) * s->grid_template_rows.nrep;
+            i32 ai = xi >= ner ? (xi - ner) % an : xi >= 0 ? (xi - tn) % an : ((xi % an) + an) % an;
             if (ar->n) t = ar->t[ai]; else { gal_zero_(&t, (iz)sizeof(t)); t.min.kind = t.max.kind = GAL_L_AUTO; }
         }
         R[k].min = t.min; R[k].max = t.max;
@@ -569,10 +572,10 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
         i32 xi = k - coff;
         gal_track t;
         if (xi >= 0 && xi < nec && xi < s->grid_template_columns.n + (crep - 1) * s->grid_template_columns.nrep) t = ec[xi];
-        else if (xi >= 0 && xi < nec) { gal_zero_(&t, (iz)sizeof(t)); t.min.kind = t.max.kind = GAL_L_AUTO; }
         else {
             i32 an = ac->n ? ac->n : 1;
-            i32 ai = xi >= nec ? (xi - nec) % an : ((xi % an) + an) % an;
+            i32 tn = s->grid_template_columns.n + (crep - 1) * s->grid_template_columns.nrep;
+            i32 ai = xi >= nec ? (xi - nec) % an : xi >= 0 ? (xi - tn) % an : ((xi % an) + an) % an;
             if (ac->n) t = ac->t[ai]; else { gal_zero_(&t, (iz)sizeof(t)); t.min.kind = t.max.kind = GAL_L_AUTO; }
         }
         C[k].min = t.min; C[k].max = t.max;
