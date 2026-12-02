@@ -1075,6 +1075,14 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
         if (s->border_style[q] == GAL_BORDERSTYLE_NONE || s->border_style[q] == GAL_BORDERSTYLE_HIDDEN) s->border_width[q] = 0;
         else s->border_width[q] = gal_snapborder_(s->border_width[q], c->m->dpr);
     }
+    // tables never take -webkit-center/-left/-right (inherited from
+    // <center> or align=): they reset to start, so their cells' text is not
+    // centered (Blink's style adjuster)
+    if ((s->text_align == GAL_TEXTALIGN_WEBKIT_CENTER || s->text_align == GAL_TEXTALIGN_WEBKIT_LEFT ||
+         s->text_align == GAL_TEXTALIGN_WEBKIT_RIGHT) && c->node > 0 && c->node < c->d->nnodes) {
+        gal_node const *nd = &c->d->nodes[c->node];
+        if (nd->type == GAL_ELEMENT && nd->ns == GAL_NS_HTML && nd->name == GAL_A_table) s->text_align = GAL_TEXTALIGN_START;
+    }
     // display: position and float blockify; flex and grid items too
     i32 d = s->display;
     if (s->position == GAL_POSITION_ABSOLUTE || s->position == GAL_POSITION_FIXED) s->float_ = GAL_FLOAT_NONE;

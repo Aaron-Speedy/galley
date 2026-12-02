@@ -1,5 +1,10 @@
 <!doctype html>
-<title>inline/text-align-center: text align center</title>
+<title>inline/text-align-center: text align center; -webkit-center (center, align=center) also centers narrower blocks</title>
 <link rel=stylesheet href=../ahem.css>
-<style>div{text-align:center;width:200px}</style>
+<style>div{text-align:center;width:200px} p{width:50px;height:5px;margin:2px 0} .m{margin-left:10px}</style>
 <div>XX XX<br>X</div>
+<center style="width:300px"><table width="50%"><tr><td>X</td></tr></table><p></p><p class=m></p><p style="margin-left:auto"></p><p style="width:400px"></p><div style="width:auto">X</div></center>
+<div align=center style="width:300px"><p></p></div>
+<div style="text-align:-webkit-right;width:300px"><p></p><p class=m></p></div>
+<div style="text-align:-webkit-right;width:300px;direction:rtl"><p></p></div>
+<div style="text-align:-webkit-left;width:300px;direction:rtl"><p></p></div>

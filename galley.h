@@ -17412,6 +17412,14 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
         if (s->border_style[q] == GAL_BORDERSTYLE_NONE || s->border_style[q] == GAL_BORDERSTYLE_HIDDEN) s->border_width[q] = 0;
         else s->border_width[q] = gal_snapborder_(s->border_width[q], c->m->dpr);
     }
+    // tables never take -webkit-center/-left/-right (inherited from
+    // <center> or align=): they reset to start, so their cells' text is not
+    // centered (Blink's style adjuster)
+    if ((s->text_align == GAL_TEXTALIGN_WEBKIT_CENTER || s->text_align == GAL_TEXTALIGN_WEBKIT_LEFT ||
+         s->text_align == GAL_TEXTALIGN_WEBKIT_RIGHT) && c->node > 0 && c->node < c->d->nnodes) {
+        gal_node const *nd = &c->d->nodes[c->node];
+        if (nd->type == GAL_ELEMENT && nd->ns == GAL_NS_HTML && nd->name == GAL_A_table) s->text_align = GAL_TEXTALIGN_START;
+    }
     // display: position and float blockify; flex and grid items too
     i32 d = s->display;
     if (s->position == GAL_POSITION_ABSOLUTE || s->position == GAL_POSITION_FIXED) s->float_ = GAL_FLOAT_NONE;
@@ -22811,6 +22819,12 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 p.k++; p.p = 0;
                 forced = 1;
                 any = 1;
+                // inline boxes closing right after the break end on this
+                // line (Blink), not with an empty fragment on the next
+                while (gal_ipos_ok_(L, b, p) && gal_iat_(L, b, p.k)->kind == GAL_II_CLOSE) {
+                    if (nopen2) nopen2--;
+                    p.k++;
+                }
                 break;
             }
             if (it->kind == GAL_II_FLOAT) {
@@ -23122,6 +23136,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     f32 cx = startx + off;
     for (i32 q = 1; q < nv; q++) fx0[q] = cx;
     i32 run0 = L->nrn, frag0 = L->nfr;
+    b32 textseen = 0;   // a word, tab or atomic inline placed so far (a <br>'s line height quirk)
     started = 0;
     i32 lastcontentrun = -1;
     f32 cend = cx;   // the end of the content placed so far (no hanging space)
@@ -23163,6 +23178,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 cx += pw;
                 r->w = cx - rx;
                 if (!(pc->kind == GAL_PK_SPACE && pc->hang)) cend = cx;
+                if (pc->kind == GAL_PK_WORD || pc->kind == GAL_PK_TAB) textseen = 1;
                 if (pc->kind == GAL_PK_TAB) r->hyphen = 2;   // (marks the run closed)
                 if (p + 1 < TX->npc && L->pc[TX->pc + p + 1].brk == GAL_BRK_HYPHEN && p + 1 == p1) r->hyphen = 1;
             }
@@ -23189,7 +23205,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 vstk[nv++] = nvb++;
             }
             cx += gal_istart_(y);
-            cend = cx;
+            if (gal_istart_(y) != 0) cend = cx;   // (an edgeless box leaves spaces before it hanging)
             continue;
         }
         if (it->kind == GAL_II_CLOSE) {
@@ -23208,12 +23224,13 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 nv--;
             }
             cx += y->margin[1];
-            cend = cx;
+            if (gal_iend_(y) != 0) cend = cx;
             continue;
         }
         if (it->kind == GAL_II_ATOMIC) {
             gal_box *y = &L->B[it->box];
             started = 1;
+            textseen = 1;
             y->x = cx + y->margin[3];
             cx += y->margin[3] + y->w + y->margin[1];
             cend = cx;
@@ -23226,8 +23243,12 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         }
         if (it->kind == GAL_II_BR) {
             gal_box *y = &L->B[it->box];
-            y->x = cx;
+            // after the content: collapsible spaces before it hang
+            y->x = y->style->ws_collapse == GAL_WSCOLLAPSE_PRESERVE ? cx : cend;
             y->w = 0;
+            // quirks: a <br> gives its box metrics when nothing came before
+            // it on the line
+            if (!textseen) vb[vstk[nv - 1]].nom = 0;
             if (natom < vcap) { atom[natom] = it->box; atomvb[natom] = vstk[nv - 1]; natom++; }
             continue;
         }
@@ -23254,6 +23275,13 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f->w = (cend > fx0[q] ? cend : fx0[q]) - fx0[q];
         f->y = v->ctop - y->padding[0] - y->border[0];
         f->h = (v->cbot - v->ctop) + y->padding[0] + y->border[0] + y->padding[2] + y->border[2];
+    }
+    // inline boxes closed on this line end at its content (collapsible
+    // spaces hanging at the end are not in them)
+    for (i32 f = frag0; f < L->nfr; f++) {
+        gal_frag *fr = &L->fr[f];
+        if (fr->x + fr->w <= cend + 0.001f || L->B[fr->box].style->ws_collapse == GAL_WSCOLLAPSE_PRESERVE) continue;
+        fr->w = cend > fr->x ? cend - fr->x : 0;
     }
     // trailing hanging spaces at the end of the line take no room; when
     // preserved (pre-wrap) they keep their width as a fragment of their own
