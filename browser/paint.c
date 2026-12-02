@@ -467,8 +467,14 @@ typedef struct {
     int vx0, vy0, vx1, vy1;   // the viewport on the canvas
 } P;
 
-static float ox_of(P *P_, int32_t b) { return (float)P_->v->ox - (P_->p->fixed[b] ? 0 : P_->v->sx) * P_->scale; }
-static float oy_of(P *P_, int32_t b) { return (float)P_->v->oy - (P_->p->fixed[b] ? 0 : P_->v->sy) * P_->scale; }
+// Device position of page point 0,0 for a box: the viewport origin, less
+// the page scroll (unless fixed), plus scrolled containers' offsets.
+static float ox_of(P *P_, int32_t b) { return (float)P_->v->ox + (P_->p->boff[b][0] - (P_->p->fixed[b] ? 0 : P_->v->sx)) * P_->scale; }
+static float oy_of(P *P_, int32_t b) { return (float)P_->v->oy + (P_->p->boff[b][1] - (P_->p->fixed[b] ? 0 : P_->v->sy)) * P_->scale; }
+// The same without the box's own scroll offsets (for clips, which are
+// already in moved coordinates).
+static float cox_of(P *P_, int32_t b) { return (float)P_->v->ox - (P_->p->fixed[b] ? 0 : P_->v->sx) * P_->scale; }
+static float coy_of(P *P_, int32_t b) { return (float)P_->v->oy - (P_->p->fixed[b] ? 0 : P_->v->sy) * P_->scale; }
 
 // Set the canvas clip for a box (its overflow clip and the viewport).
 static int clip_for(P *P_, int32_t b)
@@ -476,7 +482,7 @@ static int clip_for(P *P_, int32_t b)
     gb_canvas *c = P_->c;
     c->cx0 = P_->vx0; c->cy0 = P_->vy0; c->cx1 = P_->vx1; c->cy1 = P_->vy1;
     float const *k = P_->p->clip[b];
-    float ox = ox_of(P_, b), oy = oy_of(P_, b), s = P_->scale;
+    float ox = cox_of(P_, b), oy = coy_of(P_, b), s = P_->scale;
     if (k[0] > -1e29f) pt_clip(c, (int)floorf(ox + k[0] * s), c->cy0, c->cx1, c->cy1);
     if (k[1] > -1e29f) pt_clip(c, c->cx0, (int)floorf(oy + k[1] * s), c->cx1, c->cy1);
     if (k[2] < 1e29f) pt_clip(c, c->cx0, c->cy0, (int)ceilf(ox + k[2] * s), c->cy1);
@@ -1299,6 +1305,24 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     free(mask);
 }
 
+// A scroll container shows where it is scrolled to: a thin bar.
+static void paint_scrollbar(P *P_, int32_t b)
+{
+    gal_box const *x = &P_->d->boxes[b];
+    if ((x->flags & GAL_BF_SCROLL) && x->style && (x->style->overflow_y == GAL_OVERFLOW_AUTO || x->style->overflow_y == GAL_OVERFLOW_SCROLL)) {
+        float mx, my;
+        page_scroll_range(P_->p, b, &mx, &my);
+        if (my > .5f && clip_for(P_, b)) {
+            float bb[4], sc = P_->scale;
+            box_rect(P_, b, x->x + x->border[3], x->y + x->border[0], x->w - x->border[1] - x->border[3], x->h - x->border[0] - x->border[2], bb);
+            float vh = bb[3] - bb[1], th = maxf(vh * vh / (vh + my * sc), 12 * sc);
+            float ty = bb[1] + (vh - th) * P_->p->bscroll[b][1] / my, r[4][2];
+            for (int k = 0; k < 4; k++) r[k][0] = r[k][1] = 2 * sc;
+            pt_rrect(P_->c, bb[2] - 6 * sc, ty, bb[2] - 2 * sc, ty + th, r, 0x66000000u);
+        }
+    }
+}
+
 static void paint_context_(P *P_, int32_t b, float op, int depth)
 {
     gal_doc *d = P_->d;
@@ -1322,6 +1346,8 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     for (int k = 0; k < floats.n; k++) paint_context(P_, floats.v[k].box, op, depth + 1);
     for (int k = 0; k < inl.n; k++) paint_item(P_, &inl.v[k], op, depth);
     for (; i < pos.n; i++) paint_context(P_, pos.v[i].box, op, depth + 1);
+    paint_scrollbar(P_, b);
+    for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
     items self = {0};
     add(&self, b, 0, 0);
     paint_outlines(P_, &self, op);

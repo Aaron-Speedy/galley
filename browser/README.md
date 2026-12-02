@@ -131,8 +131,9 @@ Portions of this software are copyright The FreeType Project
 
 - No JavaScript, no forms (controls are drawn, not usable), no text
   selection or copying from the page.
-- Boxes with `overflow: auto` or `scroll` clip their content, but cannot
-  be scrolled inside.
+- Boxes with `overflow: auto` or `scroll` scroll with the wheel only (no
+  keys, no dragging); hit testing inside a scrolled box is the browser's
+  own (tree order), not Galley's painting-order gal_hit.
 - Opacity is applied per primitive, not as a group, so overlapping
   children of a translucent box show through each other.
 - Text in SVG images is not drawn (nanosvg has no text). `mask-image`

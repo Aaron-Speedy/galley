@@ -479,12 +479,33 @@ float font_width(int32_t font, float size, float scale, char const *s, ptrdiff_t
     return w;
 }
 
+// Each measuring thread keeps its own cache of widths, so Galley's
+// workers take the shared lock only for text they have not seen.
+static pthread_key_t F_tlskey;
+static pthread_once_t F_tlsonce = PTHREAD_ONCE_INIT;
+static void tls_free(void *p) { gb_map *m = p; free(m->keys); free(m->fvals); free(m); }
+static void tls_init(void) { pthread_key_create(&F_tlskey, tls_free); }
+
 void font_measure(void *ctx, int32_t font, float size, gal_str const *runs, int32_t n, float *w)
 {
     float scale = ctx ? *(float const *)ctx : 1;
-    font_lock();
-    for (int32_t i = 0; i < n; i++) w[i] = width_locked(font, size, scale, runs[i].data, runs[i].len);
-    font_unlock();
+    pthread_once(&F_tlsonce, tls_init);
+    gb_map *m = pthread_getspecific(F_tlskey);
+    if (!m) { m = gb_xalloc((ptrdiff_t)sizeof *m); pthread_setspecific(F_tlskey, m); }
+    uint32_t sz, sc;
+    memcpy(&sz, &size, 4);
+    memcpy(&sc, &scale, 4);
+    int locked = 0;
+    for (int32_t i = 0; i < n; i++) {
+        uint64_t key = gb_hash(runs[i].data, runs[i].len, ((uint64_t)(uint32_t)font << 32 | sz) ^ ((uint64_t)sc * 0x9e3779b97f4a7c15u));
+        int64_t k = map_find(m, key);
+        if (k >= 0) { w[i] = m->fvals[k]; continue; }
+        if (!locked) { font_lock(); locked = 1; }
+        w[i] = width_locked(font, size, scale, runs[i].data, runs[i].len);
+        if (m->n > 1000000) { free(m->keys); free(m->fvals); memset(m, 0, sizeof *m); }
+        map_setf(m, key, w[i]);
+    }
+    if (locked) font_unlock();
 }
 
 // ------------------------------------------------------------ rasterizing

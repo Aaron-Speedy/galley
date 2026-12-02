@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Scrolling: containers, fixed boxes, fragments</title>
+<style>
+body { margin: 10px; font: 14px/1.4 sans-serif }
+.s { height: 120px; width: 300px; overflow: auto; border: 2px solid #36c; float: left; margin-right: 12px }
+.x { white-space: nowrap; overflow-x: auto; overflow-y: hidden; height: 40px }
+.s p { margin: 4px 6px }
+.bar { position: fixed; top: 0; right: 0; background: #333; color: #fff; padding: 4px 8px }
+.tall { clear: both; height: 1200px; background: linear-gradient(#fff, #9cf) }
+</style>
+<div class=bar>fixed bar</div>
+<div class=s><p>1 first<p>2<p>3<p>4<p>5<p>6<p>7<p><a href="#end">8 link to the end</a><p>9<p>10 last</div>
+<div class="s x">a single long line that scrolls sideways rather than wrapping inside its box</div>
+<div class=tall></div>
+<p id=end>The end, reached through a fragment link.</p>

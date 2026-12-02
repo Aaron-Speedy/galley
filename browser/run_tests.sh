@@ -61,7 +61,7 @@ else bad "text-zoom2: render failed"; fi
 # 3. the browser, scripted
 rm -f "$OUT"/ui-*.png
 if $SAN --script tests/ui.script >"$OUT/ui.log" 2>&1; then
-    for s in page palette inspector find zoom-outlines source help; do
+    for s in page palette inspector find zoom-outlines source scroll fragment help; do
         if [ -f "$OUT/ui-$s.png" ]; then check "ui-$s"; else bad "ui-$s: no shot"; fi
     done
     grep -q "Boxes" "$OUT/ui.log" && ok || bad "ui: history did not return to boxes.html ($(cat "$OUT/ui.log"))"
