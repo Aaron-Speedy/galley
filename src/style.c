@@ -55,6 +55,9 @@ static char const *const gal_uacss_[] = {
     "center { text-align: -webkit-center }\n"
     "a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer }\n"
     "mark { background-color: yellow; color: black }\n"
+    // quirks mode (Chromium's quirks.css): tables do not inherit text styles
+    "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
+    " font-size: medium; font-style: normal; text-align: start }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -75,6 +78,10 @@ static char const *const gal_uacss_[] = {
     "button { padding: 1px 6px; border: 2px outset ButtonBorder; text-align: center;"
     " background-color: ButtonFace; color: ButtonText }\n"
     "input { padding: 1px 2px; border: 2px inset; background-color: Field; color: FieldText }\n"
+    "input[type=submit i], input[type=reset i], input[type=button i] { padding: 1px 6px;"
+    " border: 2px outset ButtonBorder; background-color: ButtonFace; color: ButtonText; text-align: center }\n"
+    "textarea { font-family: monospace }\n"
+    "select { background-color: Field; color: FieldText }\n"
     "textarea { background-color: Field; color: FieldText }\n"
     "input[type=checkbox i], input[type=radio i] { margin: 3px 3px 3px 4px; padding: 0; border: 0 }\n"
     "select { border: 1px solid }\n"
@@ -2254,7 +2261,7 @@ static void gal_outkw_(gal_out *o, i32 set, i32 v)
     else gal_outnum_(o, v);
 }
 
-static void gal_outtracks_(gal_doc *d, gal_out *o, gal_tracks const *T)
+static void gal_outtracks_(gal_out *o, gal_tracks const *T)
 {
     if (T->subgrid) { gal_outz_(o, "subgrid"); return; }
     if (!T->n) { gal_outz_(o, "none"); return; }
@@ -2265,7 +2272,7 @@ static void gal_outtracks_(gal_doc *d, gal_out *o, gal_tracks const *T)
             gal_outz_(o, "[");
             for (i32 k = 0; k < T->nnames[q]; k++) {
                 if (k) gal_outz_(o, " ");
-                gal_outs_(o, gal_atom_name(d, T->names[q * T->maxnames + k]));
+                gal_outs_(o, T->names[q * T->maxnames + k]);
             }
             gal_outz_(o, "] ");
         }
@@ -2464,13 +2471,13 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         else if (!s->nquotes) gal_outz_(o, "none");
         for (i32 q = 0; q < s->nquotes; q++) { if (q) gal_outz_(o, " "); gal_outz_(o, "\""); gal_outs_(o, s->quotes[q]); gal_outz_(o, "\""); }
         break;
-    case GAL_PT_TRACKS: gal_outtracks_(d, o, (gal_tracks const *)f); break;
+    case GAL_PT_TRACKS: gal_outtracks_(o, (gal_tracks const *)f); break;
     case GAL_PT_AREAS:
         if (!s->ngrid_areas) { gal_outz_(o, "none"); break; }
         for (i32 q = 0; q < s->ngrid_areas; q++) {
             gal_area const *a = &s->grid_areas[q];
             if (q) gal_outz_(o, ", ");
-            gal_outs_(o, gal_atom_name(d, a->name));
+            gal_outs_(o, a->name);
             gal_outz_(o, " ");
             gal_outnum_(o, a->row0); gal_outz_(o, "/"); gal_outnum_(o, a->col0); gal_outz_(o, "/");
             gal_outnum_(o, a->row1); gal_outz_(o, "/"); gal_outnum_(o, a->col1);
@@ -2482,9 +2489,9 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         if (g->kind == GAL_GRIDLINE_AUTO) { gal_outz_(o, "auto"); break; }
         if (g->kind == GAL_GRIDLINE_SPAN) gal_outz_(o, "span ");
         if (g->n) gal_outnum_(o, g->n);
-        if (g->name) {
+        if (g->name.len) {
             if (g->n) gal_outz_(o, " ");
-            if (g->name > 0) gal_outs_(o, gal_atom_name(d, g->name)); else gal_outz_(o, "?");
+            gal_outs_(o, g->name);
         }
         break;
     }

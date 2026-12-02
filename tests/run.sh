@@ -6,7 +6,7 @@
 #     tests/run.sh quick    gcc -O2 only, no sanitizers, no fuzz replay
 #
 # The matrix:
-#   - compilers gcc, clang and avcc (avcc with -DGALLEY_SETJMP), each at
+#   - compilers gcc, clang and avcc, each at
 #     -O0 and -O2, with -Wall -Wextra -pedantic -Werror as C99;
 #   - clang with AddressSanitizer and UndefinedBehaviorSanitizer;
 #   - ThreadSanitizer for the threads test;
@@ -71,7 +71,6 @@ fi
 for cfg in $configs; do
     cc=${cfg%%:*}; rest=${cfg#*:}; tag=${rest%%:*}; opt=${rest#*:}
     flags="$WARN $opt -g"
-    [ "$cc" = avcc ] && flags="-std=c99 $opt -DGALLEY_SETJMP"
     echo "== $tag"
     impl $cc $tag "$flags" || continue
     for t in $tests; do

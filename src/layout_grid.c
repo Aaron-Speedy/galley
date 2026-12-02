@@ -20,19 +20,18 @@ typedef struct {
 
 // A line name's numbers in one axis: the explicit lines with that name
 // (1-based), from the track list's names and the areas' -start/-end.
-static i32 gal_gridnamed_(gal_doc *d, gal_tracks const *T, gal_area const *A, i32 na, b32 rows,
-                          gal_atom name, i32 nth, i32 nlines, b32 *found)
+static i32 gal_gridnamed_(gal_tracks const *T, gal_area const *A, i32 na, b32 rows,
+                          gal_str nm, i32 nth, i32 nlines, b32 *found)
 {
     // collect matching lines in order
     i32 lines[256], n = 0;
-    gal_str nm = gal_atom_name(d, name);
     for (i32 l = 0; l < nlines && n < 256; l++) {
         b32 m = 0;
         if (T->maxnames && l <= T->n && (T->rep < 0 || !T->autorep)) {
-            for (i32 k = 0; k < T->nnames[l] && !m; k++) m = T->names[l * T->maxnames + k] == name;
+            for (i32 k = 0; k < T->nnames[l] && !m; k++) m = gal_streq_(T->names[l * T->maxnames + k], nm);
         }
         for (i32 q = 0; q < na && !m; q++) {
-            gal_str an = gal_atom_name(d, A[q].name);
+            gal_str an = A[q].name;
             // name-start / name-end
             if (nm.len == an.len + 6 && gal_streq_((gal_str){nm.data, an.len}, an) && gal_streq_((gal_str){nm.data + an.len, 6}, S("-start")))
                 m = (rows ? A[q].row0 : A[q].col0) == l + 1;
@@ -54,6 +53,7 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
                              gal_gridline const *gs, gal_gridline const *ge, i32 nlines,
                              i32 *s, i32 *e, b32 *autopos, i32 *span)
 {
+    (void)d;
     *autopos = 0;
     *span = 1;
     i32 a = 0, b = 0;
@@ -64,27 +64,24 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
         gal_gridline const *g = side ? ge : gs;
         if (g->kind == GAL_GRIDLINE_LINE) {
             i32 v;
-            if (g->name) {
+            if (g->name.len) {
                 b32 f;
-                gal_str nm = gal_atom_name(d, g->name);
+                gal_str nm = g->name;
                 i32 nth = g->n ? g->n : 1;
-                v = 0;
-                f = 0;
-                if (g->name > 0) v = gal_gridnamed_(d, T, A, na, rows, g->name, nth, nlines, &f);
-                if (!f && !g->n && g->name > 0) {
-                    // try name-start or name-end (areas)
-                    char buf[256];
-                    if (nm.len < 240) {
+                v = gal_gridnamed_(T, A, na, rows, nm, nth, nlines, &f);
+                if (!f && !g->n) {
+                    // an area's own name: its start or end line
+                    for (i32 q = 0; q < na && !f; q++) {
+                        if (gal_streq_(A[q].name, nm)) { v = rows ? (side ? A[q].row1 : A[q].row0) : (side ? A[q].col1 : A[q].col0); f = 1; }
+                    }
+                    // or lines named name-start / name-end
+                    if (!f && nm.len < 240) {
+                        char buf[256];
                         gal_cpy_(buf, nm.data, nm.len);
                         gal_str suf = side ? S("-end") : S("-start");
                         gal_cpy_(buf + nm.len, suf.data, suf.len);
                         gal_str full = {buf, nm.len + suf.len};
-                        gal_atom fa = gal_atom_find(d, full);
-                        // areas are not atoms: look the area up by its name
-                        for (i32 q = 0; q < na && !f; q++) {
-                            if (A[q].name == g->name) { v = rows ? (side ? A[q].row1 : A[q].row0) : (side ? A[q].col1 : A[q].col0); f = 1; }
-                        }
-                        if (!f && fa) v = gal_gridnamed_(d, T, A, na, rows, fa, 1, nlines, &f);
+                        v = gal_gridnamed_(T, A, na, rows, full, 1, nlines, &f);
                     }
                 }
                 if (!f) v = nlines + nth;   // an unknown name: an implicit line past the end

@@ -41,15 +41,19 @@ Galley is tagged `v1.0.0` only when every item is done. Progress:
       `bench/history.tsv`.
 
 ### Quality
-- [x] Focused Chromium corpus: block, inline, float, table 100%;
-      flex, grid, position 97-98%; misses explained below.
-- [ ] WPT pages: grid (35% of pages), flexbox (38%), sizing (14%) are
-      known gaps; fix the general ones, list the rest.
+- [x] Focused Chromium corpus: block, inline, float, table, flex, grid
+      100%; position 97%; misses explained below.
+- [x] WPT pages: the general gaps fixed (flexbox elements 69% to 96%,
+      grid 60% to 62%, sizing 44% to 47%); the rest listed below.
 
 ### The browser (browser/, same repository and version)
-- [ ] Builds and runs its headless tests from `tests/run.sh`.
-- [ ] Merged into master at a milestone.
-- [ ] Real-page mismatches it finds triaged as Galley issues.
+- [x] Builds and runs its headless tests from `tests/run.sh`.
+- [x] Merged into master at its milestones.
+- [x] Real-page mismatches it finds are fixed in Galley: 12 reported, 11
+      fixed and one intended (the marker glyph comes from the host's
+      fallback). Every layout and style fix has a page or style test.
+- [ ] Its own 1.0 checklist: `browser/STATUS.md` (and
+      `browser/CHANGELOG.md`).
 
 ### License
 - [x] The Unlicense (LICENSE), notice in galley.h, THIRD-PARTY.md for
@@ -195,9 +199,9 @@ so far.
 
 ## Notes for anvil (avcc)
 
-- avcc rejects `__builtin_setjmp` / `__builtin_longjmp` while defining
-  `__GNUC__` (reported to the coordinator with a minimal case). Galley's
-  fast build loop uses `avcc -DGALLEY_SETJMP`, which switches unwinding to
-  `<setjmp.h>`. With that, avcc and gcc builds give byte-identical layout
-  output on the whole corpus and identical suite results.
-- avcc defines no macro of its own (`__AVCC__` or similar).
+- avcc 1.0 rejected `__builtin_setjmp` / `__builtin_longjmp` while
+  defining `__GNUC__`. It was reported with a minimal case, and Galley's
+  avcc builds used `-DGALLEY_SETJMP` (`<setjmp.h>`) meanwhile. avcc 1.1
+  fixes it. The runner builds with avcc and no workaround, and
+  `tests/ext.c` checks out-of-memory unwinding with every compiler. avcc
+  and gcc give byte-identical layout output on the whole corpus.

@@ -34,6 +34,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(READ_WRITE, "read-write") X(PLACEHOLDER_SHOWN, "placeholder-shown") \
     X(DEFAULT, "default") X(INDETERMINATE, "indeterminate") X(LANG, "lang") \
     X(DIR, "dir") X(SCOPE, "scope") X(DEFINED, "defined") X(HOVER, "hover") \
+    X(INTERNAL_QUIRKS, "-internal-quirks") \
     X(ACTIVE, "active") X(FOCUS, "focus") X(FOCUS_VISIBLE, "focus-visible") \
     X(FOCUS_WITHIN, "focus-within") X(TARGET, "target") X(OPEN, "open") \
     X(POPOVER_OPEN, "popover-open") X(MODAL, "modal") X(FULLSCREEN, "fullscreen") \
@@ -324,6 +325,9 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             for (i32 q = 0; q < countof(gal_pcnames_); q++) {
                 if (gal_strieq_(name, gal_pcnames_[q])) { pc = q; break; }
             }
+            // :-internal-quirks (the document is in quirks mode) is for the
+            // user-agent sheet only
+            if (pc == GAL_PC_INTERNAL_QUIRKS && p->d) pc = -1;
             if (pc < 0 && (gal_strieq_(name, S("matches")) || gal_strieq_(name, S("-webkit-any")))) pc = GAL_PC_IS;
             if (pc < 0) {
                 // an extension's pseudo-class?
@@ -705,6 +709,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     gal_node const *n = gal_enode_(d, e);
     b32 html = n->ns == GAL_NS_HTML;
     switch (s->op) {
+    case GAL_PC_INTERNAL_QUIRKS: return d->mode == GAL_QUIRKS;
     case GAL_PC_ROOT: return E[e].parent < 0 && d->nodes[d->elems[e]].parent == 0;
     case GAL_PC_SCOPE: return m->scope < 0 ? (E[e].parent < 0) : e == m->scope;
     case GAL_PC_EMPTY: {

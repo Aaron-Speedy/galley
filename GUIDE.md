@@ -48,7 +48,9 @@ Every callback is optional; `ctx` in `gal_host` is passed to each.
 - `metrics(ctx, font, size, &m)`: ascent and descent (both positive),
   line gap, x-height, cap height, the advance of "0" and of U+6C34. Line
   heights come from these (`line-height: normal` is ascent + descent +
-  line gap). Called from style workers (for `ex` and `ch` units) and
+  line gap). `avgchar` and `maxchar` (the font's OS/2 average character
+  width and its widest character) size text fields as browsers do;
+  leave them 0 to use the "0" advance and no extra. Called from style workers (for `ex` and `ch` units) and
   during layout.
 - `font(ctx, &req)`: font matching, from `font-family` (in order, with
   generic families), weight, style and stretch, to a handle of the

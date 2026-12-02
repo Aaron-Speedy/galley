@@ -35,6 +35,8 @@ typedef struct {
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
     f32 cminc, cmaxc;        // min- and max-content of the content alone (ignoring width)
+    f32 ctlbase;             // form controls with text: baseline from the content box top
+                             // (-2: at the border box bottom, checkboxes; -1: none)
     u8  hasintr;
     u8  ifc;                 // a block container with inline content
     u8  replaced;
@@ -90,6 +92,7 @@ static gal_box *gal_bnew_(gal_L *L, i32 node, i32 kind, gal_cstyle const *s, i32
     gal_box *x = PUSH(L->t, L->B, L->nb, L->cbx);
     GROW(L->t, L->X, L->cxx, L->nb);
     gal_zero_(&L->X[b], (iz)sizeof(gal_lb));
+    L->X[b].ctlbase = -1;
     x->node = node;
     x->kind = (u8)kind;
     x->style = s;
@@ -195,6 +198,40 @@ static f32 gal_attrlen_(gal_doc *d, i32 node, gal_atom a)
     return (f32)x;
 }
 
+// The text of an element (its text children, white space collapsed), or
+// its attribute alt when present.
+static gal_str gal_ctltext_(gal_L *L, i32 node, gal_atom alt)
+{
+    gal_doc *d = L->d;
+    gal_str a = gal_attr_get(d, node, alt);
+    if (a.data) return a;
+    gal_buf b = {0, 0, 0};
+    b32 sp = 1;
+    for (i32 c = d->nodes[node].first; c; c = d->nodes[c].next) {
+        if (d->nodes[c].type != GAL_TEXT) continue;
+        gal_str t = d->nodes[c].text;
+        for (iz i = 0; i < t.len; i++) {
+            u8 ch = (u8)t.data[i];
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f') { if (!sp) gal_bputc_(L->t, &b, ' '); sp = 1; }
+            else { gal_bputc_(L->t, &b, (char)ch); sp = 0; }
+        }
+    }
+    gal_str r = {b.data ? b.data : "", b.len};
+    if (r.len && r.data[r.len - 1] == ' ') r.len--;
+    return r;
+}
+
+static void gal_hostmeasure_(gal_ctx *cx, i32 font, f32 size, gal_str const *runs, i32 n, f32 *w);
+
+// The width of a control's text in its font.
+static f32 gal_ctltextw_(gal_L *L, gal_box const *x, gal_str s)
+{
+    if (!s.len) return 0;
+    f32 w = 0;
+    gal_hostmeasure_(L->cx, x->style->font, x->style->font_size, &s, 1, &w);
+    return w;
+}
+
 // Intrinsic size of a replaced element.
 static void gal_replacedsize_(gal_L *L, i32 b)
 {
@@ -225,22 +262,55 @@ static void gal_replacedsize_(gal_L *L, i32 b)
         // form controls: their size from their font, roughly as browsers
         f32 fs = x->style->font_size;
         gal_metrics fm;
+        gal_zero_(&fm, (iz)sizeof(fm));
         gal_hostmetrics_(L->cx, x->style->font, fs, &fm);
         f32 lh = fm.ascent + fm.descent + fm.linegap;
+        f32 avg = fm.avgchar > 0 ? fm.avgchar : fm.zero;
+        // text sits centred in one line of the content box
+        L->X[b].ctlbase = -1;
         if (a == GAL_A_textarea) {
-            // cols (20) characters by rows (2) lines
+            // cols (20) average characters and a scrollbar, by rows (2) lines
             i32 cols = gal_posattr_(d, node, GAL_A_cols, 20), rows = gal_posattr_(d, node, GAL_A_rows, 2);
-            w = fm.zero * (f32)cols; h = lh * (f32)rows;
+            w = (f32)gal_ceil_(avg * (f32)cols) + 15;
+            h = lh * (f32)rows;
+            // (a scroll container: its baseline is its bottom margin edge)
         }
         else if (a == GAL_A_meter) { w = 80; h = 16; }
         else if (a == GAL_A_progress) { w = 160; h = 16; }
-        else {
+        else if (a == GAL_A_select) {
+            // the widest option's text, and room for the arrow
+            f32 mx = 0;
+            for (i32 o = d->nodes[node].first; o; o = d->nodes[o].next) {
+                gal_node const *on = &d->nodes[o];
+                if (on->type != GAL_ELEMENT) continue;
+                i32 lo = o, hi = o;
+                if (on->name == GAL_A_optgroup) { lo = on->first; hi = 0; }
+                for (i32 q = lo; q; q = q == hi ? 0 : d->nodes[q].next) {
+                    if (d->nodes[q].type != GAL_ELEMENT || d->nodes[q].name != GAL_A_option) { if (q == hi) break; continue; }
+                    f32 tw = gal_ctltextw_(L, x, gal_ctltext_(L, q, GAL_A_label));
+                    if (tw > mx) mx = tw;
+                    if (q == hi) break;
+                }
+            }
+            w = (f32)gal_ceil_(mx) + 20;
+            h = lh + 2;
+            L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
+        } else {
             gal_str ty = gal_attr_get(d, node, GAL_A_type);
-            if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; }
-            else {
-                // size (20) characters of the font's "0", one line high
-                w = fm.zero * (f32)gal_posattr_(d, node, GAL_A_size, 20);
+            if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; L->X[b].ctlbase = -2; }
+            else if (gal_strieq_(ty, S("submit")) || gal_strieq_(ty, S("reset")) || gal_strieq_(ty, S("button"))) {
+                // a push button: its value (or the default label)
+                gal_str v = gal_attr_get(d, node, GAL_A_value);
+                if (!v.data) v = gal_strieq_(ty, S("submit")) ? S("Submit") : gal_strieq_(ty, S("reset")) ? S("Reset") : S("");
+                w = gal_ctltextw_(L, x, v);
                 h = lh;
+                L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
+            } else {
+                // size (20) average characters, one line high
+                f32 extra = fm.maxchar > avg ? (f32)gal_floor_(fm.maxchar + 0.5f) - avg : 0;
+                w = (f32)gal_ceil_(avg * (f32)gal_posattr_(d, node, GAL_A_size, 20)) + extra;
+                h = lh;
+                L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
             }
         }
     } else if (a == GAL_A_audio) {

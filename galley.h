@@ -198,6 +198,12 @@ typedef struct {
     float zero;              // advance of "0" (ch unit)
     float ideo;              // advance of U+6C34 (ic unit)
     float underline;         // not used in layout; for the host's renderer
+    // sizes of text fields (input size=, textarea cols=), as browsers take
+    // them: the font's average character width (OS/2 xAvgCharWidth; 0:
+    // use zero) and its widest character (single-line fields add
+    // maxchar - avgchar, as Chromium does for fonts with a valid average;
+    // 0: add nothing)
+    float avgchar, maxchar;
 } gal_metrics;
 
 // Break opportunities for line breaking, one class per byte of text (the
@@ -1158,12 +1164,13 @@ enum { GAL_KWS_CURSOR(GAL_KWENUM_) };
 // Grid track sizes: min and max sizing functions (for a plain size, both
 // the same; fit-content(x) is min auto, max fit-content with arg).
 typedef struct { gal_len min, max; } gal_track;
-// A track list (grid-template-rows/columns, grid-auto-*). Line names are
-// atoms of the document. A repeat(auto-fill|auto-fit, ...) is stored as
+// A track list (grid-template-rows/columns, grid-auto-*). Line names
+// (and area names below) are the custom identifiers as written, compared
+// case-sensitively. A repeat(auto-fill|auto-fit, ...) is stored as
 // the tracks [rep, rep+nrep) with autorep set; layout repeats them.
 typedef struct {
     gal_track const *t;      int32_t n;
-    gal_atom  const *names;  // names[k*maxnames ..]: names of line k
+    gal_str   const *names;  // names[k*maxnames ..]: names of line k
     int32_t   const *nnames; // count of names per line (n+1 lines)
     int32_t   maxnames;
     int32_t   rep, nrep;
@@ -1171,10 +1178,10 @@ typedef struct {
     int32_t   subgrid;
 } gal_tracks;
 // grid-template-areas, resolved to rectangles (lines are 1-based).
-typedef struct { gal_atom name; int32_t row0, col0, row1, col1; } gal_area;
+typedef struct { gal_str name; int32_t row0, col0, row1, col1; } gal_area;
 // A grid placement (grid-row-start and the like).
 enum { GAL_GRIDLINE_AUTO, GAL_GRIDLINE_LINE, GAL_GRIDLINE_SPAN };
-typedef struct { int32_t kind, n; gal_atom name; } gal_gridline;
+typedef struct { int32_t kind, n; gal_str name; } gal_gridline;   // name.len 0: none
 
 // Generated content items ("content" and list markers).
 enum {
@@ -10484,6 +10491,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(READ_WRITE, "read-write") X(PLACEHOLDER_SHOWN, "placeholder-shown") \
     X(DEFAULT, "default") X(INDETERMINATE, "indeterminate") X(LANG, "lang") \
     X(DIR, "dir") X(SCOPE, "scope") X(DEFINED, "defined") X(HOVER, "hover") \
+    X(INTERNAL_QUIRKS, "-internal-quirks") \
     X(ACTIVE, "active") X(FOCUS, "focus") X(FOCUS_VISIBLE, "focus-visible") \
     X(FOCUS_WITHIN, "focus-within") X(TARGET, "target") X(OPEN, "open") \
     X(POPOVER_OPEN, "popover-open") X(MODAL, "modal") X(FULLSCREEN, "fullscreen") \
@@ -10774,6 +10782,9 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             for (i32 q = 0; q < countof(gal_pcnames_); q++) {
                 if (gal_strieq_(name, gal_pcnames_[q])) { pc = q; break; }
             }
+            // :-internal-quirks (the document is in quirks mode) is for the
+            // user-agent sheet only
+            if (pc == GAL_PC_INTERNAL_QUIRKS && p->d) pc = -1;
             if (pc < 0 && (gal_strieq_(name, S("matches")) || gal_strieq_(name, S("-webkit-any")))) pc = GAL_PC_IS;
             if (pc < 0) {
                 // an extension's pseudo-class?
@@ -11155,6 +11166,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     gal_node const *n = gal_enode_(d, e);
     b32 html = n->ns == GAL_NS_HTML;
     switch (s->op) {
+    case GAL_PC_INTERNAL_QUIRKS: return d->mode == GAL_QUIRKS;
     case GAL_PC_ROOT: return E[e].parent < 0 && d->nodes[d->elems[e]].parent == 0;
     case GAL_PC_SCOPE: return m->scope < 0 ? (E[e].parent < 0) : e == m->scope;
     case GAL_PC_EMPTY: {
@@ -14429,6 +14441,8 @@ static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
     m->zero = size;
     m->ideo = size;
     m->underline = size * 0.1f;
+    m->avgchar = size * 0.982f;   // Ahem's OS/2 xAvgCharWidth (982/1000)
+    m->maxchar = 0;
 }
 
 // Fill the relative unit r of c->u (font-relative ones need metrics).
@@ -14821,14 +14835,6 @@ static b32 gal_varresolve_(gal_cc *c, gal_cvars *V, gal_customs const *inh, gal_
 
 // ---- computing one property from a declaration ----
 
-static gal_atom gal_ccatom_(gal_cc *c, gal_str s)
-{
-    // names used by grid lines and areas: atoms of the document, found
-    // without making new ones (an unknown name can never match a line)
-    gal_atom a = gal_atom_find2_(c->d->cx, c->d->x, s);
-    return a ? a : -1 - (gal_atom)(gal_hash_(s) & 0x3fffffff);
-}
-
 static void gal_cctracks_(gal_cc *c, gal_stracks const *S, gal_tracks *T)
 {
     gal_zero_(T, (iz)sizeof(*T));
@@ -14854,12 +14860,12 @@ static void gal_cctracks_(gal_cc *c, gal_stracks const *S, gal_tracks *T)
             i32 l = S->nameline[q];
             if (l >= 0 && l <= S->n && ++cnt[l] > mx) mx = cnt[l];
         }
-        gal_atom *names = NEW(c->t, (S->n + 1) * mx, gal_atom);
+        gal_str *names = NEW(c->t, (S->n + 1) * mx, gal_str);
         i32 *fill = NEW(c->t, S->n + 1, i32);
         for (i32 q = 0; q < S->nnames; q++) {
             i32 l = S->nameline[q];
             if (l < 0 || l > S->n) continue;
-            names[l * mx + fill[l]++] = gal_ccatom_(c, S->names[q]);
+            names[l * mx + fill[l]++] = S->names[q];
         }
         T->names = names;
         T->nnames = cnt;
@@ -14887,7 +14893,7 @@ static void gal_ccareas_(gal_cc *c, gal_sareas const *A)
             if (r > r1) r1 = r;
             if (cc > c1) c1 = cc;
         }
-        v[k].name = gal_ccatom_(c, A->cells[a]);
+        v[k].name = A->cells[a];
         v[k].row0 = r0 + 1; v[k].col0 = c0 + 1; v[k].row1 = r1 + 2; v[k].col1 = c1 + 2;
         k++;
     }
@@ -15044,7 +15050,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         gal_gridline *o = (gal_gridline *)f;
         o->kind = g->kind;
         o->n = g->n;
-        o->name = g->name.len ? gal_ccatom_(c, g->name) : 0;
+        o->name = g->name;
         break;
     }
     case GAL_PT_BSPACING: {
@@ -15482,6 +15488,9 @@ static char const *const gal_uacss_[] = {
     "center { text-align: -webkit-center }\n"
     "a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer }\n"
     "mark { background-color: yellow; color: black }\n"
+    // quirks mode (Chromium's quirks.css): tables do not inherit text styles
+    "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
+    " font-size: medium; font-style: normal; text-align: start }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -15502,6 +15511,10 @@ static char const *const gal_uacss_[] = {
     "button { padding: 1px 6px; border: 2px outset ButtonBorder; text-align: center;"
     " background-color: ButtonFace; color: ButtonText }\n"
     "input { padding: 1px 2px; border: 2px inset; background-color: Field; color: FieldText }\n"
+    "input[type=submit i], input[type=reset i], input[type=button i] { padding: 1px 6px;"
+    " border: 2px outset ButtonBorder; background-color: ButtonFace; color: ButtonText; text-align: center }\n"
+    "textarea { font-family: monospace }\n"
+    "select { background-color: Field; color: FieldText }\n"
     "textarea { background-color: Field; color: FieldText }\n"
     "input[type=checkbox i], input[type=radio i] { margin: 3px 3px 3px 4px; padding: 0; border: 0 }\n"
     "select { border: 1px solid }\n"
@@ -17681,7 +17694,7 @@ static void gal_outkw_(gal_out *o, i32 set, i32 v)
     else gal_outnum_(o, v);
 }
 
-static void gal_outtracks_(gal_doc *d, gal_out *o, gal_tracks const *T)
+static void gal_outtracks_(gal_out *o, gal_tracks const *T)
 {
     if (T->subgrid) { gal_outz_(o, "subgrid"); return; }
     if (!T->n) { gal_outz_(o, "none"); return; }
@@ -17692,7 +17705,7 @@ static void gal_outtracks_(gal_doc *d, gal_out *o, gal_tracks const *T)
             gal_outz_(o, "[");
             for (i32 k = 0; k < T->nnames[q]; k++) {
                 if (k) gal_outz_(o, " ");
-                gal_outs_(o, gal_atom_name(d, T->names[q * T->maxnames + k]));
+                gal_outs_(o, T->names[q * T->maxnames + k]);
             }
             gal_outz_(o, "] ");
         }
@@ -17891,13 +17904,13 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         else if (!s->nquotes) gal_outz_(o, "none");
         for (i32 q = 0; q < s->nquotes; q++) { if (q) gal_outz_(o, " "); gal_outz_(o, "\""); gal_outs_(o, s->quotes[q]); gal_outz_(o, "\""); }
         break;
-    case GAL_PT_TRACKS: gal_outtracks_(d, o, (gal_tracks const *)f); break;
+    case GAL_PT_TRACKS: gal_outtracks_(o, (gal_tracks const *)f); break;
     case GAL_PT_AREAS:
         if (!s->ngrid_areas) { gal_outz_(o, "none"); break; }
         for (i32 q = 0; q < s->ngrid_areas; q++) {
             gal_area const *a = &s->grid_areas[q];
             if (q) gal_outz_(o, ", ");
-            gal_outs_(o, gal_atom_name(d, a->name));
+            gal_outs_(o, a->name);
             gal_outz_(o, " ");
             gal_outnum_(o, a->row0); gal_outz_(o, "/"); gal_outnum_(o, a->col0); gal_outz_(o, "/");
             gal_outnum_(o, a->row1); gal_outz_(o, "/"); gal_outnum_(o, a->col1);
@@ -17909,9 +17922,9 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         if (g->kind == GAL_GRIDLINE_AUTO) { gal_outz_(o, "auto"); break; }
         if (g->kind == GAL_GRIDLINE_SPAN) gal_outz_(o, "span ");
         if (g->n) gal_outnum_(o, g->n);
-        if (g->name) {
+        if (g->name.len) {
             if (g->n) gal_outz_(o, " ");
-            if (g->name > 0) gal_outs_(o, gal_atom_name(d, g->name)); else gal_outz_(o, "?");
+            gal_outs_(o, g->name);
         }
         break;
     }
@@ -17999,6 +18012,8 @@ typedef struct {
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
     f32 cminc, cmaxc;        // min- and max-content of the content alone (ignoring width)
+    f32 ctlbase;             // form controls with text: baseline from the content box top
+                             // (-2: at the border box bottom, checkboxes; -1: none)
     u8  hasintr;
     u8  ifc;                 // a block container with inline content
     u8  replaced;
@@ -18054,6 +18069,7 @@ static gal_box *gal_bnew_(gal_L *L, i32 node, i32 kind, gal_cstyle const *s, i32
     gal_box *x = PUSH(L->t, L->B, L->nb, L->cbx);
     GROW(L->t, L->X, L->cxx, L->nb);
     gal_zero_(&L->X[b], (iz)sizeof(gal_lb));
+    L->X[b].ctlbase = -1;
     x->node = node;
     x->kind = (u8)kind;
     x->style = s;
@@ -18159,6 +18175,40 @@ static f32 gal_attrlen_(gal_doc *d, i32 node, gal_atom a)
     return (f32)x;
 }
 
+// The text of an element (its text children, white space collapsed), or
+// its attribute alt when present.
+static gal_str gal_ctltext_(gal_L *L, i32 node, gal_atom alt)
+{
+    gal_doc *d = L->d;
+    gal_str a = gal_attr_get(d, node, alt);
+    if (a.data) return a;
+    gal_buf b = {0, 0, 0};
+    b32 sp = 1;
+    for (i32 c = d->nodes[node].first; c; c = d->nodes[c].next) {
+        if (d->nodes[c].type != GAL_TEXT) continue;
+        gal_str t = d->nodes[c].text;
+        for (iz i = 0; i < t.len; i++) {
+            u8 ch = (u8)t.data[i];
+            if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f') { if (!sp) gal_bputc_(L->t, &b, ' '); sp = 1; }
+            else { gal_bputc_(L->t, &b, (char)ch); sp = 0; }
+        }
+    }
+    gal_str r = {b.data ? b.data : "", b.len};
+    if (r.len && r.data[r.len - 1] == ' ') r.len--;
+    return r;
+}
+
+static void gal_hostmeasure_(gal_ctx *cx, i32 font, f32 size, gal_str const *runs, i32 n, f32 *w);
+
+// The width of a control's text in its font.
+static f32 gal_ctltextw_(gal_L *L, gal_box const *x, gal_str s)
+{
+    if (!s.len) return 0;
+    f32 w = 0;
+    gal_hostmeasure_(L->cx, x->style->font, x->style->font_size, &s, 1, &w);
+    return w;
+}
+
 // Intrinsic size of a replaced element.
 static void gal_replacedsize_(gal_L *L, i32 b)
 {
@@ -18189,22 +18239,55 @@ static void gal_replacedsize_(gal_L *L, i32 b)
         // form controls: their size from their font, roughly as browsers
         f32 fs = x->style->font_size;
         gal_metrics fm;
+        gal_zero_(&fm, (iz)sizeof(fm));
         gal_hostmetrics_(L->cx, x->style->font, fs, &fm);
         f32 lh = fm.ascent + fm.descent + fm.linegap;
+        f32 avg = fm.avgchar > 0 ? fm.avgchar : fm.zero;
+        // text sits centred in one line of the content box
+        L->X[b].ctlbase = -1;
         if (a == GAL_A_textarea) {
-            // cols (20) characters by rows (2) lines
+            // cols (20) average characters and a scrollbar, by rows (2) lines
             i32 cols = gal_posattr_(d, node, GAL_A_cols, 20), rows = gal_posattr_(d, node, GAL_A_rows, 2);
-            w = fm.zero * (f32)cols; h = lh * (f32)rows;
+            w = (f32)gal_ceil_(avg * (f32)cols) + 15;
+            h = lh * (f32)rows;
+            // (a scroll container: its baseline is its bottom margin edge)
         }
         else if (a == GAL_A_meter) { w = 80; h = 16; }
         else if (a == GAL_A_progress) { w = 160; h = 16; }
-        else {
+        else if (a == GAL_A_select) {
+            // the widest option's text, and room for the arrow
+            f32 mx = 0;
+            for (i32 o = d->nodes[node].first; o; o = d->nodes[o].next) {
+                gal_node const *on = &d->nodes[o];
+                if (on->type != GAL_ELEMENT) continue;
+                i32 lo = o, hi = o;
+                if (on->name == GAL_A_optgroup) { lo = on->first; hi = 0; }
+                for (i32 q = lo; q; q = q == hi ? 0 : d->nodes[q].next) {
+                    if (d->nodes[q].type != GAL_ELEMENT || d->nodes[q].name != GAL_A_option) { if (q == hi) break; continue; }
+                    f32 tw = gal_ctltextw_(L, x, gal_ctltext_(L, q, GAL_A_label));
+                    if (tw > mx) mx = tw;
+                    if (q == hi) break;
+                }
+            }
+            w = (f32)gal_ceil_(mx) + 20;
+            h = lh + 2;
+            L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
+        } else {
             gal_str ty = gal_attr_get(d, node, GAL_A_type);
-            if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; }
-            else {
-                // size (20) characters of the font's "0", one line high
-                w = fm.zero * (f32)gal_posattr_(d, node, GAL_A_size, 20);
+            if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; L->X[b].ctlbase = -2; }
+            else if (gal_strieq_(ty, S("submit")) || gal_strieq_(ty, S("reset")) || gal_strieq_(ty, S("button"))) {
+                // a push button: its value (or the default label)
+                gal_str v = gal_attr_get(d, node, GAL_A_value);
+                if (!v.data) v = gal_strieq_(ty, S("submit")) ? S("Submit") : gal_strieq_(ty, S("reset")) ? S("Reset") : S("");
+                w = gal_ctltextw_(L, x, v);
                 h = lh;
+                L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
+            } else {
+                // size (20) average characters, one line high
+                f32 extra = fm.maxchar > avg ? (f32)gal_floor_(fm.maxchar + 0.5f) - avg : 0;
+                w = (f32)gal_ceil_(avg * (f32)gal_posattr_(d, node, GAL_A_size, 20)) + extra;
+                h = lh;
+                L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
             }
         }
     } else if (a == GAL_A_audio) {
@@ -19386,6 +19469,11 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             gal_box *y = &L->B[it->box];
             gal_edges_(y, cw);
             y->frag = -1;
+        } else if (it->kind == GAL_II_FLOAT) {
+            // floats are laid out and placed afresh in every layout of the
+            // context (flex and grid lay their items out more than once)
+            L->X[it->box].hasintr &= (u8)~12;
+            L->B[it->box].w = L->B[it->box].h = 0;
         }
     }
     // the open inline boxes at each line's start, and a copy for breaking;
@@ -20023,7 +20111,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f32 asc;
         gal_lb *YX = &L->X[atom[q]];
         b32 hasbase = y->kind == GAL_BOX_BLOCK && !(y->flags & GAL_BF_SCROLL) && YX->lastbase >= 0;
-        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID) hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;
+        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID || (y->kind == GAL_BOX_REPLACED && YX->ctlbase != -1))
+            hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;   // (form controls: their text's)
         if (hasbase && y->kind == GAL_BOX_BLOCK) asc = y->margin[0] + YX->lastbase;
         else if (!hasbase) asc = mh;
         else asc = y->margin[0] + y->baseline;
@@ -20630,11 +20719,13 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         gal_lbox_(L, ch, &cc);
         y = &L->B[ch];
         if (!cbfc && y->h == 0 && gal_isempty_(L, ch, cw)) {
-            // margins collapse through it
+            // margins collapse through it; at the top of a parent whose
+            // top margin they join, they are already in the parent's (see
+            // gal_topstrut_), so nothing is pending
+            if (collapsetop && !seen) { y->y = cursor; continue; }
             pend = s;
             gal_sjoin_(&pend, ts);
             gal_sadd_(&pend, y->margin[2]);
-            if (collapsetop && !seen) y->y = cursor;
             continue;
         }
         if (y->baseline >= 0 && y->kind == GAL_BOX_BLOCK) {
@@ -20761,6 +20852,17 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         x->w = w;
         x->h = h;
         x->baseline = -1;
+        if (X->ctlbase == -2) x->baseline = h;
+        else if (X->ctlbase >= 0) {
+            // a form control's text baseline, its line centred in the content box
+            f32 ch = h - gal_pbv_(x);
+            gal_metrics fm;
+            gal_zero_(&fm, (iz)sizeof(fm));
+            gal_hostmetrics_(L->cx, s->font, s->font_size, &fm);
+            f32 lh = fm.ascent + fm.descent + fm.linegap;
+            f32 off = (ch - lh) / 2;
+            x->baseline = x->border[0] + x->padding[0] + off + X->ctlbase;
+        }
         X->bstrut.pos = X->bstrut.neg = 0;
         gal_sadd_(&X->bstrut, x->margin[2]);
         X->wset = X->hset = 0;
@@ -22213,19 +22315,18 @@ typedef struct {
 
 // A line name's numbers in one axis: the explicit lines with that name
 // (1-based), from the track list's names and the areas' -start/-end.
-static i32 gal_gridnamed_(gal_doc *d, gal_tracks const *T, gal_area const *A, i32 na, b32 rows,
-                          gal_atom name, i32 nth, i32 nlines, b32 *found)
+static i32 gal_gridnamed_(gal_tracks const *T, gal_area const *A, i32 na, b32 rows,
+                          gal_str nm, i32 nth, i32 nlines, b32 *found)
 {
     // collect matching lines in order
     i32 lines[256], n = 0;
-    gal_str nm = gal_atom_name(d, name);
     for (i32 l = 0; l < nlines && n < 256; l++) {
         b32 m = 0;
         if (T->maxnames && l <= T->n && (T->rep < 0 || !T->autorep)) {
-            for (i32 k = 0; k < T->nnames[l] && !m; k++) m = T->names[l * T->maxnames + k] == name;
+            for (i32 k = 0; k < T->nnames[l] && !m; k++) m = gal_streq_(T->names[l * T->maxnames + k], nm);
         }
         for (i32 q = 0; q < na && !m; q++) {
-            gal_str an = gal_atom_name(d, A[q].name);
+            gal_str an = A[q].name;
             // name-start / name-end
             if (nm.len == an.len + 6 && gal_streq_((gal_str){nm.data, an.len}, an) && gal_streq_((gal_str){nm.data + an.len, 6}, S("-start")))
                 m = (rows ? A[q].row0 : A[q].col0) == l + 1;
@@ -22247,6 +22348,7 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
                              gal_gridline const *gs, gal_gridline const *ge, i32 nlines,
                              i32 *s, i32 *e, b32 *autopos, i32 *span)
 {
+    (void)d;
     *autopos = 0;
     *span = 1;
     i32 a = 0, b = 0;
@@ -22257,27 +22359,24 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
         gal_gridline const *g = side ? ge : gs;
         if (g->kind == GAL_GRIDLINE_LINE) {
             i32 v;
-            if (g->name) {
+            if (g->name.len) {
                 b32 f;
-                gal_str nm = gal_atom_name(d, g->name);
+                gal_str nm = g->name;
                 i32 nth = g->n ? g->n : 1;
-                v = 0;
-                f = 0;
-                if (g->name > 0) v = gal_gridnamed_(d, T, A, na, rows, g->name, nth, nlines, &f);
-                if (!f && !g->n && g->name > 0) {
-                    // try name-start or name-end (areas)
-                    char buf[256];
-                    if (nm.len < 240) {
+                v = gal_gridnamed_(T, A, na, rows, nm, nth, nlines, &f);
+                if (!f && !g->n) {
+                    // an area's own name: its start or end line
+                    for (i32 q = 0; q < na && !f; q++) {
+                        if (gal_streq_(A[q].name, nm)) { v = rows ? (side ? A[q].row1 : A[q].row0) : (side ? A[q].col1 : A[q].col0); f = 1; }
+                    }
+                    // or lines named name-start / name-end
+                    if (!f && nm.len < 240) {
+                        char buf[256];
                         gal_cpy_(buf, nm.data, nm.len);
                         gal_str suf = side ? S("-end") : S("-start");
                         gal_cpy_(buf + nm.len, suf.data, suf.len);
                         gal_str full = {buf, nm.len + suf.len};
-                        gal_atom fa = gal_atom_find(d, full);
-                        // areas are not atoms: look the area up by its name
-                        for (i32 q = 0; q < na && !f; q++) {
-                            if (A[q].name == g->name) { v = rows ? (side ? A[q].row1 : A[q].row0) : (side ? A[q].col1 : A[q].col0); f = 1; }
-                        }
-                        if (!f && fa) v = gal_gridnamed_(d, T, A, na, rows, fa, 1, nlines, &f);
+                        v = gal_gridnamed_(T, A, na, rows, full, 1, nlines, &f);
                     }
                 }
                 if (!f) v = nlines + nth;   // an unknown name: an implicit line past the end

@@ -391,6 +391,11 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             gal_box *y = &L->B[it->box];
             gal_edges_(y, cw);
             y->frag = -1;
+        } else if (it->kind == GAL_II_FLOAT) {
+            // floats are laid out and placed afresh in every layout of the
+            // context (flex and grid lay their items out more than once)
+            L->X[it->box].hasintr &= (u8)~12;
+            L->B[it->box].w = L->B[it->box].h = 0;
         }
     }
     // the open inline boxes at each line's start, and a copy for breaking;
@@ -1028,7 +1033,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f32 asc;
         gal_lb *YX = &L->X[atom[q]];
         b32 hasbase = y->kind == GAL_BOX_BLOCK && !(y->flags & GAL_BF_SCROLL) && YX->lastbase >= 0;
-        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID) hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;
+        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID || (y->kind == GAL_BOX_REPLACED && YX->ctlbase != -1))
+            hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;   // (form controls: their text's)
         if (hasbase && y->kind == GAL_BOX_BLOCK) asc = y->margin[0] + YX->lastbase;
         else if (!hasbase) asc = mh;
         else asc = y->margin[0] + y->baseline;
@@ -1635,11 +1641,13 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         gal_lbox_(L, ch, &cc);
         y = &L->B[ch];
         if (!cbfc && y->h == 0 && gal_isempty_(L, ch, cw)) {
-            // margins collapse through it
+            // margins collapse through it; at the top of a parent whose
+            // top margin they join, they are already in the parent's (see
+            // gal_topstrut_), so nothing is pending
+            if (collapsetop && !seen) { y->y = cursor; continue; }
             pend = s;
             gal_sjoin_(&pend, ts);
             gal_sadd_(&pend, y->margin[2]);
-            if (collapsetop && !seen) y->y = cursor;
             continue;
         }
         if (y->baseline >= 0 && y->kind == GAL_BOX_BLOCK) {
