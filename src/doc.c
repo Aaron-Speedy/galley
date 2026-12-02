@@ -80,6 +80,7 @@ struct gal_docx {
     gal_media smedia;       // the media of the last gal_style
     u8        hascq;        // the last gal_style made a query container
     u8        restyle;      // gal_layout is restyling: report nothing twice
+    u8        scripting;    // parsed with scripting on (gal_parseopts): canvas is then replaced
 };
 
 static void gal_ctxinit_(void *arg)

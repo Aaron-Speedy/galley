@@ -11,6 +11,8 @@ The first version of the browser, built in Galley's repository under
   gradients), borders in every style with elliptical radii, collapsed
   table borders, blurred box and text shadows, outlines, opacity,
   mask-image, stacking order and overflow clipping.
+- Column rules of multi-column containers (`doc->colrules`), painted
+  in the rule's style and color.
 - Text: fontconfig, HarfBuzz and FreeType, with the same fonts used to
   measure for Galley and to paint; fallback per code point; color emoji.
 - Images: stb_image, libwebp and nanosvg.

@@ -49,6 +49,10 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     f32 w = x->w;
     gal_lbox2_(L, b, c);
     x = &L->B[b];
+    // a measure lays the subtree out again: the real layout kept in slot 1
+    // no longer describes it (a flex item measured at its line's width
+    // kept its children placed for that width)
+    if (!slot) L->X[b].lc[1].valid = 0;
     k = &L->X[b].lc[slot];
     k->valid = 1;
     k->w = w;
@@ -130,7 +134,8 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     default:
-        contenth = gal_lflow_(L, b, &cc, &cbottom);
+        if (gal_ismulticol_(L, b)) gal_lmulticol_(L, b, &cc, &contenth);
+        else contenth = gal_lflow_(L, b, &cc, &cbottom);
         break;
     }
     x = &L->B[b];
@@ -178,6 +183,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        if (x->kind == GAL_BOX_TABLE && h < auto_h) h = auto_h;   // a table never clips its rows
         // a height min- or max-height changed keeps its last child's bottom
         // margin from collapsing through it (and that margin is dropped)
         if (cbottom && h != auto_h) cbottom = 0;
@@ -721,6 +727,10 @@ static void gal_finish_(gal_L *L)
         rn->y += dy;
         rn->baseline += dy;
     }
+    for (i32 r = 0; r < L->ncr; r++) {
+        L->cr[r].x += ax[L->cr[r].box];
+        L->cr[r].y += ay[L->cr[r].box];
+    }
     // inline, text and br boxes: the union of their pieces
     for (i32 b = L->nb - 1; b >= 0; b--) {
         gal_box *x = &L->B[b];
@@ -824,6 +834,7 @@ static void gal_renumber_(gal_L *L)
     for (i32 q = 0; q < L->nln; q++) L->ln[q].box = map[L->ln[q].box];
     for (i32 q = 0; q < L->nfr; q++) L->fr[q].box = map[L->fr[q].box];
     for (i32 q = 0; q < L->nrn; q++) L->rn[q].box = map[L->rn[q].box];
+    for (i32 q = 0; q < L->ncr; q++) L->cr[q].box = map[L->cr[q].box];
     L->B = nb;
     L->nb = k;
 }
@@ -1125,6 +1136,7 @@ static void gal_layout_job_(void *arg)
     gal_buildboxes_(L);
     if (!L->nb) {
         d->boxes = 0; d->nboxes = 0; d->lines = 0; d->nlines = 0; d->runs = 0; d->nruns = 0; d->frags = 0; d->nfrags = 0;
+        d->colrules = 0; d->ncolrules = 0;
         return;
     }
     gal_prepare_(L);
@@ -1164,6 +1176,7 @@ static void gal_layout_job_(void *arg)
     d->lines = L->ln; d->nlines = L->nln;
     d->runs = L->rn; d->nruns = L->nrn;
     d->frags = L->fr; d->nfrags = L->nfr;
+    d->colrules = L->cr; d->ncolrules = L->ncr;
 }
 
 static int32_t gal_layout1_(gal_doc *d, gal_media const *m);

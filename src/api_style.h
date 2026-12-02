@@ -173,6 +173,9 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_LINECAP(X) X(LINECAP, BUTT, "butt") X(LINECAP, ROUND, "round") X(LINECAP, SQUARE, "square")
 #define GAL_KWS_LINEJOIN(X) X(LINEJOIN, MITER, "miter") X(LINEJOIN, ROUND, "round") X(LINEJOIN, BEVEL, "bevel") \
     X(LINEJOIN, MITER_CLIP, "miter-clip") X(LINEJOIN, ARCS, "arcs")
+#define GAL_KWS_COLUMNFILL(X) X(COLUMNFILL, BALANCE, "balance") X(COLUMNFILL, AUTO, "auto") \
+    X(COLUMNFILL, BALANCE_ALL, "balance-all")
+#define GAL_KWS_COLUMNSPAN(X) X(COLUMNSPAN, NONE, "none") X(COLUMNSPAN, ALL, "all")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
@@ -238,6 +241,8 @@ enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
 enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_COLUMNFILL(GAL_KWENUM_) };
+enum { GAL_KWS_COLUMNSPAN(GAL_KWENUM_) };
 enum { GAL_KWS_FILLRULE(GAL_KWENUM_) };
 enum { GAL_KWS_LINECAP(GAL_KWENUM_) };
 enum { GAL_KWS_LINEJOIN(GAL_KWENUM_) };
@@ -556,6 +561,16 @@ struct gal_cstyle {
     // tables
     uint8_t table_layout, border_collapse, caption_side, empty_cells;
     float   border_spacing[2];       // horizontal, vertical px
+
+    // multi-column (column-gap above: normal is 1em in a multicol box)
+    int32_t column_count;            // 0: auto
+    gal_len column_width;            // GAL_L_AUTO or a length (px)
+    uint8_t column_fill;             // GAL_COLUMNFILL_
+    uint8_t column_span;             // GAL_COLUMNSPAN_
+    uint8_t column_rule_style;       // GAL_BORDERSTYLE_
+    uint8_t pad8;
+    float   column_rule_width;       // px (0 when the style is none)
+    gal_color column_rule_color;
 
     // custom properties (computed, after var() substitution): names and
     // values as CSS text, sorted by name; shared with the parent when the
