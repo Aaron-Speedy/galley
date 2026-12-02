@@ -247,10 +247,12 @@ struct gal_host {
 // Every limit that bounds work on untrusted input. Input past a limit is
 // handled as documented below, and reported as a GAL_D_LIMIT diagnostic.
 //
-// Deepest element nesting in the tree. The HTML parser inserts elements
-// deeper than this as siblings of the deepest open element (the tree stays
-// at most this deep); style and layout walk the tree with explicit stacks
-// sized by it.
+// Deepest element nesting in the tree. Past it, the HTML parser inserts
+// start tags as empty elements in the deepest open element (their content
+// goes there too, and their end tags are matched by count), and nesting
+// that its error recovery deepens later is moved up after parsing; so the
+// tree is at most this deep. Style and layout walk the tree with explicit
+// stacks sized by it.
 #ifndef GAL_MAX_DEPTH
 #define GAL_MAX_DEPTH 512
 #endif
@@ -665,7 +667,9 @@ enum {
 // ----------------------------------------------------------------------
 
 // Node types.
-enum { GAL_DOCUMENT, GAL_DOCTYPE, GAL_ELEMENT, GAL_TEXT, GAL_COMMENT };
+// GAL_PI is a processing instruction (<?target data?>): name is the
+// target's atom, text the data.
+enum { GAL_DOCUMENT, GAL_DOCTYPE, GAL_ELEMENT, GAL_TEXT, GAL_COMMENT, GAL_PI };
 
 // Namespaces of elements and attributes.
 enum { GAL_NS_NONE, GAL_NS_HTML, GAL_NS_SVG, GAL_NS_MATHML,
@@ -687,7 +691,8 @@ typedef struct {
     int32_t  attr;    // elements: first attribute in doc->attrs
     int32_t  nattr;
     gal_str  text;    // text and comments: the data; doctype: see below
-    int32_t  elem;    // elements: index in doc->elems (styles, boxes)
+    int32_t  elem;    // elements: index in doc->elems (styles, boxes); -1
+                      // for elements the parser left out of the tree
 } gal_node;
 
 // Node flags.
@@ -737,7 +742,8 @@ gal_doc *gal_parse(gal_ctx *, gal_arena *, gal_str html);
 // Parse options for gal_parse_ex.
 typedef struct {
     int32_t  scripting;    // parse as if scripting were on (<noscript> is raw text)
-    gal_atom context;      // fragment parsing: the context element's name, 0 for a document
+    gal_str  context;      // fragment parsing: the context element's local
+                           // name (as "td" or "foreignObject"); empty: a document
     uint8_t  context_ns;   // and its namespace (0: HTML)
     int32_t  iframe_srcdoc;
 } gal_parseopts;
