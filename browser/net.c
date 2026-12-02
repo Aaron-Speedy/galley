@@ -223,6 +223,21 @@ char *url_resolve(char const *base, char const *ref)
     }
     (void)scheme;
     if (R.hasfrag) { buf_puts(&o, "#"); buf_put(&o, R.frag.s, R.frag.n); }
+    // percent-encode spaces, controls, non-ASCII bytes and " < > `, as the
+    // URL standard's path, query and fragment encode sets do
+    {
+        gb_buf e = {0};
+        for (ptrdiff_t i = 0; i < o.len; i++) {
+            unsigned char ch = (unsigned char)o.data[i];
+            if (ch <= ' ' || ch >= 0x7f || ch == '"' || ch == '<' || ch == '>' || ch == '`') {
+                char hx[4];
+                snprintf(hx, sizeof hx, "%%%02X", ch);
+                buf_put(&e, hx, 3);
+            } else buf_put(&e, o.data + i, 1);
+        }
+        buf_free(&o);
+        o = e;
+    }
     buf_put(&o, "", 0);
     // data:, about:, javascript: and mailto: URLs are opaque: kept as given
     if (R.scheme.n && (!strncasecmp(R.scheme.s, "data", 4) || !strncasecmp(R.scheme.s, "about", 5) ||

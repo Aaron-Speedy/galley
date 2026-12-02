@@ -10,7 +10,7 @@
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -74,6 +74,12 @@ enum {
     GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
+    GAL_PT_FILTER,      // a list of gal_sfilter, or none
+    GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
+    GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
+    GAL_PT_PAINT,       // a gal_spaint
+    GAL_PT_DASH,        // none, or a list of gal_sval lengths
+    GAL_PT_SVGLEN,      // length-percentage or a number (px), as gal_len; flags arg
 };
 
 // Flags of GAL_PT_LP.
@@ -142,6 +148,25 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
     X(CLIP_PATH, "clip-path", 0, CLIPPATH, 0, clip_path, clip_path) \
+    X(FILTER, "filter", 0, FILTER, 0, filter, nfilter) \
+    X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
+    X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
+    X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
+    X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
+    X(FILL, "fill", 1, PAINT, 0, fill, fill) \
+    X(STROKE, "stroke", 1, PAINT, 0, stroke, stroke) \
+    X(FILL_OPACITY, "fill-opacity", 1, OPACITY, 0, fill_opacity, fill_opacity) \
+    X(STROKE_OPACITY, "stroke-opacity", 1, OPACITY, 0, stroke_opacity, stroke_opacity) \
+    X(STROKE_MITERLIMIT, "stroke-miterlimit", 1, NUM, 0, stroke_miterlimit, stroke_miterlimit) \
+    X(STROKE_WIDTH, "stroke-width", 1, SVGLEN, GAL_F_NONNEG, stroke_width, stroke_width) \
+    X(STROKE_DASHARRAY, "stroke-dasharray", 1, DASH, 0, stroke_dasharray, nstroke_dasharray) \
+    X(STROKE_DASHOFFSET, "stroke-dashoffset", 1, SVGLEN, 0, stroke_dashoffset, stroke_dashoffset) \
+    X(FILL_RULE, "fill-rule", 1, KW, GAL_KS_FILLRULE, fill_rule, fill_rule) \
+    X(CLIP_RULE, "clip-rule", 1, KW, GAL_KS_FILLRULE, clip_rule, clip_rule) \
+    X(STROKE_LINECAP, "stroke-linecap", 1, KW, GAL_KS_LINECAP, stroke_linecap, stroke_linecap) \
+    X(STROKE_LINEJOIN, "stroke-linejoin", 1, KW, GAL_KS_LINEJOIN, stroke_linejoin, stroke_linejoin) \
+    X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
+    X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -280,7 +305,7 @@ static gal_propdef const gal_props_[] = {
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
     X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
     X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
-    X(WEBKIT_ANIMATION, "-webkit-animation")
+    X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -321,7 +346,8 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
     {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
     {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
-    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-filter", GAL_P_FILTER},
+    {"-webkit-backdrop-filter", GAL_P_BACKDROP_FILTER}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
@@ -1827,6 +1853,112 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// fill, stroke: none | <color> | <url> [none | <color>]? | context-fill |
+// context-stroke
+typedef struct { u8 kind, fallback; gal_scolor color; gal_str url; } gal_spaint;
+static b32 gal_ppaint_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_spaint *v = NEW(p->t, 1, gal_spaint);
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    if (gal_vident_(k, "none") || gal_vident_(k, "context-fill") || gal_vident_(k, "context-stroke")) {
+        p->i++;
+        v->kind = GAL_PAINT_NONE;
+    } else if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+        gal_sval u;
+        if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+        v->kind = GAL_PAINT_URL;
+        v->url = *(gal_str const *)u.p;
+        k = gal_vpeek_(p);
+        if (gal_vident_(k, "none")) { p->i++; v->fallback = GAL_PAINT_NONE; }
+        else if (k) { if (!gal_vcolor_(p, &v->color, 0)) return 0; v->fallback = GAL_PAINT_COLOR; }
+    } else {
+        if (!gal_vcolor_(p, &v->color, 0)) return 0;
+        v->kind = GAL_PAINT_COLOR;
+    }
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// stroke-dasharray: none | [<length-percentage> | <number>]# (commas or
+// spaces; a number is px)
+static b32 gal_pdash_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; out->kind = GAL_V_KW; return 1; }
+    gal_sval *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n && k->type == GAL_T_COMMA) { p->i++; k = gal_vpeek_(p); if (!k) return 0; }
+        if (n >= 256) return 0;
+        gal_sval e;
+        if (k->type == GAL_T_NUMBER) {
+            if (k->num < 0) return 0;
+            gal_zero_(&e, (iz)sizeof(e));
+            e.kind = GAL_V_LEN;
+            e.unit = GAL_U_PX;
+            e.num = (f32)k->num;
+            p->i++;
+        } else if (!gal_plp_(p, GAL_F_NONNEG, &e) || e.kind == GAL_V_KW) return 0;
+        *PUSH(p->t, v, n, cap) = e;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
+// contain: none | strict | content | [size | inline-size] || layout ||
+// style || paint
+static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    out->kind = GAL_V_NUM;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    if (gal_vident_(k, "strict")) { p->i++; out->num = GAL_CONTAIN_SIZE | GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    if (gal_vident_(k, "content")) { p->i++; out->num = GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    i32 bits = 0;
+    while ((k = gal_vpeek_(p))) {
+        i32 b = gal_vident_(k, "size") ? GAL_CONTAIN_SIZE : gal_vident_(k, "inline-size") ? GAL_CONTAIN_INLINE_SIZE :
+                gal_vident_(k, "layout") ? GAL_CONTAIN_LAYOUT : gal_vident_(k, "style") ? GAL_CONTAIN_STYLE :
+                gal_vident_(k, "paint") ? GAL_CONTAIN_PAINT : 0;
+        if (!b || (bits & b) || ((bits | b) & 3) == 3) return 0;
+        bits |= b;
+        p->i++;
+    }
+    if (!bits) return 0;
+    out->num = (f32)bits;
+    return 1;
+}
+
+// container-name: none | <custom-ident>+ (stops at a '/', for the
+// container shorthand)
+static b32 gal_pnames_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    out->kind = GAL_V_DATA;
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    gal_str *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p)) && !gal_vdelim_(k, '/')) {
+        if (k->type != GAL_T_IDENT || gal_vident_(k, "none") || gal_vident_(k, "and") || gal_vident_(k, "or") ||
+            gal_vident_(k, "not") || gal_vident_(k, "default") || gal_vident_(k, "initial") || gal_vident_(k, "inherit") ||
+            gal_vident_(k, "unset") || n >= 64) return 0;
+        *PUSH(p->t, v, n, cap) = k->s;
+        p->i++;
+    }
+    if (!n) return 0;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 static b32 gal_panimname1_(gal_vp *p, void *it, i32 arg)
 {
     (void)arg;
@@ -2111,6 +2243,77 @@ static b32 gal_ptfn_(gal_vp *p, gal_stfn *f)
     return ok;
 }
 
+// ---- filters ----
+
+// A filter function as parsed: blur keeps its length (em), drop-shadow
+// its shadow; amounts and angles are numbers.
+typedef struct { u8 kind; f32 v; gal_sval len; gal_sshadow sh; gal_str url; } gal_sfilter;
+
+// filter, backdrop-filter: none | [<filter-function> | <url>]+
+static b32 gal_pfilter_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sfilter *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n >= 64) return 0;   // a sanity bound
+        gal_sfilter f;
+        gal_zero_(&f, (iz)sizeof(f));
+        if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+            gal_sval u;
+            if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+            f.kind = GAL_FILTER_URL;
+            f.url = *(gal_str const *)u.p;
+        } else if (k->type == GAL_T_FUNCTION) {
+            gal_str nm = k->s;
+            i32 close = k->match, end = p->end;
+            p->i++;
+            p->end = close;
+            b32 ok = 1, any = gal_vpeek_(p) != 0;
+#define NM_(z) gal_strieq_(nm, S(z))
+            if (NM_("blur")) {
+                f.kind = GAL_FILTER_BLUR;
+                f.len.kind = GAL_V_LEN;
+                f.len.unit = GAL_U_PX;
+                if (any) ok = gal_plp_(p, GAL_F_NOPCT | GAL_F_NONNEG, &f.len);
+            } else if (NM_("hue-rotate")) {
+                f64 d = 0;
+                f.kind = GAL_FILTER_HUE_ROTATE;
+                if (any) ok = gal_pangle_(p, 1, &d);
+                f.v = (f32)d;
+            } else if (NM_("drop-shadow")) {
+                f.kind = GAL_FILTER_DROP_SHADOW;
+                ok = gal_pshadow1_(p, &f.sh, 0);
+            } else {
+                i32 q = NM_("brightness") ? GAL_FILTER_BRIGHTNESS : NM_("contrast") ? GAL_FILTER_CONTRAST :
+                        NM_("grayscale") ? GAL_FILTER_GRAYSCALE : NM_("invert") ? GAL_FILTER_INVERT :
+                        NM_("opacity") ? GAL_FILTER_OPACITY : NM_("saturate") ? GAL_FILTER_SATURATE :
+                        NM_("sepia") ? GAL_FILTER_SEPIA : -1;
+                if (q < 0) ok = 0;
+                else {
+                    f64 a = 1;
+                    f.kind = (u8)q;
+                    if (any) ok = gal_pnumpct_(p, &a) && a >= 0;
+                    f.v = (f32)a;
+                }
+            }
+#undef NM_
+            ok = ok && gal_vdone_(p);
+            p->end = end;
+            p->i = close + 1;
+            if (!ok) return 0;
+        } else return 0;
+        *PUSH(p->t, v, n, cap) = f;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 // transform: none | <transform-function>+
 static b32 gal_ptransform_(gal_vp *p, gal_sval *out)
 {
@@ -2350,6 +2553,23 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
+    case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
+    case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
+    case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
+    case GAL_PT_PAINT: ok = gal_ppaint_(p, out); break;
+    case GAL_PT_DASH: ok = gal_pdash_(p, out); break;
+    case GAL_PT_SVGLEN: {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && k->type == GAL_T_NUMBER) {
+            if ((d->arg & GAL_F_NONNEG) && k->num < 0) break;
+            out->kind = GAL_V_LEN;
+            out->unit = GAL_U_PX;
+            out->num = (f32)k->num;
+            p->i++;
+            ok = 1;
+        } else ok = gal_plp_(p, (u32)d->arg, out) && out->kind != GAL_V_KW;
+        break;
+    }
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -2426,6 +2646,7 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
                             out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
                             out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
+    case GAL_SH_CONTAINER: out[n++] = GAL_P_CONTAINER_NAME; out[n++] = GAL_P_CONTAINER_TYPE; break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION:
         out[n++] = GAL_P_ANIMATION_NAME; out[n++] = GAL_P_ANIMATION_DURATION; out[n++] = GAL_P_ANIMATION_DELAY;
         out[n++] = GAL_P_ANIMATION_ITERATION_COUNT; out[n++] = GAL_P_ANIMATION_DIRECTION; out[n++] = GAL_P_ANIMATION_FILL_MODE;
@@ -3179,6 +3400,24 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
     case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION: ok = gal_panimation_(p, imp, o); break;
+    case GAL_SH_CONTAINER: {
+        // <'container-name'> [ / <'container-type'> ]?
+        if (!gal_pnames_(p, &v[0])) break;
+        gal_zero_(&v[1], (iz)sizeof(v[1]));
+        v[1] = gal_pinitial_(GAL_P_CONTAINER_TYPE);
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && gal_vdelim_(k, '/')) {
+            p->i++;
+            i32 kw;
+            if (!gal_vkwset_(p, GAL_KS_CONTAINERTYPE, &kw)) break;
+            v[1].kind = GAL_V_KW;
+            v[1].kw = (u16)kw;
+        }
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_NAME, imp, v[0]);
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_TYPE, imp, v[1]);
+        ok = 1;
+        break;
+    }
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:

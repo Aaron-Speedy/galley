@@ -73,6 +73,13 @@ struct gal_docx {
     gal_t     t;            // the calling thread's work state
     struct gal_sstate_ *style;          // style state (gal_style)
     struct gal_extrasheet *extra;       // sheets from gal_add_sheet
+    // Container queries: each query container's content box size (w, h
+    // per element) from the last layout, -1 before; gal_layout styles
+    // and lays out again while they change (see gal_layout).
+    f32      *cq;
+    gal_media smedia;       // the media of the last gal_style
+    u8        hascq;        // the last gal_style made a query container
+    u8        restyle;      // gal_layout is restyling: report nothing twice
 };
 
 static void gal_ctxinit_(void *arg)

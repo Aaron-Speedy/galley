@@ -36,7 +36,7 @@ static char const *const gal_uacss_[] = {
     "tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit }\n"
     "tr { display: table-row; vertical-align: inherit; border-color: inherit }\n"
     "td, th { display: table-cell; vertical-align: inherit; padding: 1px }\n"
-    "th { font-weight: bold; text-align: -webkit-center }\n"
+    "th { font-weight: bold; text-align: center }\n"   // Blink: -internal-center, which leaves blocks alone
     "h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; font-weight: bold }\n"
     "h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; font-weight: bold }\n"
     "h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }\n"
@@ -58,6 +58,12 @@ static char const *const gal_uacss_[] = {
     // quirks mode (Chromium's quirks.css): tables do not inherit text styles
     "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
     " font-size: medium; font-style: normal; text-align: start }\n"
+    "form:-internal-quirks { margin-bottom: 1em }\n"
+    "img[align=left i]:-internal-quirks { margin-right: 3px }\n"
+    "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
+    "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
+    "nobr { white-space: nowrap }\n"
+    "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -94,13 +100,15 @@ static char const *const gal_uacss_[] = {
 
 // A condition on rules (@media, @supports and the like), evaluated per
 // gal_style call; conditions nest through parent.
-enum { GAL_COND_MEDIA, GAL_COND_FIXED };
+// GAL_COND_CONTAINER (@container) holds per element: rules under one are
+// active (3) for the cascade to check element by element.
+enum { GAL_COND_MEDIA, GAL_COND_FIXED, GAL_COND_CONTAINER };
 typedef struct {
     i32 parent;
     u8  kind;
     u8  value;           // GAL_COND_FIXED: the result
     gal_ctoks const *ts;
-    i32 beg, end;        // the media query list
+    i32 beg, end;        // the media query list (container: the prelude)
 } gal_cond;
 
 // A cascade layer: a tree of names, in order of first appearance.
@@ -255,6 +263,9 @@ static b32 gal_mqfeature_(gal_mq *q, gal_str name, f64 *v, gal_str *idv, b32 *is
     *isid = 0;
     if (gal_strieq_(name, S("width")) || gal_strieq_(name, S("device-width"))) { *v = m->width; return 1; }
     if (gal_strieq_(name, S("height")) || gal_strieq_(name, S("device-height"))) { *v = m->height; return 1; }
+    // container queries' logical sizes (horizontal writing)
+    if (gal_strieq_(name, S("inline-size"))) { *v = m->width; return 1; }
+    if (gal_strieq_(name, S("block-size"))) { *v = m->height; return 1; }
     if (gal_strieq_(name, S("aspect-ratio")) || gal_strieq_(name, S("device-aspect-ratio"))) { *v = m->height ? m->width / m->height : 0; return 1; }
     if (gal_strieq_(name, S("resolution"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
     if (gal_strieq_(name, S("-webkit-device-pixel-ratio"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
@@ -1287,10 +1298,16 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             C->R->nff = nff0;
             *PUSH(t, C->R->ffcond, C->R->nff, C->R->cffc) = cond;
             continue;
-        } else if (gal_strieq_(name, S("container")) || gal_strieq_(name, S("scope")) ||
-                   gal_strieq_(name, S("starting-style"))) {
-            // container queries need layout; @scope and @starting-style
-            // are not supported: their rules never apply
+        } else if (gal_strieq_(name, S("container"))) {
+            // evaluated per element against its query container's size
+            // from layout (gal_layout restyles once sizes are known)
+            importsok = 0;
+            if (!n->hasblock) continue;
+            cond = gal_condnew_(C, cond, GAL_COND_CONTAINER, 0, ts, pb, pe);
+            nest = 1;
+        } else if (gal_strieq_(name, S("scope")) || gal_strieq_(name, S("starting-style"))) {
+            // @scope and @starting-style are not supported: their rules
+            // never apply
             importsok = 0;
             continue;
         } else {
@@ -1382,7 +1399,8 @@ typedef struct {
 // their conditions evaluated for the media.
 typedef struct {
     gal_rule *r; i32 nr;
-    u8 *active;
+    u8 *active;                    // per rule: 0 off, 1 on, 3 on where its @container conditions hold
+    gal_ruleset const **rset;      // per rule: its rule set (for its conditions)
     i32 *layerrank; i32 maxrank;   // per rule
     gal_rindex ix;
 } gal_rules;
@@ -1398,6 +1416,7 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
     b32 v = k->parent >= 0 ? gal_condeval_(t, R, k->parent, m, memo) : 1;
     if (v) {
         if (k->kind == GAL_COND_FIXED) v = k->value;
+        else if (k->kind == GAL_COND_CONTAINER) v = 1;   // per element: gal_cqrule_
         else {
             gal_mq q;
             q.m = m;
@@ -1714,6 +1733,7 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     c.init = &st->init;
     c.root = root ? 0 : &d->styles[d->nodes[d->elems[0]].elem];
     c.node = d->elems[e];
+    c.pseudo = pseudo;
     c.dark = st->dark;
     *s = st->init;
     for (i32 p = 0; p < GAL_P_COUNT; p++) if (gal_props_[p].inherited) gal_copyprop_(s, parent, p);
@@ -1862,6 +1882,56 @@ static void gal_animend_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_c
 }
 
 // Style one element: match, cascade, compute; and its pseudo-elements.
+// Whether element e (self: one of its pseudo-elements) meets one
+// @container condition: [<name>] <condition>, against the nearest
+// ancestor query container (of that name), sized by the last layout.
+// Unknown sizes and style() queries do not match.
+static b32 gal_cqcond_(gal_sjob *J, gal_wstate *W, i32 e, b32 self, gal_cond const *k)
+{
+    gal_doc *d = J->d;
+    gal_ctok const *T = k->ts->t;
+    i32 i = k->beg;
+    while (i < k->end && T[i].type == GAL_T_WS) i++;
+    gal_str name = {0, 0};
+    if (i < k->end && T[i].type == GAL_T_IDENT && !gal_vident_(&T[i], "not")) name = T[i++].s;
+    i32 n = d->elems[e];
+    if (!self) n = d->nodes[n].parent;
+    for (i32 guard = 0; n > 0 && guard < (1 << 20); n = d->nodes[n].parent, guard++) {
+        i32 a = d->nodes[n].type == GAL_ELEMENT ? d->nodes[n].elem : -1;
+        if (a < 0) continue;
+        gal_cstyle const *s = &d->styles[a];
+        if (s->container_type == GAL_CONTAINER_NORMAL) continue;
+        if (name.len) {
+            b32 has = 0;
+            for (i32 q = 0; q < s->ncontainer_name && !has; q++) has = gal_streq_(s->container_name[q], name);
+            if (!has) continue;
+        }
+        f32 const *cq = d->x->cq;
+        if (!cq || cq[2 * a] < 0) return 0;
+        gal_media m2 = *J->m;
+        m2.width = cq[2 * a];
+        m2.height = s->container_type == GAL_CONTAINER_SIZE ? cq[2 * a + 1] : 0;
+        m2.font_size = s->font_size;
+        gal_mq q;
+        q.m = &m2;
+        q.ts = k->ts;
+        q.depth = 0;
+        q.t = &W->t;
+        b32 ok = 1;
+        b32 v = gal_mqcond_(&q, i, k->end, &ok);
+        return ok && v;
+    }
+    return 0;
+}
+
+static b32 gal_cqrule_(gal_sjob *J, gal_wstate *W, i32 e, i32 r, b32 self)
+{
+    gal_ruleset const *R = J->st->RS.rset[r];
+    for (i32 c = J->st->RS.r[r].cond; c >= 0; c = R->c[c].parent)
+        if (R->c[c].kind == GAL_COND_CONTAINER && !gal_cqcond_(J, W, e, self, &R->c[c])) return 0;
+    return 1;
+}
+
 static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
 {
     gal_doc *d = J->d;
@@ -1903,6 +1973,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             if (!gal_bloomok_(cx, ei)) continue;
             mc.S = R->S;
             if (!gal_complexmatch_(&mc, cx, e)) continue;
+            if (RS->active[en->rule] == 3 && !gal_cqrule_(J, W, e, en->rule, cx->pseudo != 0)) continue;
             for (i32 imp = 0; imp < 2; imp++) {
                 if (imp ? !R->hasimp : !R->hasnorm) continue;
                 if (nm + 2 > W->cm) {
@@ -2211,14 +2282,56 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (!n->nattr) { gal_str none = {0, 0}; return none; }
+    // (cells take hints from their table's attributes)
+    if (!n->nattr && !(n->ns == GAL_NS_HTML && (n->name == GAL_A_td || n->name == GAL_A_th))) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
-    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+    if (n->ns == GAL_NS_SVG) {
         // width and height are presentation attributes: CSS lengths, where
         // a bare number is px and a percentage is of the containing block
-        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
-        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        if (a == GAL_A_svg) {
+            gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+            gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        }
+        // the painting presentation attributes (SVG 2): declarations of the
+        // same name (bare numbers are px for the lengths)
+        static char const *const pres[] = {
+            "fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-miterlimit", "stroke-dasharray",
+            "stroke-linecap", "stroke-linejoin", "fill-rule", "clip-rule", "opacity", "color", "display",
+            "visibility", "font-family", "font-weight", "font-style", "overflow",
+            "stroke-width", "stroke-dashoffset", "font-size",   // lengths: last
+        };
+        for (i32 q = 0; q < n->nattr; q++) {
+            gal_attr const *at = &d->attrs[n->attr + q];
+            if (at->ns) continue;
+            gal_str nm = gal_atom_name(d, at->name), v = at->value;
+            b32 bad = 0;
+            for (iz k = 0; k < v.len && !bad; k++) bad = v.data[k] == ';' || v.data[k] == '{' || v.data[k] == '}' || v.data[k] == '!';
+            if (bad) continue;
+            for (i32 r = 0; r < (i32)countof(pres); r++) {
+                iz pl = 0;
+                while (pres[r][pl]) pl++;
+                gal_str z = {pres[r], pl};
+                if (!gal_streq_(nm, z)) continue;
+                if (r >= (i32)countof(pres) - 3) {
+                    // a bare number is px; anything else as written
+                    gal_str tv = gal_trim_(v);
+                    iz i = 0;
+                    while (i < tv.len && (gal_isdigit_((u8)tv.data[i]) || tv.data[i] == '.' || (!i && tv.data[i] == '-'))) i++;
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, tv.data, tv.len);
+                    if (i && i == tv.len) gal_bputs_(t, &b, S("px"));
+                    gal_bputc_(t, &b, ';');
+                } else {
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, v.data, v.len);
+                    gal_bputc_(t, &b, ';');
+                }
+                break;
+            }
+        }
         gal_str r = {b.data, b.len};
         return r;
     }
@@ -2289,7 +2402,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if (gal_attr_get(d, node, GAL_A_nowrap).data) gal_bputs_(t, &b, S("white-space:nowrap;"));
     }
     if (a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr || a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 0);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 1);   // aligns nested tables too
         if ((v = gal_attr_get(d, node, GAL_A_valign)).data) {
             v = gal_trim_(v);
             if (gal_strieq_(v, S("top")) || gal_strieq_(v, S("middle")) || gal_strieq_(v, S("bottom")) || gal_strieq_(v, S("baseline"))) {
@@ -2327,7 +2440,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     }
     if (a == GAL_A_div || a == GAL_A_p || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 || a == GAL_A_h4 ||
         a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_caption || a == GAL_A_legend) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div || a == GAL_A_caption);
     }
     if (a == GAL_A_font) {
         if ((v = gal_attr_get(d, node, GAL_A_color)).data) gal_hintcolor_(t, &b, "color", v);
@@ -2575,13 +2688,19 @@ static void gal_style_job_(void *arg)
     st->RS.r = NEW(t, nr + 1, gal_rule);
     st->RS.nr = nr;
     st->RS.active = NEW(t, nr + 1, u8);
+    st->RS.rset = NEW(t, nr + 1, gal_ruleset const *);
     st->RS.layerrank = NEW(t, nr + 1, i32);
     for (i32 s = 0; s < st->nsets; s++) {
         gal_ruleset *R = st->sets[s];
         u8 *memo = NEW(t, R->nc + 1, u8);
         for (i32 q = 0; q < R->nr; q++) {
             st->RS.r[st->setfirst[s] + q] = R->r[q];
-            st->RS.active[st->setfirst[s] + q] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
+            i32 rq = st->setfirst[s] + q;
+            st->RS.active[rq] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
+            st->RS.rset[rq] = R;
+            if (st->RS.active[rq])
+                for (i32 c = R->r[q].cond; c >= 0; c = R->c[c].parent)
+                    if (R->c[c].kind == GAL_COND_CONTAINER) { st->RS.active[rq] = 3; break; }
         }
     }
     gal_mergelayers_(t, st);
@@ -2631,7 +2750,7 @@ static void gal_style_job_(void *arg)
         }
         d->fontfaces = v;
         d->nfontfaces = nv;
-        if (cx->host.fontface) for (i32 q = 0; q < nv; q++) cx->host.fontface(cx->host.ctx, &v[q]);
+        if (cx->host.fontface && !d->x->restyle) for (i32 q = 0; q < nv; q++) cx->host.fontface(cx->host.ctx, &v[q]);
     }
 
     // initial style, then levels
@@ -2705,6 +2824,9 @@ int32_t gal_style(gal_doc *d, gal_media const *m)
         gal_diag_(&t, GAL_D_OOM, S("gal_style"), S(""), -1);
         return 0;
     }
+    d->x->smedia = *m;
+    d->x->hascq = 0;
+    for (i32 e = 0; e < d->nelems && !d->x->hascq; e++) d->x->hascq = d->styles[e].container_type != GAL_CONTAINER_NORMAL;
     return 1;
 }
 
@@ -2902,7 +3024,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         gal_outkw_(o, GAL_KS_ALIGN, v & 0x1f);
         break;
     }
-    case GAL_PT_LP: gal_outlen_(o, (gal_len const *)f); break;
+    case GAL_PT_LP: case GAL_PT_SVGLEN: gal_outlen_(o, (gal_len const *)f); break;
     case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_PXLEN:
         gal_outnum_(o, *(f32 const *)f); gal_outz_(o, "px"); break;
     case GAL_PT_RADIUS: {
@@ -2989,6 +3111,31 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     }
+    case GAL_PT_FILTER: {
+        gal_filterfn const *v = p == GAL_P_FILTER ? s->filter : s->backdrop_filter;
+        i32 n = p == GAL_P_FILTER ? s->nfilter : s->nbackdrop_filter;
+        static char const *const nm[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity",
+                                         "saturate", "sepia", "drop-shadow"};
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, " ");
+            if (v[q].kind == GAL_FILTER_URL) { gal_outz_(o, "url(\""); gal_outs_(o, v[q].url); gal_outz_(o, "\")"); continue; }
+            gal_outz_(o, nm[v[q].kind]);
+            gal_outz_(o, "(");
+            if (v[q].kind == GAL_FILTER_DROP_SHADOW) {
+                gal_outcolor_(o, v[q].shadow.color);
+                gal_outz_(o, " "); gal_outnum_(o, v[q].shadow.x); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.y); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.blur); gal_outz_(o, "px");
+            } else {
+                gal_outnum_(o, v[q].v);
+                if (v[q].kind == GAL_FILTER_BLUR) gal_outz_(o, "px");
+                if (v[q].kind == GAL_FILTER_HUE_ROTATE) gal_outz_(o, "deg");
+            }
+            gal_outz_(o, ")");
+        }
+        break;
+    }
     case GAL_PT_CLIPPATH: {
         gal_clippath const *c = s->clip_path;
         static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
@@ -3022,6 +3169,19 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             gal_outz_(o, ")");
         }
         if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
+        break;
+    }
+    case GAL_PT_CONTAIN: {
+        static char const *const nm[] = {"size", "inline-size", "layout", "style", "paint"};
+        b32 any = 0;
+        for (i32 q = 0; q < 5; q++) if (s->contain >> q & 1) { if (any) gal_outz_(o, " "); gal_outz_(o, nm[q]); any = 1; }
+        if (!any) gal_outz_(o, "none");
+        break;
+    }
+    case GAL_PT_NAMELIST: {
+        i32 n = *GAL_LISTN_(s, pd);
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) { if (q) gal_outz_(o, " "); gal_outs_(o, (*GAL_LISTP_(s, pd, gal_str))[q]); }
         break;
     }
     case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {
@@ -3079,7 +3239,23 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
-    case GAL_PT_OPACITY: gal_outnum_(o, s->opacity); break;
+    case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
+    case GAL_PT_PAINT: {
+        gal_paint const *pt = (gal_paint const *)f;
+        if (pt->kind == GAL_PAINT_NONE) { gal_outz_(o, "none"); break; }
+        if (pt->kind == GAL_PAINT_URL) {
+            gal_outz_(o, "url(\""); gal_outs_(o, pt->url); gal_outz_(o, "\")");
+            if (pt->fallback == GAL_PAINT_NONE) break;
+            gal_outz_(o, " ");
+        }
+        gal_outcolor_(o, pt->color);
+        break;
+    }
+    case GAL_PT_DASH: {
+        if (!s->nstroke_dasharray) gal_outz_(o, "none");
+        for (i32 q = 0; q < s->nstroke_dasharray; q++) { if (q) gal_outz_(o, ", "); gal_outlen_(o, &s->stroke_dasharray[q]); }
+        break;
+    }
     case GAL_PT_ASPECT:
         if (s->aspect_auto && s->aspect_ratio <= 0) gal_outz_(o, "auto");
         else { if (s->aspect_auto) gal_outz_(o, "auto "); gal_outnum_(o, s->aspect_ratio); gal_outz_(o, " / 1"); }
