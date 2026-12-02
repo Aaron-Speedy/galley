@@ -11,7 +11,7 @@
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
     X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
-    X(BGATTACH) X(CURSOR) X(COLUMNFILL) X(COLUMNSPAN)
+    X(BGATTACH) X(CURSOR) X(COLUMNFILL) X(COLUMNSPAN) X(FONTCAPS)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
 #undef X
@@ -194,6 +194,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(FONT_WEIGHT, "font-weight", 1, FWEIGHT, 0, font_weight, font_weight) \
     X(FONT_STYLE, "font-style", 1, FSTYLE, 0, font_style, font_style) \
     X(FONT_STRETCH, "font-stretch", 1, FSTRETCH, 0, font_stretch, font_stretch) \
+    X(FONT_VARIANT_CAPS, "font-variant-caps", 1, KW, GAL_KS_FONTCAPS, font_variant_caps, font_variant_caps) \
     X(LINE_HEIGHT, "line-height", 1, LHEIGHT, 0, line_height, line_height_isnum) \
     X(TEXT_ALIGN, "text-align", 1, KW, GAL_KS_TEXTALIGN, text_align, text_align) \
     X(TEXT_ALIGN_LAST, "text-align-last", 1, KW, GAL_KS_TEXTALIGNLAST, text_align_last, text_align_last) \
@@ -322,7 +323,8 @@ static gal_propdef const gal_props_[] = {
     X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
     X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container") \
     X(COLUMNS, "columns") X(WEBKIT_COLUMNS, "-webkit-columns") \
-    X(COLUMN_RULE, "column-rule") X(WEBKIT_COLUMN_RULE, "-webkit-column-rule")
+    X(COLUMN_RULE, "column-rule") X(WEBKIT_COLUMN_RULE, "-webkit-column-rule") \
+    X(FONT_VARIANT, "font-variant")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -3126,7 +3128,9 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_PLACE_CONTENT: out[n++] = GAL_P_ALIGN_CONTENT; out[n++] = GAL_P_JUSTIFY_CONTENT; break;
     case GAL_SH_PLACE_SELF: out[n++] = GAL_P_ALIGN_SELF; out[n++] = GAL_P_JUSTIFY_SELF; break;
     case GAL_SH_FONT: out[n++] = GAL_P_FONT_STYLE; out[n++] = GAL_P_FONT_WEIGHT; out[n++] = GAL_P_FONT_STRETCH;
-                      out[n++] = GAL_P_FONT_SIZE; out[n++] = GAL_P_LINE_HEIGHT; out[n++] = GAL_P_FONT_FAMILY; break;
+                      out[n++] = GAL_P_FONT_SIZE; out[n++] = GAL_P_LINE_HEIGHT; out[n++] = GAL_P_FONT_FAMILY;
+                      out[n++] = GAL_P_FONT_VARIANT_CAPS; break;
+    case GAL_SH_FONT_VARIANT: out[n++] = GAL_P_FONT_VARIANT_CAPS; break;
     case GAL_SH_LIST_STYLE: out[n++] = GAL_P_LIST_STYLE_TYPE; out[n++] = GAL_P_LIST_STYLE_POSITION;
                             out[n++] = GAL_P_LIST_STYLE_IMAGE; break;
     case GAL_SH_WHITE_SPACE: out[n++] = GAL_P_WHITE_SPACE_COLLAPSE; out[n++] = GAL_P_TEXT_WRAP_MODE; break;
@@ -3477,17 +3481,19 @@ static b32 gal_pfont_(gal_vp *p, b32 imp, gal_declv *o)
                 static i32 const lh[6] = {GAL_P_FONT_STYLE, GAL_P_FONT_WEIGHT, GAL_P_FONT_STRETCH, GAL_P_FONT_SIZE, GAL_P_LINE_HEIGHT, GAL_P_FONT_FAMILY};
                 gal_dpush_(p->t, o, lh[r], imp, v[r]);
             }
+            gal_dpush_(p->t, o, GAL_P_FONT_VARIANT_CAPS, imp, gal_pinitial_(GAL_P_FONT_VARIANT_CAPS));
             return 1;
         }
     }
     // [style || variant || weight || stretch]? size [/ line-height]? family
     i32 seen = 0;
+    b32 caps = 0;
     for (i32 guard = 0; guard < 5; guard++) {
         k = gal_vpeek_(p);
         if (!k) return 0;
         if (gal_vident_(k, "normal")) { p->i++; seen++; continue; }
         if (!(seen & 1) && gal_pvalue_part_(p, GAL_P_FONT_STYLE, &v[0])) { seen |= 1; continue; }
-        if (gal_vident_(k, "small-caps")) { p->i++; continue; }   // font-variant: not kept
+        if (gal_vident_(k, "small-caps")) { p->i++; caps = 1; continue; }
         if (k->type != GAL_T_DIMENSION && k->type != GAL_T_PERCENTAGE) {
             i32 save = p->i;
             gal_sval w;
@@ -3507,6 +3513,9 @@ static b32 gal_pfont_(gal_vp *p, b32 imp, gal_declv *o)
     if (!gal_pvalue_(p, GAL_P_FONT_FAMILY, &v[5])) return 0;
     static i32 const lh[6] = {GAL_P_FONT_STYLE, GAL_P_FONT_WEIGHT, GAL_P_FONT_STRETCH, GAL_P_FONT_SIZE, GAL_P_LINE_HEIGHT, GAL_P_FONT_FAMILY};
     for (i32 q = 0; q < 6; q++) gal_dpush_(p->t, o, lh[q], imp, v[q]);
+    gal_sval cv = gal_pinitial_(GAL_P_FONT_VARIANT_CAPS);
+    if (caps) { gal_zero_(&cv, (iz)sizeof(cv)); cv.kind = GAL_V_KW; cv.kw = GAL_FONTCAPS_SMALL_CAPS; }
+    gal_dpush_(p->t, o, GAL_P_FONT_VARIANT_CAPS, imp, cv);
     return 1;
 }
 
@@ -3849,6 +3858,34 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         }
         if (!got[0] && !got[1] && !got[2]) goto bad;
         for (i32 q = 0; q < 3; q++) gal_dpush_(p->t, o, lh[q], imp, got[q] ? v[q] : gal_pinitial_(lh[q]));
+        ok = 1;
+        break;
+    }
+    case GAL_SH_FONT_VARIANT: {
+        // only the caps are kept; the other variants' keywords are valid
+        static char const *const other[] = {"common-ligatures", "no-common-ligatures", "discretionary-ligatures",
+            "no-discretionary-ligatures", "historical-ligatures", "no-historical-ligatures", "contextual",
+            "no-contextual", "lining-nums", "oldstyle-nums", "proportional-nums", "tabular-nums",
+            "diagonal-fractions", "stacked-fractions", "ordinal", "slashed-zero", "jis78", "jis83", "jis90",
+            "jis04", "simplified", "traditional", "full-width", "proportional-width", "ruby", "historical-forms",
+            "sub", "super", "position"};
+        i32 caps = GAL_FONTCAPS_NORMAL, nt = 0;
+        b32 alone = 0;
+        for (gal_ctok const *k = gal_vpeek_(p); k; k = gal_vpeek_(p)) {
+            i32 kw;
+            nt++;
+            if (gal_vident_(k, "normal") || gal_vident_(k, "none")) { p->i++; alone = 1; continue; }
+            if (k->type == GAL_T_FUNCTION) { p->i = k->match + 1; continue; }
+            if (gal_vkwset_(p, GAL_KS_FONTCAPS, &kw)) { caps = kw; continue; }
+            b32 known = 0;
+            for (i32 q = 0; q < countof(other) && !known; q++) known = gal_vident_(k, other[q]);
+            if (!known) goto bad;
+            p->i++;
+        }
+        if (!nt || (alone && nt > 1)) goto bad;
+        v[0].kind = GAL_V_KW;
+        v[0].kw = (u16)caps;
+        gal_dpush_(p->t, o, GAL_P_FONT_VARIANT_CAPS, imp, v[0]);
         ok = 1;
         break;
     }

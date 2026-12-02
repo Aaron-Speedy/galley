@@ -986,7 +986,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                     r->box = tb;
                     r->line = line;
                     r->node = L->B[tb].kind == GAL_BOX_TEXT ? L->B[tb].node : -1;
-                    r->off = pc->soff;
+                    r->off = pc->soff + TX->toff;
+                    r->smallcaps = TX->smallcaps;
                     r->text.data = TX->text.data + pc->off;
                     r->x = cx;
                     r->font = L->B[tb].style->font;

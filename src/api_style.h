@@ -176,6 +176,10 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_COLUMNFILL(X) X(COLUMNFILL, BALANCE, "balance") X(COLUMNFILL, AUTO, "auto") \
     X(COLUMNFILL, BALANCE_ALL, "balance-all")
 #define GAL_KWS_COLUMNSPAN(X) X(COLUMNSPAN, NONE, "none") X(COLUMNSPAN, ALL, "all")
+#define GAL_KWS_FONTCAPS(X) X(FONTCAPS, NORMAL, "normal") X(FONTCAPS, SMALL_CAPS, "small-caps") \
+    X(FONTCAPS, ALL_SMALL_CAPS, "all-small-caps") X(FONTCAPS, PETITE_CAPS, "petite-caps") \
+    X(FONTCAPS, ALL_PETITE_CAPS, "all-petite-caps") X(FONTCAPS, UNICASE, "unicase") \
+    X(FONTCAPS, TITLING_CAPS, "titling-caps")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
@@ -243,6 +247,7 @@ enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
 enum { GAL_KWS_COLUMNFILL(GAL_KWENUM_) };
 enum { GAL_KWS_COLUMNSPAN(GAL_KWENUM_) };
+enum { GAL_KWS_FONTCAPS(GAL_KWENUM_) };
 enum { GAL_KWS_FILLRULE(GAL_KWENUM_) };
 enum { GAL_KWS_LINECAP(GAL_KWENUM_) };
 enum { GAL_KWS_LINEJOIN(GAL_KWENUM_) };
@@ -522,7 +527,9 @@ struct gal_cstyle {
     uint8_t text_align, text_align_last, text_transform;
     uint8_t ws_collapse, text_wrap, word_break, overflow_wrap;
     uint8_t hyphens, direction, unicode_bidi, writing_mode;
-    uint8_t vertical_align; uint8_t pad2[3];
+    uint8_t vertical_align;
+    uint8_t font_variant_caps;       // GAL_FONTCAPS_ (small-caps: see gal_run.caps)
+    uint8_t pad2[2];
     gal_len vertical_align_len;
     gal_len text_indent;
     float   letter_spacing, word_spacing;   // px (normal: 0)

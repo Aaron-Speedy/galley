@@ -1,0 +1,11 @@
+<!doctype html>
+<title>ua/text-overflow-small-caps: text-overflow ellipsis on one-line boxes; synthesized small caps</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.e { width: 95px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis } .sc { font-variant: small-caps } .asc { font-variant: all-small-caps }</style>
+<div class=e>XXXX XXXX XXXX</div>
+<div class=e>XX <b>XXXXXX</b> XXX</div>
+<div class=e>XXXXX</div>
+<div class=e style="width:100px">XXXX<span style="display:inline-block;width:30px;height:10px"></span>XXXX</div>
+<p class=sc>Xx xX 12</p>
+<p class=asc>Xx x</p>
+<p style="font: small-caps 20px Ahem">pX</p>

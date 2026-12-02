@@ -182,6 +182,11 @@ The first release. Everything below is new.
   ratio (a set width leaves the height alone); list-box selects, range,
   color and file inputs get Chromium's sizes; radio margins. A
   fieldset's first legend sits in its top border, shrink-to-fit.
+- `text-overflow: ellipsis` on boxes that clip: an overflowing line's
+  last visible run is cut so an ellipsis fits (`gal_run.ellipsis`).
+- `font-variant-caps` (and `font-variant`, `font: small-caps`):
+  synthesized small caps, lowercase drawn uppercase at 0.7 of the size
+  (`gal_run.smallcaps`).
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.

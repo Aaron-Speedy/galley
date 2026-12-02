@@ -1523,6 +1523,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
             gal_outnum_(&o, rn->x); gal_outz_(&o, ","); gal_outnum_(&o, rn->y); gal_outz_(&o, " ");
             gal_outnum_(&o, rn->w); gal_outz_(&o, "x"); gal_outnum_(&o, rn->h);
             if (rn->ellipsis) gal_outz_(&o, " ellipsis");
+            if (rn->smallcaps) gal_outz_(&o, " smallcaps");
             gal_outz_(&o, "\n");
         }
     }

@@ -40,7 +40,8 @@ typedef struct {
     u8  hasintr;
     u8  ifc;                 // a block container with inline content
     u8  replaced;
-    u8  pad;
+    u8  smallcaps;           // text: lowercase drawn as synthesized small capitals
+    i32 toff;                // text: where its source starts in its node's text
     i32 it, nit;             // ifc: items in L->it
     i32 pc, npc;             // text: pieces in L->pc
     gal_str text;            // text: processed text; generated: source text
@@ -751,6 +752,63 @@ static void gal_altboxes_(gal_L *L, i32 bi, gal_str alt, b32 icon)
     }
 }
 
+// font-variant-caps small-caps (and all-small-caps, petite-caps) without
+// a font that has them: Chromium synthesizes them, drawing lowercase (all-:
+// every letter) uppercase at 0.7 of the size. A text node splits into text
+// boxes at those changes, the small ones with an uppercasing style at that
+// size. Returns 0 when the node needs no split.
+static i32 gal_toupper_cp_(i32 c);
+static i32 gal_tolower_cp_(i32 c);
+static b32 gal_smallcaps_(gal_L *L, i32 node, i32 pbox, gal_str text)
+{
+    gal_cstyle const *ps = L->B[pbox].style;
+    i32 fc = ps->font_variant_caps, tt = ps->text_transform;
+    b32 all = fc == GAL_FONTCAPS_ALL_SMALL_CAPS || fc == GAL_FONTCAPS_ALL_PETITE_CAPS;
+    if (!(all || fc == GAL_FONTCAPS_SMALL_CAPS || fc == GAL_FONTCAPS_PETITE_CAPS)) return 0;
+    if (tt == GAL_TEXTTRANSFORM_UPPERCASE && !all) return 0;
+    gal_cstyle *ss = 0;
+    iz i = 0, seg = 0;
+    i32 cur = -1, nseg = 0;
+    while (i <= text.len) {
+        i32 small = -1;
+        iz j = i;
+        if (i < text.len) {
+            i32 c = gal_utf8_((u8 const *)text.data, text.len, &j);
+            b32 lower = gal_toupper_cp_(c) != c, upper = gal_tolower_cp_(c) != c;
+            if (tt == GAL_TEXTTRANSFORM_LOWERCASE && upper) { lower = 1; upper = 0; }
+            small = lower || (all && upper);
+            if (cur < 0) cur = small;
+        }
+        if (i == text.len || small != cur) {
+            if (i == text.len && nseg == 0 && !cur) return 0;   // nothing small: one plain box
+            gal_cstyle const *st = ps;
+            if (cur) {
+                if (!ss) {
+                    ss = NEW(L->t, 1, gal_cstyle);
+                    *ss = *ps;
+                    ss->font_size = ps->font_size * 0.7f;
+                    ss->text_transform = GAL_TEXTTRANSFORM_UPPERCASE;
+                }
+                st = ss;
+            }
+            gal_bnew_(L, node, GAL_BOX_TEXT, st, pbox);
+            gal_box *tx = &L->B[L->nb - 1];
+            tx->flags |= GAL_BF_INLINE;
+            gal_lb *TX = &L->X[L->nb - 1];
+            TX->text.data = text.data + seg;
+            TX->text.len = i - seg;
+            TX->toff = (i32)seg;
+            TX->smallcaps = (u8)cur;
+            nseg++;
+            seg = i;
+            cur = small;
+            if (i == text.len) break;
+        }
+        i = j;
+    }
+    return 1;
+}
+
 // Build the box tree from the styled document. Iterative: a stack of
 // DOM nodes to visit, with exit markers for counters and ::after.
 typedef struct { i32 node, pbox, exit; } gal_bstk;
@@ -790,6 +848,7 @@ static void gal_buildboxes_(gal_L *L)
             if (e.pbox < 0 || !n->text.len) continue;
             gal_box *pb = &L->B[e.pbox];
             if (pb->kind == GAL_BOX_REPLACED) continue;
+            if (gal_smallcaps_(L, node, e.pbox, n->text)) continue;
             gal_box *tx = gal_bnew_(L, node, GAL_BOX_TEXT, pb->style, e.pbox);
             tx->flags |= GAL_BF_INLINE;
             L->X[L->nb - 1].text = n->text;
