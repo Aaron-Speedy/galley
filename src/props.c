@@ -201,6 +201,12 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BACKGROUND_ORIGIN, "background-origin", 0, KWLIST, GAL_KS_BGBOX, background_origin, nbackground_origin) \
     X(BACKGROUND_CLIP, "background-clip", 0, KWLIST, GAL_KS_BGBOX, background_clip, nbackground_clip) \
     X(BACKGROUND_ATTACHMENT, "background-attachment", 0, KWLIST, GAL_KS_BGATTACH, background_attachment, nbackground_attachment) \
+    X(MASK_IMAGE, "mask-image", 0, IMAGES, 0, mask_image, nmask_image) \
+    X(MASK_POSITION, "mask-position", 0, BGPOS, 0, mask_position, nmask_position) \
+    X(MASK_SIZE, "mask-size", 0, BGSIZE, 0, mask_size, nmask_size) \
+    X(MASK_REPEAT, "mask-repeat", 0, BGREPEAT, 0, mask_repeat, nmask_repeat) \
+    X(MASK_ORIGIN, "mask-origin", 0, KWLIST, GAL_KS_BGBOX, mask_origin, nmask_origin) \
+    X(MASK_CLIP, "mask-clip", 0, KWLIST, GAL_KS_BGBOX, mask_clip, nmask_clip) \
     X(BOX_SHADOW, "box-shadow", 0, SHADOW, 1, box_shadow, nbox_shadow) \
     X(TEXT_SHADOW, "text-shadow", 1, SHADOW, 0, text_shadow, ntext_shadow) \
     X(OUTLINE_STYLE, "outline-style", 0, KW, GAL_KS_BORDERSTYLE, outline_style, outline_style) \
@@ -250,7 +256,8 @@ static gal_propdef const gal_props_[] = {
     X(INSET_BLOCK, "inset-block") X(INSET_INLINE, "inset-inline") \
     X(BORDER_BLOCK, "border-block") X(BORDER_INLINE, "border-inline") \
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
-    X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration")
+    X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
+    X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -288,7 +295,15 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-order", GAL_P_ORDER}, {"grid-row-gap", GAL_P_ROW_GAP}, {"grid-column-gap", GAL_P_COLUMN_GAP},
     {"-webkit-text-decoration-line", GAL_P_TEXT_DECORATION_LINE}, {"-webkit-box-shadow", GAL_P_BOX_SHADOW},
     {"-webkit-background-size", GAL_P_BACKGROUND_SIZE}, {"-webkit-background-clip", GAL_P_BACKGROUND_CLIP},
+    {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
+    {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
+
+// List-valued properties are a pointer and an int32_t count, adjacent in
+// gal_cstyle: their addresses from the property's offset and size.
+#define GAL_LISTP_(s, pd, T) ((T const **)(void *)((char *)(s) + (pd)->off))
+#define GAL_LISTN_(s, pd) ((i32 *)(void *)((char *)(s) + (pd)->off + (pd)->size - 4))
 
 // The longhand with the name, or -1. Linear in the table, ASCII
 // case-insensitive; names are short and the table is small, and sheets
@@ -1643,9 +1658,15 @@ static b32 gal_pbgsize1_(gal_vp *p, void *it, i32 arg)
     if (gal_vident_(k, "cover")) { z->kind = GAL_BGSIZE_COVER; p->i++; return 1; }
     if (gal_vident_(k, "contain")) { z->kind = GAL_BGSIZE_CONTAIN; p->i++; return 1; }
     if (!gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->w)) return 0;
-    gal_ctok const *n = gal_vpeek_(p);
-    if (n && n->type != GAL_T_COMMA) { if (!gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->h)) return 0; }
-    else { z->h.kind = GAL_V_KW; z->h.kw = GAL_L_AUTO; }
+    // the second size is optional (in the background shorthand, other
+    // components may follow)
+    i32 save = p->i;
+    if (!gal_vpeek_(p) || !gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->h)) {
+        p->i = save;
+        gal_zero_(&z->h, (iz)sizeof(z->h));
+        z->h.kind = GAL_V_KW;
+        z->h.kw = GAL_L_AUTO;
+    }
     return 1;
 }
 
@@ -1909,6 +1930,9 @@ static i32 gal_shlong_(i32 sh, i32 *out)
                             out[n++] = GAL_P_BACKGROUND_POSITION; out[n++] = GAL_P_BACKGROUND_SIZE;
                             out[n++] = GAL_P_BACKGROUND_REPEAT; out[n++] = GAL_P_BACKGROUND_ORIGIN;
                             out[n++] = GAL_P_BACKGROUND_CLIP; out[n++] = GAL_P_BACKGROUND_ATTACHMENT; break;
+    case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
+                            out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
+                            out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
     case GAL_SH_OUTLINE: out[n++] = GAL_P_OUTLINE_WIDTH; out[n++] = GAL_P_OUTLINE_STYLE; out[n++] = GAL_P_OUTLINE_COLOR; break;
     case GAL_SH_TEXT_DECORATION: out[n++] = GAL_P_TEXT_DECORATION_LINE; out[n++] = GAL_P_TEXT_DECORATION_STYLE;
                                  out[n++] = GAL_P_TEXT_DECORATION_COLOR; out[n++] = GAL_P_TEXT_DECORATION_THICKNESS; break;
@@ -2275,7 +2299,7 @@ static b32 gal_pfont_(gal_vp *p, b32 imp, gal_declv *o)
 
 // background: layers separated by commas, each [image || position [/
 // size]? || repeat || attachment || box || box], the last also a color.
-static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
+static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o, b32 mask)
 {
     i32 nl = 1;
     for (i32 i = p->i; i < p->end; i = gal_cnext_(p->ts, i, p->end)) if (p->ts->t[i].type == GAL_T_COMMA) nl++;
@@ -2313,7 +2337,9 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
             p->i = save;
             if (!gr && gal_pbgrepeat1_(p, &rep[2*l], 0)) { gr = 1; continue; }
             p->i = save;
-            if (!ga && gal_vkwset_(p, GAL_KS_BGATTACH, &kw)) { att[l] = (u8)kw; ga = 1; continue; }
+            if (!mask && !ga && gal_vkwset_(p, GAL_KS_BGATTACH, &kw)) { att[l] = (u8)kw; ga = 1; continue; }
+            p->i = save;
+            if (mask && gal_vident_(gal_vpeek_(p), "no-clip")) { p->i++; clip[l] = GAL_BGBOX_BORDER_BOX; continue; }
             p->i = save;
             if (nbox < 2 && gal_vkwset_(p, GAL_KS_BGBOX, &kw)) {
                 if (!nbox) org[l] = clip[l] = (u8)kw; else clip[l] = (u8)kw;
@@ -2321,7 +2347,7 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
                 continue;
             }
             p->i = save;
-            if (l == nl - 1 && !hascolor) {
+            if (!mask && l == nl - 1 && !hascolor) {
                 gal_scolor *c = NEW(p->t, 1, gal_scolor);
                 if (gal_vcolor_(p, c, 0)) { color.kind = GAL_V_COLOR; color.p = c; hascolor = 1; continue; }
                 p->i = save;
@@ -2338,8 +2364,20 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
         color.p = tr;
     }
     gal_sval v;
-    gal_dpush_(p->t, o, GAL_P_BACKGROUND_COLOR, imp, color);
     gal_zero_(&v, (iz)sizeof(v)); v.kind = GAL_V_DATA; v.num = (f32)nl;
+    if (mask) {
+        // mask: border-box origin by default, like its longhand
+        for (i32 l = 0; l < nl; l++) if (org[l] == GAL_BGBOX_PADDING_BOX && clip[l] == GAL_BGBOX_BORDER_BOX) org[l] = GAL_BGBOX_BORDER_BOX;
+        v.p = img; gal_dpush_(p->t, o, GAL_P_MASK_IMAGE, imp, v);
+        v.p = pos; gal_dpush_(p->t, o, GAL_P_MASK_POSITION, imp, v);
+        v.p = sz; gal_dpush_(p->t, o, GAL_P_MASK_SIZE, imp, v);
+        v.p = rep; gal_dpush_(p->t, o, GAL_P_MASK_REPEAT, imp, v);
+        v.p = org; gal_dpush_(p->t, o, GAL_P_MASK_ORIGIN, imp, v);
+        v.p = clip; gal_dpush_(p->t, o, GAL_P_MASK_CLIP, imp, v);
+        p->i = p->end;
+        return 1;
+    }
+    gal_dpush_(p->t, o, GAL_P_BACKGROUND_COLOR, imp, color);
     v.p = img; gal_dpush_(p->t, o, GAL_P_BACKGROUND_IMAGE, imp, v);
     v.p = pos; gal_dpush_(p->t, o, GAL_P_BACKGROUND_POSITION, imp, v);
     v.p = sz; gal_dpush_(p->t, o, GAL_P_BACKGROUND_SIZE, imp, v);
@@ -2592,7 +2630,8 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         ok = 1;
         break;
     }
-    case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o); break;
+    case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
+    case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:

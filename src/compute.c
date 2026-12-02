@@ -120,11 +120,21 @@ static f64 gal_ext_unitpx_(gal_cc *c, i32 k)
     return u->px + u->em * c->s->font_size + u->vw * c->m->width / 100 + u->vh * c->m->height / 100;
 }
 
+// Computed lengths are kept within +-GAL_MAX_PX (browsers clamp too);
+// NaN becomes 0. Keeps layout arithmetic finite on any input.
+static f64 gal_pxclamp_(f64 v)
+{
+    if (!(v == v)) return 0;
+    if (v > GAL_MAX_PX) return GAL_MAX_PX;
+    if (v < -GAL_MAX_PX) return -GAL_MAX_PX;
+    return v;
+}
+
 static f64 gal_ccabs_(gal_cc *c, f64 v, i32 unit)
 {
-    if (unit < GAL_U_COUNT && gal_units_[unit].rel) return v * gal_rel_(c, gal_units_[unit].rel);
-    if (unit >= GAL_U_CUSTOM) return v * gal_ext_unitpx_(c, unit - GAL_U_CUSTOM);
-    return gal_tocanon_(v, unit, 0);
+    if (unit < GAL_U_COUNT && gal_units_[unit].rel) return gal_pxclamp_(v * gal_rel_(c, gal_units_[unit].rel));
+    if (unit >= GAL_U_CUSTOM) return gal_pxclamp_(v * gal_ext_unitpx_(c, unit - GAL_U_CUSTOM));
+    return gal_pxclamp_(gal_tocanon_(v, unit, 0));
 }
 
 // A specified length-percentage to its computed value.
@@ -156,8 +166,8 @@ static gal_len gal_cclen_(gal_cc *c, gal_sval const *v)
         f64 px, pct;
         if (gal_calclinear_(k, u, &px, &pct)) {
             l.kind = GAL_L_LEN;
-            l.px = (f32)px;
-            l.pct = (f32)pct;
+            l.px = (f32)gal_pxclamp_(px);
+            l.pct = (f32)gal_pxclamp_(pct);
             l.haspct = k->haspct;
             if (v->unit && !k->haspct && l.px < 0) l.px = 0;   // non-negative contexts clamp
         } else {
@@ -256,6 +266,12 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->background_origin = &padbox; s->nbackground_origin = 1;
     s->background_clip = &borderbox; s->nbackground_clip = 1;
     s->background_attachment = &scroll; s->nbackground_attachment = 1;
+    s->mask_image = &noimage; s->nmask_image = 1;
+    s->mask_position = pos00; s->nmask_position = 1;
+    s->mask_size = &sizeauto; s->nmask_size = 1;
+    s->mask_repeat = rep2; s->nmask_repeat = 1;
+    s->mask_origin = &borderbox; s->nmask_origin = 1;
+    s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
     s->text_decoration_thickness.kind = GAL_L_AUTO;
     for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) s->border_radius[q][r].kind = GAL_L_LEN;
@@ -679,8 +695,8 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
             b->stops = st;
             b->nstops = a->nstops;
         }
-        s->background_image = im;
-        s->nbackground_image = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_image) = im;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
     case GAL_PT_BGPOS: {
@@ -688,8 +704,8 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         i32 n = (i32)v->num;
         gal_len *o = NEW(c->t, 2 * n, gal_len);
         for (i32 q = 0; q < 2 * n; q++) o[q] = gal_cclen_(c, &sp[q]);
-        s->background_position = o;
-        s->nbackground_position = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_len) = o;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
     case GAL_PT_BGSIZE: {
@@ -700,20 +716,14 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
             o[q].kind = sz[q].kind;
             if (sz[q].kind == GAL_BGSIZE_LENGTHS) { o[q].w = gal_cclen_(c, &sz[q].w); o[q].h = gal_cclen_(c, &sz[q].h); }
         }
-        s->background_size = o;
-        s->nbackground_size = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_bgsize) = o;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
-    case GAL_PT_BGREPEAT: s->background_repeat = (u8 const *)v->p; s->nbackground_repeat = (i32)v->num; break;
-    case GAL_PT_KWLIST: {
-        u8 const **lp = prop == GAL_P_BACKGROUND_ORIGIN ? &s->background_origin : prop == GAL_P_BACKGROUND_CLIP ?
-                        &s->background_clip : &s->background_attachment;
-        i32 *np = prop == GAL_P_BACKGROUND_ORIGIN ? &s->nbackground_origin : prop == GAL_P_BACKGROUND_CLIP ?
-                  &s->nbackground_clip : &s->nbackground_attachment;
-        *lp = (u8 const *)v->p;
-        *np = (i32)v->num;
+    case GAL_PT_BGREPEAT: case GAL_PT_KWLIST:
+        *GAL_LISTP_(s, &gal_props_[prop], u8) = (u8 const *)v->p;
+        *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
         break;
-    }
     case GAL_PT_SHADOW: {
         gal_shadow const **lp = prop == GAL_P_BOX_SHADOW ? &s->box_shadow : &s->text_shadow;
         i32 *np = prop == GAL_P_BOX_SHADOW ? &s->nbox_shadow : &s->ntext_shadow;

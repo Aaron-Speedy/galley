@@ -195,14 +195,28 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c);
 
 // Collect the items of a block container's inline content, processing
 // text into pieces on the way (white space collapses across boxes).
+// Process the text of block container b's inline content, in order
+// (white space collapses across its boxes). W's sink receives the pieces.
+static void gal_ifctext_(gal_L *L, i32 b, gal_wsstate *W)
+{
+    gal_lb *X = &L->X[b];
+    W->prevspace = 1;   // leading white space of a block collapses away
+    W->prevword = 0;
+    W->capnext = 1;
+    for (i32 k = 0; k < X->nit; k++) {
+        gal_iitem *it = &L->it[X->it + k];
+        if (it->kind == GAL_II_TEXT) gal_textpieces_(L, it->box, W);
+        else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_BLOCK) { W->prevspace = it->kind == GAL_II_BLOCK; W->prevword = 0; }
+        else if (it->kind == GAL_II_BR) { W->prevspace = 1; W->prevword = 0; }
+    }
+}
+
 static void gal_ifcitems_(gal_L *L, i32 b)
 {
     gal_lb *X = &L->X[b];
     X->it = L->nit;
     gal_wsstate W;
     gal_zero_(&W, (iz)sizeof(W));
-    W.prevspace = 1;   // leading white space of a block collapses away
-    W.capnext = 1;
     // iterative walk: descend into inline boxes
     i32 c = L->B[b].first;
     while (c >= 0) {
@@ -222,15 +236,7 @@ static void gal_ifcitems_(gal_L *L, i32 b)
         else if (y->kind == GAL_BOX_INLINE) { kind = GAL_II_OPEN; descend = 1; }
         else if (y->flags & GAL_BF_INLINE) kind = GAL_II_ATOMIC;
         else kind = GAL_II_BLOCK;   // block-level inside inline content
-        if (kind == GAL_II_TEXT) {
-            gal_textpieces_(L, c, &W);
-        } else if (kind == GAL_II_ATOMIC || kind == GAL_II_BLOCK) {
-            W.prevspace = kind == GAL_II_BLOCK;
-            W.prevword = 0;
-        } else if (kind == GAL_II_BR) {
-            W.prevspace = 1;
-            W.prevword = 0;
-        }
+        (void)W;
         if (kind >= 0) {
             gal_iitem *it = PUSH(L->t, L->it, L->nit, L->cit);
             it->kind = (u8)kind;
@@ -710,6 +716,13 @@ static f32 gal_vshift_(gal_L *L, gal_cstyle const *s, gal_cstyle const *ps, f32 
 // Lay out one line: items [s, e). startx and avr bound the line (container
 // coordinates); mode 1: the last line, 2: ends at a forced break, 3: an
 // empty line (no line box). openstk: inline boxes open at the start.
+// The leading above the glyphs: half the leading, floored to whole pixels
+// as Chromium does (the rest goes below).
+static f32 gal_halflead_(f32 lead)
+{
+    return (f32)gal_floor_(lead / 2);
+}
+
 static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 avr, b32 mode, b32 forcedend,
                             i32 *openstk, i32 nopen)
 {
@@ -795,7 +808,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     vb[0].base = 0;
     vb[0].ctop = -ra;
     vb[0].cbot = rd;
-    vb[0].top = -ra - (rlh - ra - rd) / 2;
+    vb[0].top = -ra - gal_halflead_(rlh - ra - rd);
     vb[0].bot = vb[0].top + rlh;
     vb[0].va = 0;
     nvb = 1;
@@ -813,7 +826,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
         v->ctop = v->base - a;
         v->cbot = v->base + d;
-        v->top = v->base - a - (lh - a - d) / 2;
+        v->top = v->base - a - gal_halflead_(lh - a - d);
         v->bot = v->top + lh;
         vstk[nv++] = nvb++;
     }
@@ -885,7 +898,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
                 v->ctop = v->base - a;
                 v->cbot = v->base + d;
-                v->top = v->base - a - (lh - a - d) / 2;
+                v->top = v->base - a - gal_halflead_(lh - a - d);
                 v->bot = v->top + lh;
                 fx0[nv] = cx + y->margin[3];
                 vstk[nv++] = nvb++;
@@ -1234,6 +1247,7 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
     f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    b32 fill = 0;
     if (w < 0) {
         if (shrink) {
             f32 mn, mx;
@@ -1244,10 +1258,16 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
         } else {
             w = avail - x->margin[1] - x->margin[3];
             if (w < gal_pbh_(x)) w = gal_pbh_(x);
-            ml = mr = 0;
+            fill = 1;
         }
     }
-    w = gal_clampw_(L, b, w, cbw);
+    {
+        // auto margins with an auto width are 0, unless min- or max-width
+        // changed the width: then they take the rest (CSS 2 10.4)
+        f32 w0 = w;
+        w = gal_clampw_(L, b, w, cbw);
+        if (fill && w == w0) ml = mr = 0;
+    }
     f32 rest = avail - w - (ml ? 0 : x->margin[3]) - (mr ? 0 : x->margin[1]);
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;

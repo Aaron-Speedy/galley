@@ -82,7 +82,8 @@ tests, which pass) make processing instructions.
 Headless Chromium boxes (getBoundingClientRect) and text fragments
 (Range.getClientRects) for 398 pages using the Ahem font, compared within
 0.5px (`tools/layout_compare.py`). Galley's default text measurer has
-Ahem's metrics.
+Ahem's metrics. `tests/layout/floor.txt` records the agreement the runner
+must keep.
 
 | area | pages | elements | text |
 |---|---|---|---|
@@ -90,26 +91,39 @@ Ahem's metrics.
 | inline | 50/50 | 194/194 | 129/129 |
 | float | 37/37 | 168/168 | 51/51 |
 | position | 36/37 | 155/156 | 34/34 |
-| flex | 51/52 | 280/282 | 88/89 |
-| grid | 41/42 | 244/245 | 122/122 |
+| flex | 52/52 | 282/282 | 89/89 |
+| grid | 42/42 | 245/245 | 122/122 |
 | table | 11/11 | 86/86 | 27/27 |
 | generated content | 13/14 | 62/62 | 23/25 |
 | UA defaults | 12/14 | 62/72 | 32/40 |
 | WPT css2 | 5/6 | 53/56 | 27/30 |
-| WPT flexbox | 5/13 | 482/695 | 0/1 |
-| WPT grid | 22/62 | 1433/2378 | 332/432 |
-| WPT sizing | 1/7 | 102/454 | 112/528 |
+| WPT flexbox | 7/13 | 617/695 | 0/1 |
+| WPT grid | 23/62 | 1450/2378 | 332/432 |
+| WPT sizing | 1/7 | 214/454 | 266/495 |
 
 WPT data-expected values (an independent source of truth): css2 20/20,
-flexbox 1527/1762, grid 2094/2552, sizing 109/339.
+flexbox 1712/1762, grid 2151/2552, sizing 248/339.
 
-Known differences in the focused corpus: `ua/pre` and `ua/inline-elements`
-use Chromium's real monospace font (Ahem metrics cannot match it);
-`generated/list-inside` uses a bullet glyph Ahem lacks (Chromium falls
-back to another font); `position/abs-transform-cb` needs transforms
-(galley does not model transforms); `grid/abspos-in-grid` needs grid
-areas as containing blocks; `flex/column-shrink` is a column flex
-container's min-height edge case.
+Known differences, all outside what Ahem-based comparison can settle or
+outside the 1.0 scope:
+- `ua/pre`, `ua/inline-elements`: Chromium uses its real monospace font
+  for `<pre>` and `<code>` (Ahem metrics cannot match it).
+- `generated/list-inside`: the disc bullet is a glyph Ahem lacks; Chromium
+  falls back to another font.
+- `position/abs-transform-cb`: transforms are out of scope.
+- WPT grid: 11 pages use baseline alignment or position: sticky inside
+  grids; others use writing modes (vertical-lr/rl, out of scope) or
+  Chromium's default serif font on the line around inline grids (1px
+  baseline differences); the rest are track sizing corner cases
+  (percentage tracks in indefinite containers, second-pass content
+  alignment, intrinsic contributions with min/max keywords).
+- WPT flexbox: intrinsic sizes of flex containers whose items have
+  min/max widths, align-content with column wrap reversal, auto margins
+  in column-reverse wrap.
+- WPT sizing: sizing keywords inside intrinsic contributions (inline
+  blocks and floats wrapping their contents differently).
+- `wpt/css2/positioning-inline-static-position-001`: the failing cases
+  are the ones the test itself marks as not interoperable.
 
 ### Speed
 

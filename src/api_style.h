@@ -333,6 +333,14 @@ struct gal_cstyle {
     uint8_t    const *background_origin;     int32_t nbackground_origin;
     uint8_t    const *background_clip;       int32_t nbackground_clip;
     uint8_t    const *background_attachment; int32_t nbackground_attachment;
+    // mask layers (mask-* and -webkit-mask-*), like the background's,
+    // cycled to the length of mask_image; no mask when it is one "none"
+    gal_image  const *mask_image;            int32_t nmask_image;
+    gal_len    const *mask_position;         int32_t nmask_position;        // x, y pairs
+    gal_bgsize const *mask_size;             int32_t nmask_size;
+    uint8_t    const *mask_repeat;           int32_t nmask_repeat;          // x, y pairs
+    uint8_t    const *mask_origin;           int32_t nmask_origin;
+    uint8_t    const *mask_clip;             int32_t nmask_clip;
     gal_shadow const *box_shadow; int32_t nbox_shadow;
     gal_shadow const *text_shadow; int32_t ntext_shadow;
     uint8_t outline_style, text_decoration_line, text_decoration_style, pad7;
@@ -345,7 +353,11 @@ struct gal_cstyle {
     gal_str const *font_family; int32_t nfont_family;
     float   font_size;               // px
     int32_t font_weight;             // 1..1000
-    uint8_t font_style, pad1[3];
+    uint8_t font_style;
+    uint8_t font_size_kw;            // 1: the size comes from a keyword (or
+                                     // inherits one), so the generic
+                                     // monospace family scales it (13/16)
+    uint8_t pad1[2];
     float   font_stretch;            // percent
     int32_t font;                    // the host's font handle (gal_host.font)
 
