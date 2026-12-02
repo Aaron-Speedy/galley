@@ -3,7 +3,7 @@
 """corpus.py: score Galley against headless Chromium on real sites.
 
 Usage:
-    browser/tools/corpus.py [--out DIR] [--only PATTERN] [--galley-only]
+    browser/tools/corpus.py [--out DIR] [--only PATTERN] [--galley-only] [--jobs N]
 
 Every site of tests/corpus/sites.txt is shot full page at 1024 wide by
 galley-browser (g.png) and by headless Chromium with scripts off (c.png,
@@ -16,6 +16,8 @@ that match):
             page people see (not a Galley bug)
 DIR (default .work/corpus) gets a folder per site and scores.tsv.
 --galley-only reshoots Galley and keeps Chromium's shots (after a fix).
+--jobs N runs at most N renderers at once (default 5: Chromium and four
+Galley shots).
 """
 import os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -88,7 +90,7 @@ def score(a, b):
 def main():
     args = sys.argv[1:]
     out = os.path.join(ROOT, ".work", "corpus")
-    only, gonly = None, False
+    only, gonly, jobs = None, False, 5
     while args:
         a = args.pop(0)
         if a == "--out":
@@ -97,6 +99,8 @@ def main():
             only = args.pop(0)
         elif a == "--galley-only":
             gonly = True
+        elif a == "--jobs":
+            jobs = max(1, int(args.pop(0)))
         else:
             print(__doc__)
             return 2
@@ -112,8 +116,8 @@ def main():
             with open(os.path.join(out, "chrome-%s.log" % f[0]), "w") as log:
                 subprocess.run([sys.executable, os.path.join(HERE, "chrome_shot.py"), "--full"] + flag + pairs,
                                stdout=log, stderr=log)
-    with ThreadPoolExecutor(5) as ex:
-        cf = None if gonly else ex.submit(chrome)
+    with ThreadPoolExecutor(1) as cx, ThreadPoolExecutor(max(1, jobs - (0 if gonly else 1))) as ex:
+        cf = None if gonly else cx.submit(chrome)
         gres = list(ex.map(lambda s: galley(s[1], os.path.join(out, s[2])), ss))
         if cf:
             cf.result()
