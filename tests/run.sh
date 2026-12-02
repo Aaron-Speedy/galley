@@ -10,9 +10,9 @@ SAN="-std=c99 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefine
 status=0
 run() {
     name=$1; shift
-    nice gcc $CFLAGS -o .work/tests/$name tests/$name.c -lpthread 2>.work/tests/$name.log ||
+    nice gcc $CFLAGS -o .work/tests/$name tests/$name.c -lpthread -lm 2>.work/tests/$name.log ||
         { echo "BUILD FAIL $name"; cat .work/tests/$name.log; status=1; return; }
-    nice clang $SAN -o .work/tests/$name-san tests/$name.c -lpthread 2>>.work/tests/$name.log ||
+    nice clang $SAN -o .work/tests/$name-san tests/$name.c -lpthread -lm 2>>.work/tests/$name.log ||
         { echo "BUILD FAIL $name (sanitizers)"; status=1; return; }
     echo "== $name"
     .work/tests/$name "$@" | tail -n 2 || status=1
@@ -23,5 +23,6 @@ run() {
 }
 # --- test programs ---
 run html5lib vendor/html5lib-tests
+run css vendor/css-parsing-tests
 # ---------------------
 exit $status

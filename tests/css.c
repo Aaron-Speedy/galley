@@ -23,13 +23,22 @@ struct J {
     J **v; int n, cap;         // arrays
 };
 
-static J *jnew(int type) { J *j = calloc(1, sizeof(J)); j->type = type; return j; }
+// JSON values live in an arena, freed at the end.
+static gal_arena jar;
+static void *jalloc(size_t n) { void *p = gal_alloc(&jar, (ptrdiff_t)n, 16); if (!p) exit(3); return p; }
+static J *jnew(int type) { J *j = jalloc(sizeof(J)); j->type = type; return j; }
 static void jpush(J *a, J *x)
 {
-    if (a->n == a->cap) { a->cap = a->cap ? a->cap * 2 : 8; a->v = realloc(a->v, sizeof(J *) * a->cap); }
+    if (a->n == a->cap) {
+        int nc = a->cap ? a->cap * 2 : 8;
+        J **v = jalloc(sizeof(J *) * nc);
+        if (a->n) memcpy(v, a->v, sizeof(J *) * a->n);
+        a->v = v;
+        a->cap = nc;
+    }
     a->v[a->n++] = x;
 }
-static J *jstr(char const *s, long n) { J *j = jnew(J_STR); j->str = malloc(n + 1); memcpy(j->str, s, n); j->str[n] = 0; j->len = n; return j; }
+static J *jstr(char const *s, long n) { J *j = jnew(J_STR); j->str = jalloc(n + 1); memcpy(j->str, s, n); j->str[n] = 0; j->len = n; return j; }
 static J *jstrz(char const *s) { return jstr(s, (long)strlen(s)); }
 static J *jnum(double v) { J *j = jnew(J_NUM); j->num = v; return j; }
 
@@ -60,7 +69,7 @@ static J *jparse(void)
     }
     if (*jp == '"') {
         jp++;
-        char *buf = malloc(strlen(jp) + 8);
+        char *buf = jalloc(strlen(jp) + 8);
         long n = 0;
         while (*jp != '"') {
             if (*jp == '\\') {
@@ -89,7 +98,6 @@ static J *jparse(void)
         }
         jp++;
         J *s = jstr(buf, n);
-        free(buf);
         return s;
     }
     if (!strncmp(jp, "null", 4)) { jp += 4; return jnew(J_NULL); }
@@ -372,6 +380,7 @@ int main(int argc, char **argv)
         else dir = argv[i];
     }
     arena = gal_newarena(1 << 20);
+    jar = gal_newarena(1 << 22);
     cx = gal_new(&arena, 0);
     static char const *files[] = {
         "component_value_list.json", "one_component_value.json", "declaration_list.json",
@@ -386,6 +395,7 @@ int main(int argc, char **argv)
     for (unsigned i = 0; i < sizeof files / sizeof *files; i++) runfile(dir, files[i], &tp, &tt);
     printf("css-parsing-tests: %d / %d (%.1f%%)\n", tp, tt, tt ? 100.0 * tp / tt : 0);
     gal_freechain(&arena);
+    gal_freechain(&jar);
     return tp == tt ? 0 : 1;
 }
 
