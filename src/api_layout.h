@@ -84,6 +84,9 @@ typedef struct gal_run {
     int32_t font;          // the host's font handle
     float size;            // font size, px
     int32_t hyphen;        // ends where a hyphen should be drawn
+    int32_t ellipsis;      // an ellipsis (U+2026, the run's font) is drawn
+                           // at x + w: the last line a line-clamp keeps
+                           // (the run's text was cut to make room for it)
 } gal_run;
 
 // Lay out the styled document (gal_style first) for the media. Returns 0

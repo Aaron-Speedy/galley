@@ -280,6 +280,11 @@ int main(void)
         float pts[8], m[6];
         CHECK(pb >= 0 && gal_box_clip(d9, pb, &cs, pts, 4) == GAL_CLIP_POLYGON && cs.npts == 3, "::before clip-path");
         CHECK(pb >= 0 && gal_box_transform(d9, pb, m) == 1 && m[0] == 2, "::before transform");
+        gal_doc *d10 = gal_parse(cx, &a, GAL_S("<div style=\"position:absolute;left:10px;top:0;width:50px;height:50px;clip:rect(5px,auto,20px,10px)\"></div>"));
+        CHECK(gal_style(d10, &m9) && gal_layout(d10, &m9), "clip rect layout");
+        int32_t cb = -1;
+        for (int32_t q = 0; q < d10->nboxes; q++) if (d10->boxes[q].node > 0 && seq(gal_atom_name(d10, d10->nodes[d10->boxes[q].node].name), GAL_S("div"))) cb = q;
+        CHECK(cb >= 0 && gal_box_clip(d10, cb, &cs, 0, 0) == GAL_CLIP_INSET && cs.x == 20 && cs.y == 5 && cs.w == 40 && cs.h == 15, "clip: rect()");
     }
     // url() values resolve against their sheet's URL
     {
