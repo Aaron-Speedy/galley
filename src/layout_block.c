@@ -1292,7 +1292,9 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
-    else if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+    // over-constrained: the containing block's direction says which margin gives
+    else if ((x->parent >= 0 ? L->B[x->parent].style->direction : s->direction) == GAL_DIRECTION_RTL)
+        x->margin[3] = avail - w - x->margin[1];
     else x->margin[1] = avail - w - x->margin[3];
     x->w = w;
     L->X[b].wset = 1;

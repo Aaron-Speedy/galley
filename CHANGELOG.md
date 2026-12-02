@@ -62,6 +62,8 @@ The first release. Everything below is new.
   with their text baselines.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
+- An over-constrained block's ignored margin follows its containing
+  block's direction, not its own (an rtl child of an ltr parent).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
