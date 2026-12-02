@@ -14196,6 +14196,329 @@ static b32 gal_pcomma_(gal_vp *p, i32 i)
 
 // ---- clip-path ----
 
+// ---- path() and shape(): flattened to polygons ----
+
+static b32 gal_pangle_(gal_vp *p, b32 zerook, f64 *deg);
+
+// A path-data number: sign, digits, fraction, exponent (already checked).
+static f64 gal_pathnum_(gal_str v)
+{
+    f64 x = 0, sc = 1;
+    b32 neg = 0;
+    iz i = 0;
+    if (i < v.len && (v.data[i] == '-' || v.data[i] == '+')) neg = v.data[i++] == '-';
+    for (; i < v.len && gal_isdigit_((u8)v.data[i]); i++) x = x * 10 + (v.data[i] - '0');
+    if (i < v.len && v.data[i] == '.') for (i++; i < v.len && gal_isdigit_((u8)v.data[i]); i++) { sc /= 10; x += (v.data[i] - '0') * sc; }
+    if (i < v.len && (v.data[i] | 32) == 'e') {
+        i++;
+        b32 en = 0;
+        i32 e = 0;
+        if (i < v.len && (v.data[i] == '-' || v.data[i] == '+')) en = v.data[i++] == '-';
+        for (; i < v.len && gal_isdigit_((u8)v.data[i]) && e < 400; i++) e = e * 10 + (v.data[i] - '0');
+        x *= gal_pow_(10, en ? -e : e);
+    }
+    return neg ? -x : x;
+}
+
+// A point as px plus a percentage of the reference box, per axis: curves
+// are flattened as linear combinations, exact for both parts.
+typedef struct { f64 px[2], pc[2]; } gal_spt;
+typedef struct { gal_t *t; gal_spt *v; i32 n, cap; gal_spt start, cur, ctl; b32 hasctl; b32 bad; } gal_flat;
+
+static void gal_flatpush_(gal_flat *F, gal_spt q)
+{
+    if (F->n >= 8192) { F->bad = 1; return; }
+    *PUSH(F->t, F->v, F->n, F->cap) = q;
+    F->cur = q;
+}
+
+static gal_spt gal_sptlerp_(gal_spt const *p, f64 const *w, i32 n)
+{
+    gal_spt r;
+    gal_zero_(&r, (iz)sizeof(r));
+    for (i32 k = 0; k < n; k++)
+        for (i32 a = 0; a < 2; a++) { r.px[a] += w[k] * p[k].px[a]; r.pc[a] += w[k] * p[k].pc[a]; }
+    return r;
+}
+
+// A cubic (or quadratic, nc 3) Bezier from the current point, 16 segments.
+static void gal_flatcurve_(gal_flat *F, gal_spt c1, gal_spt c2, gal_spt e, i32 nc)
+{
+    gal_spt P[4] = {F->cur, c1, c2, e};
+    if (nc == 3) P[2] = e;
+    for (i32 s = 1; s <= 16; s++) {
+        f64 t = s / 16.0, u = 1 - t, w[4];
+        if (nc == 3) { w[0] = u * u; w[1] = 2 * u * t; w[2] = t * t; }
+        else { w[0] = u * u * u; w[1] = 3 * u * u * t; w[2] = 3 * u * t * t; w[3] = t * t * t; }
+        gal_flatpush_(F, gal_sptlerp_(P, w, nc));
+    }
+}
+
+// An SVG elliptical arc from the current point to e (px only: radii and
+// both ends resolved in px; percentages are dropped).
+static void gal_flatarc_(gal_flat *F, f64 rx, f64 ry, f64 rot, b32 large, b32 sweep, gal_spt e)
+{
+    f64 x1 = F->cur.px[0], y1 = F->cur.px[1], x2 = e.px[0], y2 = e.px[1];
+    rx = gal_fabs_(rx); ry = gal_fabs_(ry);
+    if (rx == 0 || ry == 0) { gal_flatpush_(F, e); return; }
+    f64 ph = rot * gal_pi_ / 180, cp = gal_cos_(ph), sp = gal_sin_(ph);
+    f64 dx = (x1 - x2) / 2, dy = (y1 - y2) / 2;
+    f64 xp = cp * dx + sp * dy, yp = -sp * dx + cp * dy;
+    f64 lam = xp * xp / (rx * rx) + yp * yp / (ry * ry);
+    if (lam > 1) { f64 s = gal_sqrt_(lam); rx *= s; ry *= s; }
+    f64 num = rx * rx * ry * ry - rx * rx * yp * yp - ry * ry * xp * xp, den = rx * rx * yp * yp + ry * ry * xp * xp;
+    f64 co = den > 0 && num > 0 ? gal_sqrt_(num / den) : 0;
+    if (large == sweep) co = -co;
+    f64 cxp = co * rx * yp / ry, cyp = -co * ry * xp / rx;
+    f64 cx = cp * cxp - sp * cyp + (x1 + x2) / 2, cy = sp * cxp + cp * cyp + (y1 + y2) / 2;
+    f64 t1 = gal_atan2_((yp - cyp) / ry, (xp - cxp) / rx), t2 = gal_atan2_((-yp - cyp) / ry, (-xp - cxp) / rx);
+    f64 dt = t2 - t1;
+    if (sweep && dt < 0) dt += 2 * gal_pi_;
+    if (!sweep && dt > 0) dt -= 2 * gal_pi_;
+    for (i32 s = 1; s <= 24; s++) {
+        f64 t = t1 + dt * s / 24, ex = rx * gal_cos_(t), ey = ry * gal_sin_(t);
+        gal_spt q;
+        gal_zero_(&q, (iz)sizeof(q));
+        q.px[0] = cp * ex - sp * ey + cx;
+        q.px[1] = sp * ex + cp * ey + cy;
+        if (s == 24) q = e;
+        gal_flatpush_(F, q);
+    }
+}
+
+static void gal_flatclose_(gal_flat *F)
+{
+    // back to the subpath's start; later subpaths join through it
+    gal_flatpush_(F, F->start);
+}
+
+// SVG path data, in px.
+static b32 gal_flatpath_(gal_flat *F, gal_str d)
+{
+    iz i = 0;
+    u8 cmd = 0;
+    gal_spt first;
+    gal_zero_(&first, (iz)sizeof(first));
+    b32 any = 0;
+    for (;;) {
+        while (i < d.len && (d.data[i] == ' ' || d.data[i] == ',' || d.data[i] == '\t' || d.data[i] == '\n' || d.data[i] == '\r')) i++;
+        if (i >= d.len) break;
+        u8 ch = (u8)d.data[i];
+        if (gal_isalpha_(ch)) { cmd = ch; i++; if (cmd == 'z' || cmd == 'Z') { gal_flatclose_(F); F->cur = F->start; F->hasctl = 0; } continue; }
+        if (!cmd || cmd == 'z' || cmd == 'Z') return 0;
+        u8 lc = (u8)(cmd | 32);
+        b32 rel = cmd == lc;
+        i32 want = lc == 'm' || lc == 'l' || lc == 't' ? 2 : lc == 'h' || lc == 'v' ? 1 : lc == 's' || lc == 'q' ? 4 :
+                   lc == 'c' ? 6 : lc == 'a' ? 7 : 0;
+        if (!want) return 0;
+        f64 a[7];
+        for (i32 q = 0; q < want; q++) {
+            while (i < d.len && (d.data[i] == ' ' || d.data[i] == ',' || d.data[i] == '\t' || d.data[i] == '\n' || d.data[i] == '\r')) i++;
+            if (lc == 'a' && (q == 3 || q == 4)) {
+                if (i >= d.len || (d.data[i] != '0' && d.data[i] != '1')) return 0;
+                a[q] = d.data[i++] - '0';
+                continue;
+            }
+            iz j = i;
+            if (j < d.len && (d.data[j] == '-' || d.data[j] == '+')) j++;
+            b32 dig = 0;
+            while (j < d.len && gal_isdigit_((u8)d.data[j])) { j++; dig = 1; }
+            if (j < d.len && d.data[j] == '.') { j++; while (j < d.len && gal_isdigit_((u8)d.data[j])) { j++; dig = 1; } }
+            if (!dig) return 0;
+            if (j < d.len && (d.data[j] == 'e' || d.data[j] == 'E')) {
+                iz k = j + 1;
+                if (k < d.len && (d.data[k] == '-' || d.data[k] == '+')) k++;
+                if (k < d.len && gal_isdigit_((u8)d.data[k])) { j = k; while (j < d.len && gal_isdigit_((u8)d.data[j])) j++; }
+            }
+            gal_str ns = {d.data + i, j - i};
+            a[q] = gal_pathnum_(ns);
+            i = j;
+        }
+        f64 ox = rel ? F->cur.px[0] : 0, oy = rel ? F->cur.px[1] : 0;
+        gal_spt e, c1, c2;
+        gal_zero_(&e, (iz)sizeof(e)); gal_zero_(&c1, (iz)sizeof(c1)); gal_zero_(&c2, (iz)sizeof(c2));
+        switch (lc) {
+        case 'm':
+            e.px[0] = ox + a[0]; e.px[1] = oy + a[1];
+            if (any) gal_flatpush_(F, first);   // rejoin the first subpath's start
+            if (!any) first = e;
+            any = 1;
+            F->start = e;
+            gal_flatpush_(F, e);
+            cmd = rel ? 'l' : 'L';
+            F->hasctl = 0;
+            continue;
+        case 'l': e.px[0] = ox + a[0]; e.px[1] = oy + a[1]; gal_flatpush_(F, e); F->hasctl = 0; continue;
+        case 'h': e = F->cur; e.px[0] = ox + a[0]; gal_flatpush_(F, e); F->hasctl = 0; continue;
+        case 'v': e = F->cur; e.px[1] = oy + a[0]; gal_flatpush_(F, e); F->hasctl = 0; continue;
+        case 'c': case 's': case 'q': case 't': {
+            i32 k = 0;
+            b32 cubic = lc == 'c' || lc == 's';
+            if (lc == 'c' || lc == 'q') { c1.px[0] = ox + a[0]; c1.px[1] = oy + a[1]; k = 2; }
+            else {
+                // the reflection of the last control point, or the current point
+                c1 = F->cur;
+                if (F->hasctl) for (i32 q = 0; q < 2; q++) c1.px[q] = 2 * F->cur.px[q] - F->ctl.px[q];
+            }
+            if (lc == 'c') { c2.px[0] = ox + a[2]; c2.px[1] = oy + a[3]; k = 4; }
+            if (lc == 's') { c2.px[0] = ox + a[0]; c2.px[1] = oy + a[1]; k = 2; }
+            e.px[0] = ox + a[k]; e.px[1] = oy + a[k + 1];
+            gal_flatcurve_(F, c1, c2, e, cubic ? 4 : 3);
+            F->ctl = cubic ? c2 : c1;
+            F->hasctl = 1;
+            continue;
+        }
+        case 'a':
+            e.px[0] = ox + a[5]; e.px[1] = oy + a[6];
+            gal_flatarc_(F, a[0], a[1], a[2], a[3] != 0, a[4] != 0, e);
+            F->hasctl = 0;
+            continue;
+        }
+    }
+    if (any) gal_flatpush_(F, first);
+    return any && !F->bad;
+}
+
+// A <length-percentage> of shape() as px plus percent (relative units at
+// 16px: no font is known while parsing).
+static b32 gal_pshapelp_(gal_vp *p, f64 *px, f64 *pc)
+{
+    gal_sval v;
+    *px = *pc = 0;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (k && k->type == GAL_T_NUMBER && k->num == 0) { p->i++; return 1; }
+    if (!gal_plp_(p, 0, &v) || v.kind != GAL_V_LEN) return 0;
+    if (v.unit == GAL_U_PCT) *pc = v.num;
+    else if (v.unit < GAL_U_COUNT && gal_units_[v.unit].rel) *px = v.num * 16;
+    else *px = gal_tocanon_(v.num, v.unit, 0);
+    return 1;
+}
+
+static b32 gal_pshapept_(gal_vp *p, gal_spt *q)
+{
+    gal_zero_(q, (iz)sizeof(*q));
+    return gal_pshapelp_(p, &q->px[0], &q->pc[0]) && gal_pshapelp_(p, &q->px[1], &q->pc[1]);
+}
+
+// shape( <fill-rule>? from <position>, <command>#): flattened.
+static b32 gal_flatshape_(gal_flat *F, gal_vp *p, u8 *evenodd)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "evenodd") || gal_vident_(k, "nonzero")) { *evenodd = gal_vident_(k, "evenodd"); p->i++; }
+    if (!gal_vident_(gal_vpeek_(p), "from")) return 0;
+    p->i++;
+    gal_spt s;
+    if (!gal_pshapept_(p, &s)) return 0;
+    F->start = s;
+    gal_flatpush_(F, s);
+    while (gal_vpeek_(p)) {
+        if (!gal_pcomma_(p, 1)) return 0;
+        k = gal_vpeek_(p);
+        if (!k || k->type != GAL_T_IDENT) return 0;
+        p->i++;
+        if (gal_vident_(k, "close")) { gal_flatclose_(F); F->cur = F->start; continue; }
+        b32 hl = gal_vident_(k, "hline"), vl = gal_vident_(k, "vline");
+        b32 mv = gal_vident_(k, "move"), ln = gal_vident_(k, "line"), cu = gal_vident_(k, "curve"),
+            sm = gal_vident_(k, "smooth"), ar = gal_vident_(k, "arc");
+        if (!(hl || vl || mv || ln || cu || sm || ar)) return 0;
+        gal_ctok const *tb = gal_vpeek_(p);
+        b32 by = gal_vident_(tb, "by");
+        if (!by && !gal_vident_(tb, "to")) return 0;
+        p->i++;
+        gal_spt e = F->cur, o = F->cur, base;
+        gal_zero_(&base, (iz)sizeof(base));
+        if (by) base = o;
+        if (hl || vl) {
+            i32 ax = hl ? 0 : 1;
+            f64 px, pc;
+            if (!gal_pshapelp_(p, &px, &pc)) return 0;
+            e.px[ax] = base.px[ax] + px; e.pc[ax] = base.pc[ax] + pc;
+            gal_flatpush_(F, e);
+            continue;
+        }
+        gal_spt d;
+        if (!gal_pshapept_(p, &d)) return 0;
+        for (i32 a = 0; a < 2; a++) { e.px[a] = base.px[a] + d.px[a]; e.pc[a] = base.pc[a] + d.pc[a]; }
+        if (mv) { F->start = e; gal_flatpush_(F, e); continue; }
+        if (ln) { gal_flatpush_(F, e); continue; }
+        if (cu || sm) {
+            gal_spt c1, c2;
+            i32 nc = 3;
+            if (sm) { c1 = o; if (F->hasctl) for (i32 a = 0; a < 2; a++) { c1.px[a] = 2 * o.px[a] - F->ctl.px[a]; c1.pc[a] = 2 * o.pc[a] - F->ctl.pc[a]; } }
+            gal_ctok const *w = gal_vpeek_(p);
+            if (gal_vident_(w, "with")) {
+                p->i++;
+                gal_spt c;
+                if (!gal_pshapept_(p, &c)) return 0;
+                if (by) for (i32 a = 0; a < 2; a++) { c.px[a] += o.px[a]; c.pc[a] += o.pc[a]; }
+                if (sm) { c2 = c; nc = 4; }
+                else {
+                    c1 = c;
+                    if (gal_vdelim_(gal_vpeek_(p), '/')) {
+                        p->i++;
+                        if (!gal_pshapept_(p, &c2)) return 0;
+                        if (by) for (i32 a = 0; a < 2; a++) { c2.px[a] += o.px[a]; c2.pc[a] += o.pc[a]; }
+                        nc = 4;
+                    } else c2 = e;
+                }
+            } else if (cu) return 0;
+            else c2 = e;
+            gal_flatcurve_(F, c1, c2, e, nc);
+            F->ctl = nc == 4 ? c2 : c1;
+            F->hasctl = 1;
+            continue;
+        }
+        // arc to <pt> of <lp>{1,2} [cw|ccw|large|small|rotate <angle>]*:
+        // radii in px (percentages dropped)
+        if (!gal_vident_(gal_vpeek_(p), "of")) return 0;
+        p->i++;
+        f64 rx, ry, pc;
+        if (!gal_pshapelp_(p, &rx, &pc)) return 0;
+        ry = rx;
+        gal_ctok const *z = gal_vpeek_(p);
+        if (z && (z->type == GAL_T_DIMENSION || z->type == GAL_T_PERCENTAGE || z->type == GAL_T_NUMBER) && !gal_pshapelp_(p, &ry, &pc)) return 0;
+        b32 cw = 0, large = 0;
+        f64 rot = 0;
+        while ((z = gal_vpeek_(p)) && z->type == GAL_T_IDENT) {
+            if (gal_vident_(z, "cw")) cw = 1;
+            else if (gal_vident_(z, "large")) large = 1;
+            else if (gal_vident_(z, "rotate")) { p->i++; if (!gal_pangle_(p, 1, &rot)) return 0; continue; }
+            else if (!gal_vident_(z, "ccw") && !gal_vident_(z, "small")) return 0;
+            p->i++;
+        }
+        gal_flatarc_(F, rx, ry, rot, large, cw, e);
+    }
+    return !F->bad && F->n >= 3;
+}
+
+// The flattened points as polygon coordinates (px, %, or calc() of both).
+static gal_sval *gal_flatpts_(gal_flat *F)
+{
+    gal_sval *v = NEW(F->t, 2 * F->n + 1, gal_sval);
+    for (i32 q = 0; q < F->n; q++)
+        for (i32 a = 0; a < 2; a++) {
+            gal_sval *o = &v[2 * q + a];
+            f64 px = F->v[q].px[a], pc = F->v[q].pc[a];
+            o->kind = GAL_V_LEN;
+            if (pc == 0) { o->unit = GAL_U_PX; o->num = (f32)px; }
+            else if (px == 0) { o->unit = GAL_U_PCT; o->num = (f32)pc; }
+            else {
+                gal_cop *ops = NEW(F->t, 3, gal_cop);
+                ops[0].op = GAL_C_LEAF; ops[0].unit = GAL_U_PX; ops[0].v = px;
+                ops[1].op = GAL_C_LEAF; ops[1].unit = GAL_U_PCT; ops[1].v = pc;
+                ops[2].op = GAL_C_ADD; ops[2].arity = 2;
+                gal_calc *c = NEW(F->t, 1, gal_calc);
+                c->op = ops;
+                c->n = 3;
+                c->type = GAL_TY_LENGTH;
+                c->haspct = 1;
+                o->kind = GAL_V_CALC;
+                o->p = c;
+            }
+        }
+    return v;
+}
+
 typedef struct {
     u8 kind, box, evenodd, rkind[2];
     gal_sval a[4], radius[4][2], center[2];
@@ -14274,6 +14597,24 @@ static b32 gal_pbasicshape_(gal_vp *p, gal_sclip *c)
             if (ok && !el && c->a[0].kind == GAL_V_LEN && c->a[0].unit == GAL_U_PCT) ok = 1;
         }
         if (ok && gal_vident_(gal_vpeek_(p), "at")) { p->i++; ok = gal_pposition_(p, c->center); }
+    } else if (gal_strieq_(nm, S("path")) || gal_strieq_(nm, S("shape"))) {
+        // flattened to a polygon (curves in 16 segments, arcs in 24)
+        gal_flat F;
+        gal_zero_(&F, (iz)sizeof(F));
+        F.t = p->t;
+        c->kind = GAL_CLIP_POLYGON;
+        if (gal_strieq_(nm, S("path"))) {
+            gal_ctok const *f = gal_vpeek_(p);
+            if (gal_vident_(f, "evenodd") || gal_vident_(f, "nonzero")) {
+                c->evenodd = gal_vident_(f, "evenodd");
+                p->i++;
+                ok = gal_pcomma_(p, 1);
+            }
+            f = gal_vpeek_(p);
+            ok = ok && f && f->type == GAL_T_STRING;
+            if (ok) { p->i++; ok = gal_flatpath_(&F, f->s) && F.n >= 3; }
+        } else ok = gal_flatshape_(&F, p, &c->evenodd);
+        if (ok) { c->pts = gal_flatpts_(&F); c->npts = F.n; }
     } else if (gal_strieq_(nm, S("polygon"))) {
         c->kind = GAL_CLIP_POLYGON;
         gal_ctok const *f = gal_vpeek_(p);

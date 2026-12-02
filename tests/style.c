@@ -55,6 +55,8 @@ static tcase const cases[] = {
     {"<svg stroke-width=2><path id=t /></svg>", "t", "stroke-width", "2px"},
     {"<svg><path id=t stroke-dasharray=\"4 2,1\" /></svg>", "t", "stroke-dasharray", "4px, 2px, 1px"},
     {"<p id=t>", "t", "stroke", "none"},
+    {"<p id=t style=\"clip-path:path('M0 0H10V10z')\">", "t", "clip-path", "polygon(0px 0px, 10px 0px, 10px 10px, 0px 0px, 0px 0px)"},
+    {"<p id=t style=\"clip-path:shape(from 0 0, hline to 100%, line by -10px 50%, close)\">", "t", "clip-path", "polygon(0px 0px, 100% 0px, calc(100% + -10px) 50%, 0px 0px)"},
     {"<p id=t style=\"color:color-mix(in srgb, red 50%, blue)\">", "t", "color", "rgb(128, 0, 128)"},
     {"<p id=t style=\"color:color-mix(in oklab, black 50%, transparent)\">", "t", "color", "rgba(0, 0, 0, 0.5)"},
     {"<p id=t style=\"color:green;background-color:color-mix(in srgb, currentcolor 25%, white)\">", "t", "background-color", "rgb(191, 223, 191)"},
