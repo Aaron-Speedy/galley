@@ -22109,7 +22109,9 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
     if (X->replaced) {
         f32 w, h;
-        gal_replacedsizes_(L, b, 0, -1, &w, &h);
+        // a percentage width contributes as zero (as Chromium does); a
+        // percentage max-width is ignored here (min-content is zeroed below)
+        gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
     } else if (x->kind == GAL_BOX_FLEX) {

@@ -78,6 +78,7 @@ static int has(gal_doc *d, char const *id, char const *line)
     return 0;
 }
 
+static int32_t img480(void *c, gal_str tag, gal_str url, float *w, float *h) { (void)c; (void)tag; (void)url; *w = 480; *h = 480; return 1; }
 static int seq(gal_str a, gal_str b) { return a.len == b.len && (!a.len || !memcmp(a.data, b.data, (size_t)a.len)); }
 static int32_t urlfetch(void *ctx, gal_str base, gal_str url, gal_arena *ar, gal_str *out)
 {
@@ -183,6 +184,26 @@ int main(void)
                   f[0].nrange == 2 && f[0].range[1] == 0x7f && f[0].range[2] == 0x400 && f[0].range[3] == 0x4ff, "first face's descriptors");
             CHECK(f[1].family.len == 9 && f[1].display == 2 && f[1].weight[0] == 400, "second face");
         }
+    }
+    // a block image with max-width: 100% and auto width (natural 480x480)
+    {
+        gal_host h0 = cx->host;
+        cx->host.image = img480;
+        gal_doc *d9 = gal_parse(cx, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
+            "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"));
+        gal_media m10 = gal_screen(800, 600);
+        m10.dpr = 2;
+        CHECK(gal_style(d9, &m10) && gal_layout(d9, &m10), "image layout");
+        cx->host = h0;
+        int32_t ni = 0;
+        for (int32_t q = 0; q < d9->nboxes; q++) {
+            gal_box const *x = &d9->boxes[q];
+            if (x->kind != GAL_BOX_REPLACED) continue;
+            if (ni == 0) CHECK(x->w == 103 && x->h == 103, "max-width 100% block image");
+            if (ni == 1) CHECK(x->w == 240 && x->h == 240, "a 2x candidate is half its natural size");
+            ni++;
+        }
+        CHECK(ni == 2, "two images");
     }
     // image source selection
     {
