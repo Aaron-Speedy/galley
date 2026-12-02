@@ -22,6 +22,10 @@ static tcase const cases[] = {
     {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},   // reset on the table in both modes (Chromium measured: tests/layout/inline/text-align-center)
     {"<!doctype html><style>p:-internal-quirks{color:red} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
     {"<del id=t>x</del>", "t", "text-decoration-line", "line-through"},
+    {"<div id=t style='-webkit-line-clamp:3'>x</div>", "t", "line-clamp", "3"},
+    {"<div id=t style='line-clamp:0'>x</div>", "t", "line-clamp", "none"},
+    {"<div id=t style='display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2'>x</div>", "t", "display", "flow-root"},
+    {"<div id=t style='display:-webkit-box;-webkit-box-orient:vertical'>x</div>", "t", "flex-direction", "column"},
     {"<abbr title=a id=t>x</abbr>", "t", "text-decoration-style", "dotted"},
     {"<style>:root,:host{--c:red}:host(.x) p, p{color:var(--c,blue)}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
     {"<style>:host-context(a) p{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},

@@ -121,6 +121,11 @@ The first release. Everything below is new.
   mode a `<br>` gives the line height only when nothing precedes it on
   the line. Tables reset an inherited `-webkit-center`/`-left`/`-right`
   to `start`, so cells in a `<center>` table are not centred.
+- `-webkit-line-clamp` (and `line-clamp`) with `display: -webkit-box`
+  and `-webkit-box-orient: vertical`: laid out as a block whose height
+  ends after the clamp's last line; that line's last run is cut to fit
+  an ellipsis and flagged (`gal_run.ellipsis`). A vertical
+  `-webkit-box` without a clamp is a flex column.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

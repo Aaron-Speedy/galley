@@ -1148,6 +1148,8 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
     X(OBJECTFIT, COVER, "cover") X(OBJECTFIT, NONE, "none") X(OBJECTFIT, SCALE_DOWN, "scale-down")
 #define GAL_KWS_TEXTOVERFLOW(X) X(TEXTOVERFLOW, CLIP, "clip") X(TEXTOVERFLOW, ELLIPSIS, "ellipsis")
+#define GAL_KWS_BOXORIENT(X) X(BOXORIENT, HORIZONTAL, "horizontal") X(BOXORIENT, VERTICAL, "vertical") \
+    X(BOXORIENT, INLINE_AXIS, "inline-axis") X(BOXORIENT, BLOCK_AXIS, "block-axis")
 #define GAL_KWS_POINTEREVENTS(X) X(POINTEREVENTS, AUTO, "auto") X(POINTEREVENTS, NONE, "none")
 #define GAL_KWS_DECOSTYLE(X) X(DECOSTYLE, SOLID, "solid") X(DECOSTYLE, DOUBLE, "double") \
     X(DECOSTYLE, DOTTED, "dotted") X(DECOSTYLE, DASHED, "dashed") X(DECOSTYLE, WAVY, "wavy")
@@ -1209,6 +1211,7 @@ enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
+enum { GAL_KWS_BOXORIENT(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
 enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
 enum { GAL_KWS_BGREPEAT(GAL_KWENUM_) };
@@ -1405,6 +1408,11 @@ struct gal_cstyle {
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
     uint8_t object_fit, pointer_events, text_overflow, cursor;
+    // line clamping: display was -webkit-box or -webkit-inline-box (laid
+    // out as flex, or as a block when clamped), -webkit-box-orient
+    // (GAL_BOXORIENT_), and line-clamp / -webkit-line-clamp (0: none)
+    uint8_t webkit_box, box_orient;
+    int32_t line_clamp;
 
     // painting (data only: galley draws nothing). Background layers are
     // the lists below, each cycled to the length of background_image.
@@ -1692,6 +1700,9 @@ typedef struct gal_run {
     int32_t font;          // the host's font handle
     float size;            // font size, px
     int32_t hyphen;        // ends where a hyphen should be drawn
+    int32_t ellipsis;      // an ellipsis (U+2026, the run's font) is drawn
+                           // at x + w: the last line a line-clamp keeps
+                           // (the run's text was cut to make room for it)
 } gal_run;
 
 // Lay out the styled document (gal_style first) for the media. Returns 0
@@ -12176,7 +12187,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -12202,6 +12213,7 @@ enum {
     GAL_PT_COLOR,
     GAL_PT_NUM,         // non-negative number (flex-grow)
     GAL_PT_INT,         // integer (order)
+    GAL_PT_CLAMP,       // none | positive integer (line-clamp), 0 for none
     GAL_PT_ZINDEX,
     GAL_PT_OPACITY,
     GAL_PT_ASPECT,
@@ -12332,6 +12344,8 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(OBJECT_FIT, "object-fit", 0, KW, GAL_KS_OBJECTFIT, object_fit, object_fit) \
     X(POINTER_EVENTS, "pointer-events", 1, KW, GAL_KS_POINTEREVENTS, pointer_events, pointer_events) \
     X(TEXT_OVERFLOW, "text-overflow", 0, KW, GAL_KS_TEXTOVERFLOW, text_overflow, text_overflow) \
+    X(BOX_ORIENT, "-webkit-box-orient", 0, KW, GAL_KS_BOXORIENT, box_orient, box_orient) \
+    X(LINE_CLAMP, "line-clamp", 0, CLAMP, 0, line_clamp, line_clamp) \
     X(FONT_FAMILY, "font-family", 1, FFAMILY, 0, font_family, nfont_family) \
     X(FONT_SIZE, "font-size", 1, FSIZE, 0, font_size, font_size) \
     X(FONT_WEIGHT, "font-weight", 1, FWEIGHT, 0, font_weight, font_weight) \
@@ -12486,7 +12500,7 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"border-inline-start-style", GAL_P_BORDER_LEFT_STYLE}, {"border-inline-end-style", GAL_P_BORDER_RIGHT_STYLE},
     {"border-block-start-color", GAL_P_BORDER_TOP_COLOR}, {"border-block-end-color", GAL_P_BORDER_BOTTOM_COLOR},
     {"border-inline-start-color", GAL_P_BORDER_LEFT_COLOR}, {"border-inline-end-color", GAL_P_BORDER_RIGHT_COLOR},
-    {"-webkit-box-sizing", GAL_P_BOX_SIZING}, {"-webkit-flex-direction", GAL_P_FLEX_DIRECTION},
+    {"-webkit-box-sizing", GAL_P_BOX_SIZING}, {"-webkit-line-clamp", GAL_P_LINE_CLAMP}, {"-webkit-flex-direction", GAL_P_FLEX_DIRECTION},
     {"-webkit-flex-wrap", GAL_P_FLEX_WRAP}, {"-webkit-flex-grow", GAL_P_FLEX_GROW},
     {"-webkit-flex-shrink", GAL_P_FLEX_SHRINK}, {"-webkit-flex-basis", GAL_P_FLEX_BASIS},
     {"-webkit-justify-content", GAL_P_JUSTIFY_CONTENT}, {"-webkit-align-items", GAL_P_ALIGN_ITEMS},
@@ -13514,8 +13528,9 @@ static b32 gal_pdisplay_(gal_vp *p, gal_ctx *cx, gal_sval *out)
             {"table-caption", GAL_DISPLAY_TABLE_CAPTION}, {"contents", GAL_DISPLAY_CONTENTS},
             {"ruby", GAL_DISPLAY_RUBY}, {"ruby-text", GAL_DISPLAY_RUBY_TEXT},
             {"run-in", GAL_DISPLAY_BLOCK}, {"flow", GAL_DISPLAY_BLOCK},
-            {"-webkit-box", GAL_DISPLAY_FLEX}, {"-webkit-flex", GAL_DISPLAY_FLEX},
-            {"-webkit-inline-box", GAL_DISPLAY_INLINE_FLEX}, {"-webkit-inline-flex", GAL_DISPLAY_INLINE_FLEX},
+            // (0x100: the legacy -webkit-box, which line-clamp makes a block)
+            {"-webkit-box", GAL_DISPLAY_FLEX | 0x100}, {"-webkit-flex", GAL_DISPLAY_FLEX},
+            {"-webkit-inline-box", GAL_DISPLAY_INLINE_FLEX | 0x100}, {"-webkit-inline-flex", GAL_DISPLAY_INLINE_FLEX},
             {"ruby-base", GAL_DISPLAY_INLINE}, {"ruby-base-container", GAL_DISPLAY_INLINE},
             {"ruby-text-container", GAL_DISPLAY_RUBY_TEXT},
         };
@@ -14575,6 +14590,15 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_INT: {
         f64 v;
         ok = gal_pnum_(p, 0, 1, &v);
+        out->kind = GAL_V_NUM;
+        out->num = (f32)v;
+        break;
+    }
+    case GAL_PT_CLAMP: {
+        gal_ctok const *k = gal_vpeek_(p);
+        f64 v = 0;
+        if (gal_vident_(k, "none")) { p->i++; ok = 1; }
+        else ok = gal_pnum_(p, 0, 1, &v) && v >= 1;
         out->kind = GAL_V_NUM;
         out->num = (f32)v;
         break;
@@ -16224,6 +16248,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
     switch (d->type) {
     case GAL_PT_KW: case GAL_PT_DISPLAY:
         *(u8 *)f = (u8)v->kw;
+        if (d->type == GAL_PT_DISPLAY) s->webkit_box = (u8)(v->kw >> 8);
         break;
     case GAL_PT_ALIGN:
         *(u8 *)f = (u8)v->kw;
@@ -16242,7 +16267,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         break;
     }
     case GAL_PT_NUM: *(f32 *)f = v->num; break;
-    case GAL_PT_INT: *(i32 *)f = (i32)v->num; break;
+    case GAL_PT_INT: case GAL_PT_CLAMP: *(i32 *)f = (i32)v->num; break;
     case GAL_PT_ZINDEX:
         if (v->kind == GAL_V_KW) { s->z_auto = 1; s->z_index = 0; }
         else { s->z_auto = 0; s->z_index = (i32)v->num; }
@@ -16657,6 +16682,13 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
          s->text_align == GAL_TEXTALIGN_WEBKIT_RIGHT) && c->node > 0 && c->node < c->d->nnodes) {
         gal_node const *nd = &c->d->nodes[c->node];
         if (nd->type == GAL_ELEMENT && nd->ns == GAL_NS_HTML && nd->name == GAL_A_table) s->text_align = GAL_TEXTALIGN_START;
+    }
+    // the legacy -webkit-box: vertical, it lays out as a flex column, and
+    // with a line clamp as a block (Chromium)
+    if (s->webkit_box && (s->display == GAL_DISPLAY_FLEX || s->display == GAL_DISPLAY_INLINE_FLEX) &&
+        (s->box_orient == GAL_BOXORIENT_VERTICAL || s->box_orient == GAL_BOXORIENT_BLOCK_AXIS)) {
+        if (s->line_clamp > 0) s->display = s->display == GAL_DISPLAY_FLEX ? GAL_DISPLAY_FLOW_ROOT : GAL_DISPLAY_INLINE_BLOCK;
+        else s->flex_direction = GAL_FLEXDIR_COLUMN;
     }
     // display: position and float blockify; flex and grid items too
     i32 d = s->display;
@@ -20043,6 +20075,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
+    case GAL_PT_CLAMP: if (*(i32 const *)f) gal_outnum_(o, *(i32 const *)f); else gal_outz_(o, "none"); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
     case GAL_PT_OPACITY: gal_outnum_(o, s->opacity); break;
     case GAL_PT_ASPECT:
@@ -21854,7 +21887,20 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 gal_piece *pc = &L->pc[TX->pc + p.p];
                 if (pc->kind == GAL_PK_BREAK) { p.p++; forced = 1; break; }
                 if (!any && pc->kind == GAL_PK_SPACE && pc->hang) { p.p++; if (p.k == s.k) s = p; continue; }
-                if (pc->brk && any) { brk = p; wbrk = wnohang; }
+                if (pc->brk && any) {
+                    // a break before an inline box's first word goes before
+                    // its start (the box begins on the next line)
+                    brk = p;
+                    wbrk = wnohang;
+                    if (p.p == 0) {
+                        f32 ew = 0;
+                        while (brk.k > s.k && gal_iat_(L, b, brk.k - 1)->kind == GAL_II_OPEN) {
+                            brk.k--;
+                            ew += gal_istart_(&L->B[gal_iat_(L, b, brk.k)->box]);
+                        }
+                        if (brk.k != p.k) { brk.p = 0; wbrk = wnohang - ew; }
+                    }
+                }
                 f32 pw = pc->w;
                 if (pc->kind == GAL_PK_TAB) {
                     gal_cstyle const *ts = L->B[it->box].style;
@@ -23252,6 +23298,8 @@ static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
 static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth);
+static void gal_relpos_(gal_L *L, i32 b, i32 a, f32 *ox, f32 *oy);
 
 // Lay out box b, reusing an earlier result when the same box was laid out
 // under the same sizes. Flex, grid and table layouts measure an item (at
@@ -23371,6 +23419,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     x = &L->B[b];
+    if (s->line_clamp > 0 && s->webkit_box && x->kind == GAL_BOX_BLOCK) contenth = gal_lineclamp_(L, b, nln0, contenth);
     // the first line laid out inside (list markers sit beside it): the
     // first of the new lines still current for its container
     X->line0 = -1;
@@ -23419,6 +23468,73 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
     else { X->bstrut.pos = X->bstrut.neg = 0; gal_sadd_(&X->bstrut, x->margin[2]); }
     X->wset = X->hset = 0;
+}
+
+// line-clamp (on a vertical -webkit-box, laid out as a block): the
+// content height ends after the clamp's last line, which ends in an
+// ellipsis when more lines follow. Lines after it stay (they overflow).
+// Returns the content height.
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth)
+{
+    gal_box *x = &L->B[b];
+    i32 want = x->style->line_clamp, n = 0, last = -1;
+    b32 more = 0;
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_line *ln = &L->ln[l];
+        gal_box *o = &L->B[ln->box];
+        if (!(l >= o->line && l < o->line + o->nlines) || ln->h <= 0) continue;   // stale or empty
+        if (n == want) { more = 1; break; }
+        n++;
+        last = l;
+    }
+    if (!more || last < 0) return contenth;
+    gal_line *ln = &L->ln[last];
+    f32 ox, oy;
+    gal_relpos_(L, ln->box, b, &ox, &oy);
+    f32 bot = oy + ln->y + ln->h;   // the clamp line's bottom, in b
+    f32 ch = bot - x->border[0] - x->padding[0];
+    // blocks between it and b end there too; in-flow boxes after them
+    // move up by what they lost
+    for (i32 a = ln->box; a >= 0 && a != b; a = L->B[a].parent) {
+        gal_box *y = &L->B[a];
+        f32 ax, ay;
+        gal_relpos_(L, a, b, &ax, &ay);
+        f32 nh = bot - ay + y->padding[2] + y->border[2];
+        if (nh >= y->h) continue;
+        f32 dy = y->h - nh;
+        y->h = nh;
+        for (i32 q = y->next; q >= 0; q = L->B[q].next)
+            if (!(L->B[q].flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && L->X[q].relto == y->parent) L->B[q].y -= dy;
+    }
+    // the ellipsis after the line's last run, cutting code points from its
+    // end (then whole earlier runs) until it fits in the line
+    f32 right = ln->x + ln->w;
+    for (i32 r = L->nrn - 1; r >= 0; r--) {
+        gal_run *rn = &L->rn[r];
+        if (rn->line != last) continue;
+        gal_str el = {"\xe2\x80\xa6", 3};
+        f32 ew;
+        gal_hostmeasure_(L->cx, rn->font, rn->size, &el, 1, &ew);
+        while (rn->text.len > 0 && rn->x + rn->w + ew > right + 0.01f) {
+            iz k = rn->text.len - 1;
+            while (k > 0 && ((u8)rn->text.data[k] & 0xc0) == 0x80) k--;
+            rn->text.len = k;
+            rn->len = rn->len > (i32)(rn->text.len) ? (i32)rn->text.len : rn->len;
+            f32 w;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &w);
+            rn->w = w + (rn->text.len ? L->B[rn->box].style->letter_spacing * (f32)gal_cpcount_(rn->text) : 0);
+        }
+        // trailing spaces left at the cut do not stay before the ellipsis
+        while (rn->text.len > 0 && rn->text.data[rn->text.len - 1] == ' ') {
+            rn->text.len--;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &rn->w);
+        }
+        if (rn->text.len == 0 && rn->x + ew > right + 0.01f) { rn->w = 0; continue; }   // keep cutting earlier runs
+        rn->ellipsis = 1;
+        rn->hyphen = 0;
+        break;
+    }
+    return ch < contenth ? ch : contenth;
 }
 
 // ---- absolute positioning ----
@@ -24550,6 +24666,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
             gal_outz_(&o, "\" ");
             gal_outnum_(&o, rn->x); gal_outz_(&o, ","); gal_outnum_(&o, rn->y); gal_outz_(&o, " ");
             gal_outnum_(&o, rn->w); gal_outz_(&o, "x"); gal_outnum_(&o, rn->h);
+            if (rn->ellipsis) gal_outz_(&o, " ellipsis");
             gal_outz_(&o, "\n");
         }
     }

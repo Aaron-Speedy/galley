@@ -10,7 +10,7 @@
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -36,6 +36,7 @@ enum {
     GAL_PT_COLOR,
     GAL_PT_NUM,         // non-negative number (flex-grow)
     GAL_PT_INT,         // integer (order)
+    GAL_PT_CLAMP,       // none | positive integer (line-clamp), 0 for none
     GAL_PT_ZINDEX,
     GAL_PT_OPACITY,
     GAL_PT_ASPECT,
@@ -166,6 +167,8 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(OBJECT_FIT, "object-fit", 0, KW, GAL_KS_OBJECTFIT, object_fit, object_fit) \
     X(POINTER_EVENTS, "pointer-events", 1, KW, GAL_KS_POINTEREVENTS, pointer_events, pointer_events) \
     X(TEXT_OVERFLOW, "text-overflow", 0, KW, GAL_KS_TEXTOVERFLOW, text_overflow, text_overflow) \
+    X(BOX_ORIENT, "-webkit-box-orient", 0, KW, GAL_KS_BOXORIENT, box_orient, box_orient) \
+    X(LINE_CLAMP, "line-clamp", 0, CLAMP, 0, line_clamp, line_clamp) \
     X(FONT_FAMILY, "font-family", 1, FFAMILY, 0, font_family, nfont_family) \
     X(FONT_SIZE, "font-size", 1, FSIZE, 0, font_size, font_size) \
     X(FONT_WEIGHT, "font-weight", 1, FWEIGHT, 0, font_weight, font_weight) \
@@ -320,7 +323,7 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"border-inline-start-style", GAL_P_BORDER_LEFT_STYLE}, {"border-inline-end-style", GAL_P_BORDER_RIGHT_STYLE},
     {"border-block-start-color", GAL_P_BORDER_TOP_COLOR}, {"border-block-end-color", GAL_P_BORDER_BOTTOM_COLOR},
     {"border-inline-start-color", GAL_P_BORDER_LEFT_COLOR}, {"border-inline-end-color", GAL_P_BORDER_RIGHT_COLOR},
-    {"-webkit-box-sizing", GAL_P_BOX_SIZING}, {"-webkit-flex-direction", GAL_P_FLEX_DIRECTION},
+    {"-webkit-box-sizing", GAL_P_BOX_SIZING}, {"-webkit-line-clamp", GAL_P_LINE_CLAMP}, {"-webkit-flex-direction", GAL_P_FLEX_DIRECTION},
     {"-webkit-flex-wrap", GAL_P_FLEX_WRAP}, {"-webkit-flex-grow", GAL_P_FLEX_GROW},
     {"-webkit-flex-shrink", GAL_P_FLEX_SHRINK}, {"-webkit-flex-basis", GAL_P_FLEX_BASIS},
     {"-webkit-justify-content", GAL_P_JUSTIFY_CONTENT}, {"-webkit-align-items", GAL_P_ALIGN_ITEMS},
@@ -1348,8 +1351,9 @@ static b32 gal_pdisplay_(gal_vp *p, gal_ctx *cx, gal_sval *out)
             {"table-caption", GAL_DISPLAY_TABLE_CAPTION}, {"contents", GAL_DISPLAY_CONTENTS},
             {"ruby", GAL_DISPLAY_RUBY}, {"ruby-text", GAL_DISPLAY_RUBY_TEXT},
             {"run-in", GAL_DISPLAY_BLOCK}, {"flow", GAL_DISPLAY_BLOCK},
-            {"-webkit-box", GAL_DISPLAY_FLEX}, {"-webkit-flex", GAL_DISPLAY_FLEX},
-            {"-webkit-inline-box", GAL_DISPLAY_INLINE_FLEX}, {"-webkit-inline-flex", GAL_DISPLAY_INLINE_FLEX},
+            // (0x100: the legacy -webkit-box, which line-clamp makes a block)
+            {"-webkit-box", GAL_DISPLAY_FLEX | 0x100}, {"-webkit-flex", GAL_DISPLAY_FLEX},
+            {"-webkit-inline-box", GAL_DISPLAY_INLINE_FLEX | 0x100}, {"-webkit-inline-flex", GAL_DISPLAY_INLINE_FLEX},
             {"ruby-base", GAL_DISPLAY_INLINE}, {"ruby-base-container", GAL_DISPLAY_INLINE},
             {"ruby-text-container", GAL_DISPLAY_RUBY_TEXT},
         };
@@ -2409,6 +2413,15 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_INT: {
         f64 v;
         ok = gal_pnum_(p, 0, 1, &v);
+        out->kind = GAL_V_NUM;
+        out->num = (f32)v;
+        break;
+    }
+    case GAL_PT_CLAMP: {
+        gal_ctok const *k = gal_vpeek_(p);
+        f64 v = 0;
+        if (gal_vident_(k, "none")) { p->i++; ok = 1; }
+        else ok = gal_pnum_(p, 0, 1, &v) && v >= 1;
         out->kind = GAL_V_NUM;
         out->num = (f32)v;
         break;

@@ -175,6 +175,8 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
     X(OBJECTFIT, COVER, "cover") X(OBJECTFIT, NONE, "none") X(OBJECTFIT, SCALE_DOWN, "scale-down")
 #define GAL_KWS_TEXTOVERFLOW(X) X(TEXTOVERFLOW, CLIP, "clip") X(TEXTOVERFLOW, ELLIPSIS, "ellipsis")
+#define GAL_KWS_BOXORIENT(X) X(BOXORIENT, HORIZONTAL, "horizontal") X(BOXORIENT, VERTICAL, "vertical") \
+    X(BOXORIENT, INLINE_AXIS, "inline-axis") X(BOXORIENT, BLOCK_AXIS, "block-axis")
 #define GAL_KWS_POINTEREVENTS(X) X(POINTEREVENTS, AUTO, "auto") X(POINTEREVENTS, NONE, "none")
 #define GAL_KWS_DECOSTYLE(X) X(DECOSTYLE, SOLID, "solid") X(DECOSTYLE, DOUBLE, "double") \
     X(DECOSTYLE, DOTTED, "dotted") X(DECOSTYLE, DASHED, "dashed") X(DECOSTYLE, WAVY, "wavy")
@@ -236,6 +238,7 @@ enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
+enum { GAL_KWS_BOXORIENT(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
 enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
 enum { GAL_KWS_BGREPEAT(GAL_KWENUM_) };
@@ -432,6 +435,11 @@ struct gal_cstyle {
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
     uint8_t object_fit, pointer_events, text_overflow, cursor;
+    // line clamping: display was -webkit-box or -webkit-inline-box (laid
+    // out as flex, or as a block when clamped), -webkit-box-orient
+    // (GAL_BOXORIENT_), and line-clamp / -webkit-line-clamp (0: none)
+    uint8_t webkit_box, box_orient;
+    int32_t line_clamp;
 
     // painting (data only: galley draws nothing). Background layers are
     // the lists below, each cycled to the length of background_image.

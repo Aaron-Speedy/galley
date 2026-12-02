@@ -13,6 +13,8 @@ static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
 static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth);
+static void gal_relpos_(gal_L *L, i32 b, i32 a, f32 *ox, f32 *oy);
 
 // Lay out box b, reusing an earlier result when the same box was laid out
 // under the same sizes. Flex, grid and table layouts measure an item (at
@@ -132,6 +134,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     x = &L->B[b];
+    if (s->line_clamp > 0 && s->webkit_box && x->kind == GAL_BOX_BLOCK) contenth = gal_lineclamp_(L, b, nln0, contenth);
     // the first line laid out inside (list markers sit beside it): the
     // first of the new lines still current for its container
     X->line0 = -1;
@@ -180,6 +183,73 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
     else { X->bstrut.pos = X->bstrut.neg = 0; gal_sadd_(&X->bstrut, x->margin[2]); }
     X->wset = X->hset = 0;
+}
+
+// line-clamp (on a vertical -webkit-box, laid out as a block): the
+// content height ends after the clamp's last line, which ends in an
+// ellipsis when more lines follow. Lines after it stay (they overflow).
+// Returns the content height.
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth)
+{
+    gal_box *x = &L->B[b];
+    i32 want = x->style->line_clamp, n = 0, last = -1;
+    b32 more = 0;
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_line *ln = &L->ln[l];
+        gal_box *o = &L->B[ln->box];
+        if (!(l >= o->line && l < o->line + o->nlines) || ln->h <= 0) continue;   // stale or empty
+        if (n == want) { more = 1; break; }
+        n++;
+        last = l;
+    }
+    if (!more || last < 0) return contenth;
+    gal_line *ln = &L->ln[last];
+    f32 ox, oy;
+    gal_relpos_(L, ln->box, b, &ox, &oy);
+    f32 bot = oy + ln->y + ln->h;   // the clamp line's bottom, in b
+    f32 ch = bot - x->border[0] - x->padding[0];
+    // blocks between it and b end there too; in-flow boxes after them
+    // move up by what they lost
+    for (i32 a = ln->box; a >= 0 && a != b; a = L->B[a].parent) {
+        gal_box *y = &L->B[a];
+        f32 ax, ay;
+        gal_relpos_(L, a, b, &ax, &ay);
+        f32 nh = bot - ay + y->padding[2] + y->border[2];
+        if (nh >= y->h) continue;
+        f32 dy = y->h - nh;
+        y->h = nh;
+        for (i32 q = y->next; q >= 0; q = L->B[q].next)
+            if (!(L->B[q].flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && L->X[q].relto == y->parent) L->B[q].y -= dy;
+    }
+    // the ellipsis after the line's last run, cutting code points from its
+    // end (then whole earlier runs) until it fits in the line
+    f32 right = ln->x + ln->w;
+    for (i32 r = L->nrn - 1; r >= 0; r--) {
+        gal_run *rn = &L->rn[r];
+        if (rn->line != last) continue;
+        gal_str el = {"\xe2\x80\xa6", 3};
+        f32 ew;
+        gal_hostmeasure_(L->cx, rn->font, rn->size, &el, 1, &ew);
+        while (rn->text.len > 0 && rn->x + rn->w + ew > right + 0.01f) {
+            iz k = rn->text.len - 1;
+            while (k > 0 && ((u8)rn->text.data[k] & 0xc0) == 0x80) k--;
+            rn->text.len = k;
+            rn->len = rn->len > (i32)(rn->text.len) ? (i32)rn->text.len : rn->len;
+            f32 w;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &w);
+            rn->w = w + (rn->text.len ? L->B[rn->box].style->letter_spacing * (f32)gal_cpcount_(rn->text) : 0);
+        }
+        // trailing spaces left at the cut do not stay before the ellipsis
+        while (rn->text.len > 0 && rn->text.data[rn->text.len - 1] == ' ') {
+            rn->text.len--;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &rn->w);
+        }
+        if (rn->text.len == 0 && rn->x + ew > right + 0.01f) { rn->w = 0; continue; }   // keep cutting earlier runs
+        rn->ellipsis = 1;
+        rn->hyphen = 0;
+        break;
+    }
+    return ch < contenth ? ch : contenth;
 }
 
 // ---- absolute positioning ----
@@ -1311,6 +1381,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
             gal_outz_(&o, "\" ");
             gal_outnum_(&o, rn->x); gal_outz_(&o, ","); gal_outnum_(&o, rn->y); gal_outz_(&o, " ");
             gal_outnum_(&o, rn->w); gal_outz_(&o, "x"); gal_outnum_(&o, rn->h);
+            if (rn->ellipsis) gal_outz_(&o, " ellipsis");
             gal_outz_(&o, "\n");
         }
     }

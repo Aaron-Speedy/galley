@@ -488,7 +488,20 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 gal_piece *pc = &L->pc[TX->pc + p.p];
                 if (pc->kind == GAL_PK_BREAK) { p.p++; forced = 1; break; }
                 if (!any && pc->kind == GAL_PK_SPACE && pc->hang) { p.p++; if (p.k == s.k) s = p; continue; }
-                if (pc->brk && any) { brk = p; wbrk = wnohang; }
+                if (pc->brk && any) {
+                    // a break before an inline box's first word goes before
+                    // its start (the box begins on the next line)
+                    brk = p;
+                    wbrk = wnohang;
+                    if (p.p == 0) {
+                        f32 ew = 0;
+                        while (brk.k > s.k && gal_iat_(L, b, brk.k - 1)->kind == GAL_II_OPEN) {
+                            brk.k--;
+                            ew += gal_istart_(&L->B[gal_iat_(L, b, brk.k)->box]);
+                        }
+                        if (brk.k != p.k) { brk.p = 0; wbrk = wnohang - ew; }
+                    }
+                }
                 f32 pw = pc->w;
                 if (pc->kind == GAL_PK_TAB) {
                     gal_cstyle const *ts = L->B[it->box].style;

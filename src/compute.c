@@ -622,6 +622,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
     switch (d->type) {
     case GAL_PT_KW: case GAL_PT_DISPLAY:
         *(u8 *)f = (u8)v->kw;
+        if (d->type == GAL_PT_DISPLAY) s->webkit_box = (u8)(v->kw >> 8);
         break;
     case GAL_PT_ALIGN:
         *(u8 *)f = (u8)v->kw;
@@ -640,7 +641,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         break;
     }
     case GAL_PT_NUM: *(f32 *)f = v->num; break;
-    case GAL_PT_INT: *(i32 *)f = (i32)v->num; break;
+    case GAL_PT_INT: case GAL_PT_CLAMP: *(i32 *)f = (i32)v->num; break;
     case GAL_PT_ZINDEX:
         if (v->kind == GAL_V_KW) { s->z_auto = 1; s->z_index = 0; }
         else { s->z_auto = 0; s->z_index = (i32)v->num; }
@@ -1055,6 +1056,13 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
          s->text_align == GAL_TEXTALIGN_WEBKIT_RIGHT) && c->node > 0 && c->node < c->d->nnodes) {
         gal_node const *nd = &c->d->nodes[c->node];
         if (nd->type == GAL_ELEMENT && nd->ns == GAL_NS_HTML && nd->name == GAL_A_table) s->text_align = GAL_TEXTALIGN_START;
+    }
+    // the legacy -webkit-box: vertical, it lays out as a flex column, and
+    // with a line clamp as a block (Chromium)
+    if (s->webkit_box && (s->display == GAL_DISPLAY_FLEX || s->display == GAL_DISPLAY_INLINE_FLEX) &&
+        (s->box_orient == GAL_BOXORIENT_VERTICAL || s->box_orient == GAL_BOXORIENT_BLOCK_AXIS)) {
+        if (s->line_clamp > 0) s->display = s->display == GAL_DISPLAY_FLEX ? GAL_DISPLAY_FLOW_ROOT : GAL_DISPLAY_INLINE_BLOCK;
+        else s->flex_direction = GAL_FLEXDIR_COLUMN;
     }
     // display: position and float blockify; flex and grid items too
     i32 d = s->display;
