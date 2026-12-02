@@ -48,3 +48,13 @@
 - Layout (block, inline, floats, positioning, flex, grid) with the
   Chromium differential harness (tests/layout, 398 pages).
 - Style tests, presentational hints, CSS nesting, @property.
+
+## Notes for anvil (avcc)
+
+- avcc rejects `__builtin_setjmp` / `__builtin_longjmp` ("builtin is not
+  supported") while defining `__GNUC__`. Minimal case:
+  `void *b[5]; int f(void) { return __builtin_setjmp(b); }`.
+  Galley's fast build loop uses `avcc -DGALLEY_SETJMP`, which switches the
+  core's unwinding to `<setjmp.h>`. With that, css-parsing-tests and
+  html5lib-tests give the same results as gcc, building in 0.5 s.
+- avcc defines no macro of its own (`__AVCC__` or similar) to detect it.

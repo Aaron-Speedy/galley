@@ -179,7 +179,23 @@ struct gal_t {
     i32        worker;    // worker number, 0 on the calling thread
 };
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(GALLEY_SETJMP)
+// For compilers without __builtin_setjmp (and to use the C library's):
+// setjmp and longjmp, with the jmp_buf in the env words.
+#  include <setjmp.h>
+#  define GAL_BUILTIN_UNWIND 1
+typedef char gal_jmpfits_[sizeof(jmp_buf) <= sizeof(void *) * GAL_ENV_WORDS ? 1 : -1];
+GAL_NOINLINE static i32 gal_bexec_(void **env, void (*fn)(void *), void *arg)
+{
+    if (setjmp(*(jmp_buf *)env)) return 0;
+    fn(arg);
+    return 1;
+}
+GAL_NOINLINE static void gal_braise_(void **env)
+{
+    longjmp(*(jmp_buf *)env, 1);
+}
+#elif defined(__GNUC__) || defined(__clang__)
 #  define GAL_BUILTIN_UNWIND 1
 GAL_NOINLINE static i32 gal_bexec_(void **env, void (*fn)(void *), void *arg)
 {

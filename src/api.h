@@ -51,7 +51,9 @@
 // those symbols must exist (any libc or compiler runtime has them).
 // Unwinding on out-of-memory uses __builtin_setjmp and __builtin_longjmp
 // under GCC and Clang (no libc involved); elsewhere the host must supply
-// execute and raise in gal_host (setjmp and longjmp, or C++ exceptions).
+// execute and raise in gal_host (setjmp and longjmp, or C++ exceptions),
+// or GALLEY_SETJMP be defined to use <setjmp.h> (the one library header
+// the core may then include).
 // Math (cube roots, powers, trigonometry for color spaces; number parsing
 // and printing) is done by the library's own routines, the same on every
 // platform, so results do not depend on the libm.
@@ -728,6 +730,7 @@ struct gal_doc {
     struct gal_box    *boxes;  int32_t nboxes;
     struct gal_line   *lines;  int32_t nlines;
     struct gal_run    *runs;   int32_t nruns;
+    struct gal_frag   *frags;  int32_t nfrags;
 
     struct gal_docx *x;          // internal state
 };

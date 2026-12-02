@@ -51,7 +51,9 @@
 // those symbols must exist (any libc or compiler runtime has them).
 // Unwinding on out-of-memory uses __builtin_setjmp and __builtin_longjmp
 // under GCC and Clang (no libc involved); elsewhere the host must supply
-// execute and raise in gal_host (setjmp and longjmp, or C++ exceptions).
+// execute and raise in gal_host (setjmp and longjmp, or C++ exceptions),
+// or GALLEY_SETJMP be defined to use <setjmp.h> (the one library header
+// the core may then include).
 // Math (cube roots, powers, trigonometry for color spaces; number parsing
 // and printing) is done by the library's own routines, the same on every
 // platform, so results do not depend on the libm.
@@ -728,6 +730,7 @@ struct gal_doc {
     struct gal_box    *boxes;  int32_t nboxes;
     struct gal_line   *lines;  int32_t nlines;
     struct gal_run    *runs;   int32_t nruns;
+    struct gal_frag   *frags;  int32_t nfrags;
 
     struct gal_docx *x;          // internal state
 };
@@ -1318,12 +1321,117 @@ int32_t gal_ext_atrule(gal_ctx *, gal_str name, gal_atrulefn fn, void *ctx);
 // Layout
 // ----------------------------------------------------------------------
 
-typedef struct gal_lctx gal_lctx;
+// Layout builds a box tree from the styled document and lays it out for
+// the media's viewport (the initial containing block). Boxes, line boxes,
+// inline fragments and text runs are flat arrays in the document,
+// numbered in tree order; every rectangle is in CSS px from the top left
+// of the initial containing block (the page, at scroll 0).
 
-// A custom display type's layout (gal_ext_display): lay out the children
-// of box within the available inline size, place them with
-// gal_place_child, and store the content size in *w and *h. availh is
-// the definite block size, or a negative number when it is not known.
+// Box kinds.
+enum {
+    GAL_BOX_BLOCK,       // a block container (block, flow-root, list-item,
+                         // inline-block, table-cell, caption ...)
+    GAL_BOX_INLINE,      // an inline box (its fragments are in doc->frags)
+    GAL_BOX_TEXT,        // a text node's text (its pieces are in doc->runs)
+    GAL_BOX_FLEX,        // a flex container
+    GAL_BOX_GRID,        // a grid container
+    GAL_BOX_TABLE,       // table parts: the table grid box, rows, cells ...
+    GAL_BOX_REPLACED,    // an image or other replaced element
+    GAL_BOX_BR,          // a <br>
+    GAL_BOX_MARKER,      // a list item's marker (its text is in runs)
+    GAL_BOX_CUSTOM,      // a custom display type (gal_ext_display)
+};
+
+// Box flags.
+enum {
+    GAL_BF_ANON     = 1<<0,   // anonymous: generated, not an element's
+    GAL_BF_INLINE   = 1<<1,   // inline-level (else block-level)
+    GAL_BF_FLOAT    = 1<<2,
+    GAL_BF_ABS      = 1<<3,   // absolutely or fixed positioned
+    GAL_BF_BFC      = 1<<4,   // establishes a block formatting context
+    GAL_BF_SCROLL   = 1<<5,   // overflow is not visible: a scroll container
+};
+
+typedef struct gal_box gal_box;
+struct gal_box {
+    int32_t node;          // the element (or text, or for anonymous boxes the
+                           // parent element) node
+    int32_t parent;        // box tree links (box numbers, -1 none)
+    int32_t first, last, next, prev;
+    uint8_t kind;          // GAL_BOX_
+    uint8_t pseudo;        // GAL_PSEUDO_ for generated content
+    uint16_t flags;        // GAL_BF_
+    gal_cstyle const *style;
+    float x, y, w, h;      // the border box
+    float margin[4];       // used margins, top right bottom left
+    float border[4];
+    float padding[4];
+    float ox, oy, ow, oh;  // scrollable overflow: the union of the box's
+                           // padding box and its descendants' (data only)
+    float baseline;        // first baseline, from the top of the border
+                           // box (-1: none)
+    int32_t line, nlines;  // its line boxes (block containers), in doc->lines
+    int32_t frag, nfrags;  // inline boxes: fragments, in doc->frags
+    int32_t run, nruns;    // text, br and markers: runs, in doc->runs
+};
+
+// A line box of a block container.
+typedef struct gal_line {
+    int32_t box;           // the block container
+    float x, y, w, h;      // the line box
+    float baseline;        // from the top of the page
+} gal_line;
+
+// One piece of an inline box on one line.
+typedef struct gal_frag {
+    int32_t box, line;
+    float x, y, w, h;      // its border box on that line
+} gal_frag;
+
+// A run of text on one line: part of one text node (or generated text).
+typedef struct gal_run {
+    int32_t box, line;     // the text box (or marker), and its line
+    int32_t node;          // the text node, or -1 for generated text
+    int32_t off, len;      // the source bytes it covers in the node's text
+    gal_str text;          // the text as rendered: white space processed,
+                           // transformed (text-transform); in the document's
+                           // memory
+    float x, y, w, h;      // its box: the font's ascent plus descent tall,
+                           // on the baseline
+    float baseline;        // from the top of the page
+    int32_t font;          // the host's font handle
+    float size;            // font size, px
+    int32_t hyphen;        // ends where a hyphen should be drawn
+} gal_run;
+
+// Lay out the styled document (gal_style first) for the media. Returns 0
+// on failure (out of memory: see gal_failed).
+int32_t gal_layout(gal_doc *, gal_media const *);
+
+// The first box generated by a node (-1 when it has none).
+int32_t gal_box_of(gal_doc *, int32_t node);
+
+// The node at a point (page coordinates): the deepest element (or text)
+// whose box contains it, in painting order; 0 when none.
+int32_t gal_hit(gal_doc *, float x, float y);
+
+// The box tree as text, one box per line, indented by depth. Returns the
+// length needed (the text is cut at cap).
+ptrdiff_t gal_dump_layout(gal_doc *, char *buf, ptrdiff_t cap);
+
+// For custom display types (gal_ext_display): lay out a child box of the
+// custom container with the given available inline size (and definite
+// block size, or a negative number), returning its margin box size;
+// then place it with gal_place_child at a position relative to the
+// container's content box.
+typedef struct gal_lctx gal_lctx;
+void gal_layout_child(gal_lctx *, int32_t box, float availw, float availh, float *w, float *h);
+void gal_place_child(gal_lctx *, int32_t box, float x, float y);
+
+// A custom display type's layout: lay out the children of box within the
+// available inline size and store the content size in *w and *h. availh
+// is the definite block size, or a negative number when it is not known.
+// Children are the box's children in doc->boxes.
 typedef void (*gal_layoutfn)(void *ctx, gal_lctx *, int32_t box,
                              float availw, float availh, float *w, float *h);
 #ifdef GALLEY_HOSTED
@@ -1527,7 +1635,23 @@ struct gal_t {
     i32        worker;    // worker number, 0 on the calling thread
 };
 
-#if defined(__GNUC__) || defined(__clang__)
+#if defined(GALLEY_SETJMP)
+// For compilers without __builtin_setjmp (and to use the C library's):
+// setjmp and longjmp, with the jmp_buf in the env words.
+#  include <setjmp.h>
+#  define GAL_BUILTIN_UNWIND 1
+typedef char gal_jmpfits_[sizeof(jmp_buf) <= sizeof(void *) * GAL_ENV_WORDS ? 1 : -1];
+GAL_NOINLINE static i32 gal_bexec_(void **env, void (*fn)(void *), void *arg)
+{
+    if (setjmp(*(jmp_buf *)env)) return 0;
+    fn(arg);
+    return 1;
+}
+GAL_NOINLINE static void gal_braise_(void **env)
+{
+    longjmp(*(jmp_buf *)env, 1);
+}
+#elif defined(__GNUC__) || defined(__clang__)
 #  define GAL_BUILTIN_UNWIND 1
 GAL_NOINLINE static i32 gal_bexec_(void **env, void (*fn)(void *), void *arg)
 {
