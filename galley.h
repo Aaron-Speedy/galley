@@ -24181,6 +24181,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 {
     gal_lb *X = &L->X[b];
     f32 mn = 0, mx = 0, line = 0, word = 0, tail = 0;   // tail: hanging spaces at the line's end
+    f32 edge = 0;   // start edges of inline boxes opened since the last piece
     b32 started = 0;
     for (i32 k = 0; k < X->nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
@@ -24194,13 +24195,13 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
                 if (pc->kind == GAL_PK_BREAK) {
                     if (line - tail > mx) mx = line - tail;
                     if (word > mn) mn = word;
-                    line = word = tail = 0;
+                    line = word = tail = edge = 0;
                     started = 0;
                     continue;
                 }
                 if (pc->kind == GAL_PK_SPACE && pc->hang && twrap) {
                     if (word > mn) mn = word;
-                    word = 0;
+                    word = edge = 0;
                     if (started) {
                         line += pc->w;
                         // collapsible spaces at a line's end take no room (preserved ones hang)
@@ -24208,11 +24209,13 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
                     }
                     continue;
                 }
-                if (pc->brk && word > mn) { mn = word; word = 0; }
-                if (pc->brk) word = 0;
+                // a break before this piece: inline edges opened since
+                // the last piece belong to the new word
+                if (pc->brk) { if (word - edge > mn) mn = word - edge; word = edge; }
                 word += pc->w;
                 line += pc->w;
                 tail = 0;
+                edge = 0;
                 started = 1;
             }
         } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
@@ -24221,6 +24224,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             f32 e = it->kind == GAL_II_OPEN ? gal_istart_(y) : gal_iend_(y);
             line += e;
             word += e;
+            if (it->kind == GAL_II_OPEN) edge += e;
             if (e != 0) tail = 0;
         } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) {
             f32 a, c;
@@ -24229,14 +24233,14 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             gal_edges_(y, 0);
             f32 m = y->margin[1] + y->margin[3];
             if (word > mn) mn = word;
-            word = 0;
+            word = edge = 0;
             if (a + m > mn) mn = a + m;
             if (it->kind == GAL_II_BLOCK) { if (line - tail > mx) mx = line - tail; if (c + m > mx) mx = c + m; line = tail = 0; started = 0; }
             else { line += c + m; tail = 0; started = 1; }
         } else if (it->kind == GAL_II_BR) {
             if (line - tail > mx) mx = line - tail;
             if (word > mn) mn = word;
-            line = word = tail = 0;
+            line = word = tail = edge = 0;
             started = 0;
         }
     }

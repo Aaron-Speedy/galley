@@ -144,6 +144,9 @@ The first release. Everything below is new.
   rank, then cell over row over row group over table, with rows and row
   groups taking part), and each cell side carries the winning border's
   style and color, so a painter draws the winner.
+- Min-content widths keep an inline box's start padding and border with
+  the word after a break opportunity (`a <kbd>Ctrl</kbd>` was too
+  narrow, so table columns holding it came out narrow).
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
 - A column flex container whose height is auto but clamped by
