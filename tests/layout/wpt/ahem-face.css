@@ -1,0 +1,2 @@
+/* The Ahem font only (WPT's /fonts/ahem.css): every glyph a 1em box. */
+@font-face { font-family: Ahem; src: url(../../../vendor/ahem/Ahem.ttf); }

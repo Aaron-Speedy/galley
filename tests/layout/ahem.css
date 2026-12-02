@@ -1,0 +1,6 @@
+/* Shared by every layout test page. Ahem: every glyph is a 1em box,
+   ascent 0.8em, descent 0.2em; Chromium's line-height: normal for it is
+   exactly 1em, so line-height is left at normal. Galley's default text
+   measurer has the same metrics. */
+@font-face { font-family: Ahem; src: url(../../vendor/ahem/Ahem.ttf); }
+html { font-family: Ahem; font-size: 10px; }
