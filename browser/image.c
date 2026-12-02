@@ -10,6 +10,7 @@
 #include <string.h>
 #include <strings.h>
 #include <webp/decode.h>
+#include <webp/demux.h>
 
 #define STBI_NO_STDIO
 #define STBI_NO_SIMD   // plain C: the SSE2 path needs compiler intrinsics
@@ -133,7 +134,26 @@ int image_decode(void const *data, ptrdiff_t len, char const *ctype, gb_image *o
     int w = 0, h = 0;
     uint8_t *rgba = 0;
     int webp = len > 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4);
-    if (webp) rgba = WebPDecodeRGBA(d, (size_t)len, &w, &h);
+    if (webp) {
+        rgba = WebPDecodeRGBA(d, (size_t)len, &w, &h);
+        if (!rgba) {   // animated: the first frame
+            WebPData wd = {d, (size_t)len};
+            WebPAnimDecoderOptions o;
+            WebPAnimDecoderOptionsInit(&o);
+            o.color_mode = MODE_RGBA;
+            WebPAnimDecoder *ad = WebPAnimDecoderNew(&wd, &o);
+            WebPAnimInfo ai;
+            uint8_t *fr;
+            int ts;
+            if (ad && WebPAnimDecoderGetInfo(ad, &ai) && ai.canvas_width > 0 && ai.canvas_height > 0 &&
+                (uint64_t)ai.canvas_width * ai.canvas_height < (1u << 28) && WebPAnimDecoderGetNext(ad, &fr, &ts)) {
+                size_t n = (size_t)ai.canvas_width * ai.canvas_height * 4;
+                rgba = WebPMalloc(n);
+                if (rgba) { memcpy(rgba, fr, n); w = (int)ai.canvas_width; h = (int)ai.canvas_height; }
+            }
+            if (ad) WebPAnimDecoderDelete(ad);
+        }
+    }
     else if (len < (1 << 30)) {
         int c;
         rgba = stbi_load_from_memory(d, (int)len, &w, &h, &c, 4);
