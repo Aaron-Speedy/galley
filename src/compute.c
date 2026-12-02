@@ -432,14 +432,6 @@ static b32 gal_varresolve_(gal_cc *c, gal_cvars *V, gal_customs const *inh, gal_
 
 // ---- computing one property from a declaration ----
 
-static gal_atom gal_ccatom_(gal_cc *c, gal_str s)
-{
-    // names used by grid lines and areas: atoms of the document, found
-    // without making new ones (an unknown name can never match a line)
-    gal_atom a = gal_atom_find2_(c->d->cx, c->d->x, s);
-    return a ? a : -1 - (gal_atom)(gal_hash_(s) & 0x3fffffff);
-}
-
 static void gal_cctracks_(gal_cc *c, gal_stracks const *S, gal_tracks *T)
 {
     gal_zero_(T, (iz)sizeof(*T));
@@ -465,12 +457,12 @@ static void gal_cctracks_(gal_cc *c, gal_stracks const *S, gal_tracks *T)
             i32 l = S->nameline[q];
             if (l >= 0 && l <= S->n && ++cnt[l] > mx) mx = cnt[l];
         }
-        gal_atom *names = NEW(c->t, (S->n + 1) * mx, gal_atom);
+        gal_str *names = NEW(c->t, (S->n + 1) * mx, gal_str);
         i32 *fill = NEW(c->t, S->n + 1, i32);
         for (i32 q = 0; q < S->nnames; q++) {
             i32 l = S->nameline[q];
             if (l < 0 || l > S->n) continue;
-            names[l * mx + fill[l]++] = gal_ccatom_(c, S->names[q]);
+            names[l * mx + fill[l]++] = S->names[q];
         }
         T->names = names;
         T->nnames = cnt;
@@ -498,7 +490,7 @@ static void gal_ccareas_(gal_cc *c, gal_sareas const *A)
             if (r > r1) r1 = r;
             if (cc > c1) c1 = cc;
         }
-        v[k].name = gal_ccatom_(c, A->cells[a]);
+        v[k].name = A->cells[a];
         v[k].row0 = r0 + 1; v[k].col0 = c0 + 1; v[k].row1 = r1 + 2; v[k].col1 = c1 + 2;
         k++;
     }
@@ -655,7 +647,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         gal_gridline *o = (gal_gridline *)f;
         o->kind = g->kind;
         o->n = g->n;
-        o->name = g->name.len ? gal_ccatom_(c, g->name) : 0;
+        o->name = g->name;
         break;
     }
     case GAL_PT_BSPACING: {

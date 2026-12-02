@@ -157,6 +157,25 @@ int main(void)
         float w3 = d3->boxes[gal_box_of(d3, p)].w;
         CHECK(w1 == 784 && w2 == 100 && w3 == 784, "relayout follows the media");
     }
+    // out of memory at every stage: fixed arenas of growing sizes; each
+    // run unwinds to the entry point and reports failure, or succeeds
+    {
+        static char mem[1 << 20];
+        static char const page[] = "<style>p{width:calc(50% - 1em)} .g{display:grid;grid-template-areas:'a b'}"
+            " .f{display:flex}</style><div class=g><p class=a>x y z</p><b class=b>w</b></div>"
+            "<div class=f><span>q</span><p style='float:left'>r</p></div><table><tr><td>t</table>";
+        int ok = 0, failed = 0, wrong = 0;
+        for (int size = 1024; size <= (int)sizeof(mem); size += size / 8) {
+            gal_arena fa = {mem, mem + size, 0, 0, 0, 0};
+            gal_doc *d4 = gal_parse(cx, &fa, GAL_S(page));
+            gal_media m4 = gal_screen(400, 300);
+            int r = d4 && gal_style(d4, &m4) && gal_layout(d4, &m4);
+            if (r) ok++; else failed++;
+            if (r && d4 && gal_failed(d4)) wrong++;
+            if (!r && d4 && !gal_failed(d4)) wrong++;
+        }
+        CHECK(ok > 0 && failed > 0 && !wrong, "out of memory unwinds and is reported");
+    }
     printf("ext: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
     gal_freechain(&a);
     return fails != 0;

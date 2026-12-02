@@ -228,12 +228,13 @@ enum { GAL_KWS_CURSOR(GAL_KWENUM_) };
 // Grid track sizes: min and max sizing functions (for a plain size, both
 // the same; fit-content(x) is min auto, max fit-content with arg).
 typedef struct { gal_len min, max; } gal_track;
-// A track list (grid-template-rows/columns, grid-auto-*). Line names are
-// atoms of the document. A repeat(auto-fill|auto-fit, ...) is stored as
+// A track list (grid-template-rows/columns, grid-auto-*). Line names
+// (and area names below) are the custom identifiers as written, compared
+// case-sensitively. A repeat(auto-fill|auto-fit, ...) is stored as
 // the tracks [rep, rep+nrep) with autorep set; layout repeats them.
 typedef struct {
     gal_track const *t;      int32_t n;
-    gal_atom  const *names;  // names[k*maxnames ..]: names of line k
+    gal_str   const *names;  // names[k*maxnames ..]: names of line k
     int32_t   const *nnames; // count of names per line (n+1 lines)
     int32_t   maxnames;
     int32_t   rep, nrep;
@@ -241,10 +242,10 @@ typedef struct {
     int32_t   subgrid;
 } gal_tracks;
 // grid-template-areas, resolved to rectangles (lines are 1-based).
-typedef struct { gal_atom name; int32_t row0, col0, row1, col1; } gal_area;
+typedef struct { gal_str name; int32_t row0, col0, row1, col1; } gal_area;
 // A grid placement (grid-row-start and the like).
 enum { GAL_GRIDLINE_AUTO, GAL_GRIDLINE_LINE, GAL_GRIDLINE_SPAN };
-typedef struct { int32_t kind, n; gal_atom name; } gal_gridline;
+typedef struct { int32_t kind, n; gal_str name; } gal_gridline;   // name.len 0: none
 
 // Generated content items ("content" and list markers).
 enum {

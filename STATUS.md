@@ -195,9 +195,9 @@ so far.
 
 ## Notes for anvil (avcc)
 
-- avcc rejects `__builtin_setjmp` / `__builtin_longjmp` while defining
-  `__GNUC__` (reported to the coordinator with a minimal case). Galley's
-  fast build loop uses `avcc -DGALLEY_SETJMP`, which switches unwinding to
-  `<setjmp.h>`. With that, avcc and gcc builds give byte-identical layout
-  output on the whole corpus and identical suite results.
-- avcc defines no macro of its own (`__AVCC__` or similar).
+- avcc 1.0 rejected `__builtin_setjmp` / `__builtin_longjmp` while
+  defining `__GNUC__`. It was reported with a minimal case, and Galley's
+  avcc builds used `-DGALLEY_SETJMP` (`<setjmp.h>`) meanwhile. avcc 1.1
+  fixes it. The runner builds with avcc and no workaround, and
+  `tests/ext.c` checks out-of-memory unwinding with every compiler. avcc
+  and gcc give byte-identical layout output on the whole corpus.

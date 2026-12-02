@@ -1,0 +1,5 @@
+<!doctype html>
+<title>flex/column-bfc-floats: a BFC inside a column flex item contains its floats on every layout pass</title>
+<link rel=stylesheet href=../ahem.css>
+<div style="display:flex;flex-direction:column"><section><div style="overflow:hidden"><div style="float:left;width:23%">x</div></div></section></div>
+<div style="display:flex;flex-direction:column;height:100px"><section style="flex:1"><div style="overflow:hidden"><div style="float:right;width:40px">yy yy</div>z</div></section></div>

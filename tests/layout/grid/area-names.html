@@ -1,0 +1,7 @@
+<!doctype html>
+<title>grid/area-names: area names that are not HTML names, case-sensitive</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.g{display:grid;grid-template-columns:200px 1fr;grid-template-areas:'siteNotice siteNotice' 'columnStart pageContent' 'footer footer'}.n{grid-area:siteNotice}.s{grid-area:columnStart}.c{grid-area:pageContent}.f{grid-area:footer}
+.h{display:grid;grid-template-columns:[a-start] 50px [mid] 60px [a-end];grid-template-rows:[top] 20px [Top] 30px}.h1{grid-column:a;grid-row:Top}.h2{grid-column:mid / a-end;grid-row:top}.h3{grid-area:pagecontent}</style>
+<div class=g><div class=n>notice</div><div class=s>start</div><div class=c>content</div><div class=f>footer</div></div>
+<div class=h><div class=h1>1</div><div class=h2>2</div><div class=h3>3</div></div>
