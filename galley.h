@@ -16896,6 +16896,12 @@ static char const *const gal_uacss_[] = {
     // quirks mode (Chromium's quirks.css): tables do not inherit text styles
     "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
     " font-size: medium; font-style: normal; text-align: start }\n"
+    "form:-internal-quirks { margin-bottom: 1em }\n"
+    "img[align=left i]:-internal-quirks { margin-right: 3px }\n"
+    "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
+    "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
+    "nobr { white-space: nowrap }\n"
+    "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -19114,7 +19120,8 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (!n->nattr) { gal_str none = {0, 0}; return none; }
+    // (cells take hints from their table's attributes)
+    if (!n->nattr && !(n->ns == GAL_NS_HTML && (n->name == GAL_A_td || n->name == GAL_A_th))) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
     if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
@@ -21643,6 +21650,28 @@ static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x-
 
 // The height a block container b gives its children as a containing
 // block: its content height when definite, else -1.
+// Quirks mode: an auto-height <html>, and a <body> in it, fill the
+// viewport (cbh: the space they are in); their least border-box height,
+// or -1.
+static f32 gal_quirkfill_(gal_L *L, i32 b, f32 cbh)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    if (L->d->mode != GAL_QUIRKS || cbh < 0 || (x->flags & (GAL_BF_ANON | GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE)) ||
+        x->kind != GAL_BOX_BLOCK || s->height.kind != GAL_L_AUTO) return -1;
+    gal_node const *n = &L->d->nodes[x->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return -1;
+    if (n->name == GAL_A_body) {
+        i32 p = x->parent;
+        if (p < 0 || (L->B[p].flags & GAL_BF_ANON) || L->d->nodes[L->B[p].node].name != GAL_A_html) return -1;
+    } else if (n->name != GAL_A_html || x->parent >= 0) return -1;
+    f32 h = cbh - x->margin[0] - x->margin[2];
+    return h > 0 ? h : 0;
+}
+
+// The containing block height a box gives its children (-1: auto). In
+// quirks mode a percentage looks through auto-height blocks to the next
+// definite height (the percentage height quirk).
 static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
 {
     gal_box *x = &L->B[b];
@@ -21657,7 +21686,14 @@ static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
                                                         : (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
         h0 = gal_clamph_(x, h0, cbh);
     }
-    return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
+    if (h0 >= 0) return h0 - gal_pbv_(x);
+    if (L->X[b].hset) return x->h - gal_pbv_(x);
+    if (L->d->mode != GAL_QUIRKS) return -1;
+    f32 fill = gal_quirkfill_(L, b, cbh);
+    if (fill >= 0) return fill - gal_pbv_(x) > 0 ? fill - gal_pbv_(x) : 0;
+    if (x->kind == GAL_BOX_BLOCK && s->display == GAL_DISPLAY_BLOCK && s->height.kind == GAL_L_AUTO &&
+        !(x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE))) return cbh;
+    return -1;
 }
 
 // The margin-box width of an atomic inline (laid out on demand).
@@ -21692,7 +21728,19 @@ typedef struct {
 
 // One inline box's vertical extent on a line, relative to the root
 // baseline (negative up).
-typedef struct { i32 box; f32 base, top, bot; f32 ctop, cbot; i32 va; f32 lb, lt; } gal_vbox;
+// nom: no metrics (the quirks-mode line height quirk: a box with no text
+// and no vertical edges takes no room on the line).
+typedef struct { i32 box; f32 base, top, bot; f32 ctop, cbot; i32 va; f32 lb, lt; u8 nom; } gal_vbox;
+
+// Quirks and limited-quirks mode: an inline box (the root included)
+// counts towards the line's height only once it holds text or a <br>, or
+// it has borders or padding (Chromium's line height quirk).
+static b32 gal_lhquirk_(gal_L *L, gal_box const *y)
+{
+    if (L->d->mode == GAL_NO_QUIRKS) return 0;
+    if (!y || y->kind != GAL_BOX_INLINE) return 1;
+    return !(y->border[0] || y->border[2] || y->padding[0] || y->padding[2] || y->border[3] || y->padding[3] || y->margin[3]);
+}
 
 static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 avl, f32 avr, b32 last, b32 forcedend,
                             i32 *openstk, i32 nopen);
@@ -22191,6 +22239,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     vb[0].top = -ra - gal_halflead_(rlh - ra - rd);
     vb[0].bot = vb[0].top + rlh;
     vb[0].va = 0;
+    vb[0].nom = (u8)gal_lhquirk_(L, 0);
     nvb = 1;
     i32 nv = 1;
     vstk[0] = 0;
@@ -22208,6 +22257,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         v->cbot = v->base + d;
         v->top = v->base - a - gal_halflead_(lh - a - d);
         v->bot = v->top + lh;
+        v->nom = (u8)gal_lhquirk_(L, y);
         vstk[nv++] = nvb++;
     }
 
@@ -22280,6 +22330,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->cbot = v->base + d;
                 v->top = v->base - a - gal_halflead_(lh - a - d);
                 v->bot = v->top + lh;
+                v->nom = (u8)gal_lhquirk_(L, y);
                 fx0[nv] = cx + y->margin[3];
                 vstk[nv++] = nvb++;
             }
@@ -22381,6 +22432,16 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         rn->len -= sp.len;
         *PUSH(L->t, L->rn, L->nrn, L->crn) = sp;
     }
+    // the line height quirk: boxes with text placed on this line count
+    if (L->d->mode != GAL_NO_QUIRKS) {
+        for (i32 r = run0; r < L->nrn; r++) {
+            gal_run *rn = &L->rn[r];
+            if (rn->w <= 0) continue;
+            gal_box *tb = &L->B[rn->box];
+            i32 owner = tb->kind == GAL_BOX_MARKER ? b : tb->parent;
+            for (i32 q = 0; q < nvb; q++) if (vb[q].box == owner) { vb[q].nom = 0; break; }
+        }
+    }
     // atomic inlines: their extents around their baselines
     for (i32 q = 0; q < natom; q++) {
         gal_box *y = &L->B[atom[q]];
@@ -22391,6 +22452,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             gal_boxmetrics_(L, y->style, &a, &d, &lh);
             y->y = pv->base - a;   // relative to the baseline for now
             y->h = a + d;
+            if (pv->nom) { y->y = pv->base; y->h = 0; }   // (the line height quirk: no metrics)
             continue;
         }
         f32 mh = y->margin[0] + y->h + y->margin[2];
@@ -22423,6 +22485,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->base = top + asc;
                 v->ctop = v->top;
                 v->cbot = v->bot;
+                v->nom = 0;
             }
             y->y = top + y->margin[0];
             continue;
@@ -22446,6 +22509,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             v->bot = v->top + mh;
             v->ctop = v->top;
             v->cbot = v->bot;
+            v->nom = 0;
         }
         y->y = base - asc + y->margin[0];
     }
@@ -22454,7 +22518,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     f32 top = 0, bot = 0;
     b32 have = 0;
     for (i32 q = 0; q < nvb; q++) {
-        if (vb[q].va == GAL_VALIGN_TOP || vb[q].va == GAL_VALIGN_BOTTOM) continue;
+        if (vb[q].va == GAL_VALIGN_TOP || vb[q].va == GAL_VALIGN_BOTTOM || vb[q].nom) continue;
         if (!have || vb[q].top < top) top = vb[q].top;
         if (!have || vb[q].bot > bot) bot = vb[q].bot;
         have = 1;
@@ -22462,7 +22526,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     for (i32 q = 0; q < nvb; q++) {
         if (vb[q].va != GAL_VALIGN_TOP && vb[q].va != GAL_VALIGN_BOTTOM) continue;
         f32 h = vb[q].bot - vb[q].top;
-        if (h > bot - top) {
+        if (h > bot - top && !vb[q].nom) {
             if (vb[q].va == GAL_VALIGN_TOP) bot = top + h; else top = bot - h;
         }
         f32 nt = vb[q].va == GAL_VALIGN_TOP ? top : bot - h;
@@ -22657,10 +22721,18 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
-    // over-constrained: the containing block's direction says which margin gives
-    else if ((x->parent >= 0 ? L->B[x->parent].style->direction : s->direction) == GAL_DIRECTION_RTL)
-        x->margin[3] = avail - w - x->margin[1];
-    else x->margin[1] = avail - w - x->margin[3];
+    else {
+        // the parent's text-align: -webkit-center/-left/-right (<center>,
+        // <div align>) aligns block children too, as in Chromium; the
+        // over-constrained margin follows the containing block's direction
+        i32 ta = x->parent >= 0 && L->B[x->parent].style ? L->B[x->parent].style->text_align : -1;
+        b32 rtl = (x->parent >= 0 ? L->B[x->parent].style->direction : s->direction) == GAL_DIRECTION_RTL;
+        if (ta == GAL_TEXTALIGN_WEBKIT_CENTER && rest > 0) x->margin[3] += rest / 2;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_RIGHT && rest > 0 && !rtl) x->margin[3] += rest;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_LEFT && rest > 0 && rtl) x->margin[1] += rest;
+        if (rtl) x->margin[3] = avail - w - x->margin[1];
+        else x->margin[1] = avail - w - x->margin[3];
+    }
     x->w = w;
     L->X[b].wset = 1;
 }
@@ -22773,7 +22845,7 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
 static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 {
     gal_lb *X = &L->X[b];
-    f32 mn = 0, mx = 0, line = 0, word = 0;
+    f32 mn = 0, mx = 0, line = 0, word = 0, tail = 0;   // tail: hanging spaces at the line's end
     b32 started = 0;
     for (i32 k = 0; k < X->nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
@@ -22785,22 +22857,27 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             for (i32 p = 0; p < TX->npc; p++) {
                 gal_piece *pc = &L->pc[TX->pc + p];
                 if (pc->kind == GAL_PK_BREAK) {
-                    if (line > mx) mx = line;
+                    if (line - tail > mx) mx = line - tail;
                     if (word > mn) mn = word;
-                    line = word = 0;
+                    line = word = tail = 0;
                     started = 0;
                     continue;
                 }
                 if (pc->kind == GAL_PK_SPACE && pc->hang && twrap) {
                     if (word > mn) mn = word;
                     word = 0;
-                    if (started) line += pc->w;
+                    if (started) {
+                        line += pc->w;
+                        // collapsible spaces at a line's end take no room (preserved ones hang)
+                        if (L->B[it->box].style->ws_collapse != GAL_WSCOLLAPSE_PRESERVE) tail += pc->w;
+                    }
                     continue;
                 }
                 if (pc->brk && word > mn) { mn = word; word = 0; }
                 if (pc->brk) word = 0;
                 word += pc->w;
                 line += pc->w;
+                tail = 0;
                 started = 1;
             }
         } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
@@ -22809,6 +22886,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             f32 e = it->kind == GAL_II_OPEN ? gal_istart_(y) : gal_iend_(y);
             line += e;
             word += e;
+            if (e != 0) tail = 0;
         } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) {
             f32 a, c;
             gal_intrinsic_(L, it->box, &a, &c);
@@ -22818,16 +22896,16 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             if (word > mn) mn = word;
             word = 0;
             if (a + m > mn) mn = a + m;
-            if (it->kind == GAL_II_BLOCK) { if (line > mx) mx = line; if (c + m > mx) mx = c + m; line = 0; started = 0; }
-            else { line += c + m; started = 1; }
+            if (it->kind == GAL_II_BLOCK) { if (line - tail > mx) mx = line - tail; if (c + m > mx) mx = c + m; line = tail = 0; started = 0; }
+            else { line += c + m; tail = 0; started = 1; }
         } else if (it->kind == GAL_II_BR) {
-            if (line > mx) mx = line;
+            if (line - tail > mx) mx = line - tail;
             if (word > mn) mn = word;
-            line = word = 0;
+            line = word = tail = 0;
             started = 0;
         }
     }
-    if (line > mx) mx = line;
+    if (line - tail > mx) mx = line - tail;
     if (word > mn) mn = word;
     // trailing spaces do not count
     *minc = mn;
@@ -23296,6 +23374,8 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         // a height from aspect-ratio grows to the content when min-height
         // is auto and the content is not scrolled (css-sizing-4 5.1)
         if (fromratio && s->min_height.kind == GAL_L_AUTO && !(x->flags & GAL_BF_SCROLL) && h < auto_h) h = auto_h;
+        f32 fill = gal_quirkfill_(L, b, c->cbh);
+        if (fill > h) h = fill;
         h = gal_clamph_(x, h, c->cbh);
         // min-, max- and fit-content in min/max-height mean the content height
         gal_len const *mx = &s->max_height, *mn = &s->min_height;
@@ -23803,6 +23883,57 @@ static void gal_renumber_(gal_L *L)
 
 typedef struct { gal_t *t; gal_doc *d; gal_media const *m; gal_L *L; } gal_layoutarg;
 
+// Quirks mode: the UA's default ("quirky") top margins of the first
+// blocks in a body or table cell, and bottom margins of the last blocks in
+// a cell, are ignored (Chromium's quirky margins). Quirky: p, lists,
+// blockquote, headings and pre at their UA values; at the bottom only p
+// and pre.
+static b32 gal_quirkymargin_(gal_L *L, i32 c, i32 side)
+{
+    gal_box const *y = &L->B[c];
+    if (y->flags & GAL_BF_ANON) return 0;
+    gal_node const *n = &L->d->nodes[y->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    gal_atom a = n->name;
+    f32 k = 0;
+    if (a == GAL_A_p || a == GAL_A_pre || a == GAL_A_xmp || a == GAL_A_listing || a == GAL_A_plaintext) k = 1;
+    else if (side == 2) return 0;
+    else if (a == GAL_A_ul || a == GAL_A_ol || a == GAL_A_dl || a == GAL_A_menu || a == GAL_A_dir ||
+             a == GAL_A_blockquote || a == GAL_A_h3) k = 1;
+    else if (a == GAL_A_h1) k = 0.67f;
+    else if (a == GAL_A_h2) k = 0.83f;
+    else if (a == GAL_A_h4) k = 1.33f;
+    else if (a == GAL_A_h5) k = 1.67f;
+    else if (a == GAL_A_h6) k = 2.33f;
+    else return 0;
+    gal_len const *m = &y->style->margin[side];
+    f32 d = m->px - k * y->style->font_size;
+    return m->kind == GAL_L_LEN && !m->haspct && d < 0.01f && d > -0.01f;
+}
+
+static void gal_quirkmargins_(gal_L *L, i32 b, b32 bottom)
+{
+    i32 side = bottom ? 2 : 0;
+    for (i32 guard = 0; guard < 64; guard++) {
+        i32 c = bottom ? L->B[b].last : L->B[b].first;
+        while (c >= 0 && (L->B[c].kind == GAL_BOX_MARKER || gal_isoof_(&L->B[c]))) c = bottom ? L->B[c].prev : L->B[c].next;
+        if (c < 0 || L->B[c].kind != GAL_BOX_BLOCK || !gal_isblocklevel_(&L->B[c])) return;
+        gal_box *y = &L->B[c];
+        if (gal_quirkymargin_(L, c, side)) {
+            // a copy of the style without the margin: margins are read from
+            // the style throughout layout
+            gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+            *s = *y->style;
+            s->margin[side].px = 0;
+            y->style = s;
+        } else if (y->style->margin[side].kind != GAL_L_LEN || y->style->margin[side].px != 0 || y->style->margin[side].haspct) return;
+        // the margins of its own first (last) child would join it
+        if (y->style->border_width[side] || y->style->padding[side].px || y->style->padding[side].haspct ||
+            y->style->overflow_x != GAL_OVERFLOW_VISIBLE || y->style->display != GAL_DISPLAY_BLOCK) return;
+        b = c;
+    }
+}
+
 // Mark block containers with inline content, wrap mixed content in
 // anonymous blocks, and collect inline items (processing text).
 static void gal_prepare_(gal_L *L)
@@ -23814,6 +23945,18 @@ static void gal_prepare_(gal_L *L)
         else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) {
             gal_tablefix_(L, b);
             gal_tablecollapse_(L, b);
+        }
+    }
+    if (L->d->mode == GAL_QUIRKS) {
+        for (i32 b = 0; b < n; b++) {
+            gal_box *x = &L->B[b];
+            if (x->kind != GAL_BOX_BLOCK || (x->flags & GAL_BF_ANON)) continue;
+            gal_node const *nd = &L->d->nodes[x->node];
+            if (nd->type != GAL_ELEMENT || nd->ns != GAL_NS_HTML) continue;
+            b32 cell = nd->name == GAL_A_td || nd->name == GAL_A_th;
+            if (!cell && nd->name != GAL_A_body) continue;
+            gal_quirkmargins_(L, b, 0);
+            if (cell) gal_quirkmargins_(L, b, 1);
         }
     }
     for (i32 b = 0; b < L->nb; b++) {

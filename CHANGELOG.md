@@ -102,6 +102,14 @@ The first release. Everything below is new.
 - The static position of an absolutely positioned child of a flex or
   grid container is aligned as the sole item (justify-content,
   align-items, justify-self, align-self; reversed directions).
+- Quirks mode as Chromium does it: the line height quirk (also in
+  limited-quirks mode), quirky UA margins at the start of the body and
+  table cells, `<html>` and `<body>` filling the viewport, percentage
+  heights through auto-height blocks, `form` bottom margins, floating
+  image margins and `box-sizing` of text fields.
+- `<center>` and `align` attributes centre (or right-align) block-level
+  children; `<nobr>`; hidden `<audio>` without controls; trailing
+  spaces no longer widen cells; `cellpadding` reaches plain cells.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
