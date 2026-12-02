@@ -1,0 +1,11 @@
+#!/bin/sh
+# Amalgamate src/ into galley.h. The order is the order of the list.
+cd "$(dirname "$0")/.." || exit 1
+parts="api.h api_css.h api_style.h api_layout.h api_end.h core.c doc.c html.c css.c select.c style.c layout.c hosted.c tail.c"
+out=galley.h.new
+: > $out
+for p in $parts; do
+    [ -f src/$p ] || continue
+    cat src/$p >> $out
+done
+mv $out galley.h
