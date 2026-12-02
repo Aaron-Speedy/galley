@@ -295,8 +295,15 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
         if (L->ln[l].box != b) continue;
         L->ln[l].y += dy;
         L->ln[l].baseline += dy;
-        for (i32 r = 0; r < L->nrn; r++) if (L->rn[r].line == l) { L->rn[r].y += dy; L->rn[r].baseline += dy; }
-        for (i32 f = 0; f < L->nfr; f++) if (L->fr[f].line == l) L->fr[f].y += dy;
+    }
+    gal_lb *X = &L->X[b];
+    for (i32 r = X->run0; r < X->run1 && r < L->nrn; r++) {
+        i32 l = L->rn[r].line;
+        if (l >= x->line && l < x->line + x->nlines) { L->rn[r].y += dy; L->rn[r].baseline += dy; }
+    }
+    for (i32 f = X->frag0; f < X->frag1 && f < L->nfr; f++) {
+        i32 l = L->fr[f].line;
+        if (l >= x->line && l < x->line + x->nlines) L->fr[f].y += dy;
     }
     if (x->baseline >= 0) x->baseline += dy;
     if (L->X[b].lastbase >= 0) L->X[b].lastbase += dy;

@@ -16264,6 +16264,8 @@ typedef struct {
     u8  emptydone;
     i32 srel;                // abs: the box the static position is relative to
     gal_strut bstrut;        // in-flow blocks: margins collapsing at the bottom
+    i32 run0, run1, frag0, frag1;   // inline content: runs and fragments of its last layout
+    i32 line0;               // the first line made while laying it out (-1 none)
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
@@ -17201,7 +17203,21 @@ struct gal_flt { f32 x0, y0, x1, y1; u8 right; };
 typedef struct {
     struct gal_flt *f; i32 n, cap;
     f32 lasttop;        // floats may not be placed above an earlier float's top
+    // queries mostly move down the page: floats before start all end at or
+    // above watermark, so queries below it skip them (others scan all)
+    i32 start;
+    f32 watermark;
+    f32 maxbot[2];      // the lowest bottom of left and right floats (clearance)
 } gal_bfc;
+
+// The first float a query at y0 needs to look at.
+static i32 gal_fstart_(gal_bfc *F, f32 y0)
+{
+    if (y0 < F->watermark) return 0;
+    while (F->start < F->n && F->f[F->start].y1 <= y0) F->start++;
+    F->watermark = y0;
+    return F->start;
+}
 
 // The constraints a box is laid out under.
 typedef struct {
@@ -17216,13 +17232,13 @@ typedef struct {
 
 // The free band [*l, *r) for content at BFC y range [y0, y1) inside the
 // container's [cl, cr).
-static void gal_band_(gal_bfc const *F, f32 y0, f32 y1, f32 cl, f32 cr, f32 *l, f32 *r)
+static void gal_band_(gal_bfc *F, f32 y0, f32 y1, f32 cl, f32 cr, f32 *l, f32 *r)
 {
     *l = cl;
     *r = cr;
     if (!F) return;
     if (y1 <= y0) y1 = y0 + 0.001f;
-    for (i32 i = 0; i < F->n; i++) {
+    for (i32 i = gal_fstart_(F, y0); i < F->n; i++) {
         struct gal_flt const *f = &F->f[i];
         if (f->y1 <= y0 || f->y0 >= y1) continue;
         if (f->x1 <= f->x0) continue;   // zero-width floats take no room
@@ -17233,12 +17249,12 @@ static void gal_band_(gal_bfc const *F, f32 y0, f32 y1, f32 cl, f32 cr, f32 *l, 
 
 // The lowest bottom of floats overlapping [y0, y1) that is below y0, or
 // GAL_INF when none.
-static f32 gal_nextfloatbottom_(gal_bfc const *F, f32 y0, f32 y1)
+static f32 gal_nextfloatbottom_(gal_bfc *F, f32 y0, f32 y1)
 {
     f32 best = GAL_INF;
     if (!F) return best;
     if (y1 <= y0) y1 = y0 + 0.001f;
-    for (i32 i = 0; i < F->n; i++) {
+    for (i32 i = gal_fstart_(F, y0); i < F->n; i++) {
         struct gal_flt const *f = &F->f[i];
         if (f->y1 <= y0 || f->y0 >= y1) continue;
         if (f->y1 > y0 && f->y1 < best) best = f->y1;
@@ -17250,13 +17266,9 @@ static f32 gal_nextfloatbottom_(gal_bfc const *F, f32 y0, f32 y1)
 static f32 gal_clearance_(gal_bfc const *F, i32 clear)
 {
     f32 y = -GAL_INF;
-    if (!F) return y;
-    for (i32 i = 0; i < F->n; i++) {
-        struct gal_flt const *f = &F->f[i];
-        if (clear == GAL_CLEAR_BOTH || (clear == GAL_CLEAR_LEFT && !f->right) || (clear == GAL_CLEAR_RIGHT && f->right)) {
-            if (f->y1 > y) y = f->y1;
-        }
-    }
+    if (!F || !F->n || clear == GAL_CLEAR_NONE) return y;
+    if (clear == GAL_CLEAR_BOTH || clear == GAL_CLEAR_LEFT) if (F->maxbot[0] > y) y = F->maxbot[0];
+    if (clear == GAL_CLEAR_BOTH || clear == GAL_CLEAR_RIGHT) if (F->maxbot[1] > y) y = F->maxbot[1];
     return y;
 }
 
@@ -17284,6 +17296,8 @@ static void gal_placefloat_(gal_L *L, gal_bfc *F, f32 w, f32 h, b32 right, f32 y
     f->x0 = *ox; f->y0 = *oy; f->x1 = *ox + w; f->y1 = *oy + h;
     f->right = (u8)right;
     F->lasttop = *oy;
+    if (F->n == 1) F->maxbot[0] = F->maxbot[1] = -GAL_INF;
+    if (f->y1 > F->maxbot[right ? 1 : 0]) F->maxbot[right ? 1 : 0] = f->y1;
 }
 
 // ---- sizes ----
@@ -17500,6 +17514,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     I.firstbaseline = I.lastbaseline = -1;
     I.first = 1;
     x->line = L->nln;
+    i32 run0 = L->nrn, frag0 = L->nfr;
     f32 y0 = I.y;
     f32 cw = I.cr - I.cl;
     f32 indent = gal_lenpx_(&x->style->text_indent, cw);
@@ -17802,6 +17817,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     x->nlines = L->nln - x->line;
     x->baseline = I.firstbaseline;
+    X->run0 = run0; X->run1 = L->nrn; X->frag0 = frag0; X->frag1 = L->nfr;
     L->X[b].lastbase = I.lastbaseline;   // the last baseline (inline-block alignment)
     *contenth = I.y - y0;
 }
@@ -18850,6 +18866,7 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     }
     x->baseline = -1;
     X->lastbase = -1;
+    i32 nln0 = L->nln;
     switch (x->kind) {
     case GAL_BOX_FLEX: gal_lflex_(L, b, &cc, &contenth); break;
     case GAL_BOX_GRID: gal_lgrid_(L, b, &cc, &contenth); break;
@@ -18868,6 +18885,13 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     x = &L->B[b];
+    // the first line laid out inside (list markers sit beside it): the
+    // first of the new lines still current for its container
+    X->line0 = -1;
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_box *o = &L->B[L->ln[l].box];
+        if (l >= o->line && l < o->line + o->nlines) { X->line0 = l; break; }
+    }
     // the height
     f32 h;
     if (X->hset) h = x->h;
@@ -19433,13 +19457,7 @@ static void gal_layout_job_(void *arg)
     for (i32 b = 0; b < L->nb; b++) {
         gal_box *x = &L->B[b];
         if (x->style && (x->style->display == GAL_DISPLAY_LIST_ITEM) && x->kind != GAL_BOX_MARKER && x->kind != GAL_BOX_TEXT) {
-            // its lines: those of its descendants (the first one created)
-            i32 first = -1;
-            for (i32 l = 0; l < L->nln; l++) {
-                i32 q = L->ln[l].box;
-                while (q >= 0 && q != b) q = L->B[q].parent;
-                if (q == b) { first = l; break; }
-            }
+            i32 first = L->X[b].line0;
             gal_markers_(L, b, first, first >= 0 ? first + 1 : first);
         }
     }
@@ -21169,8 +21187,15 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
         if (L->ln[l].box != b) continue;
         L->ln[l].y += dy;
         L->ln[l].baseline += dy;
-        for (i32 r = 0; r < L->nrn; r++) if (L->rn[r].line == l) { L->rn[r].y += dy; L->rn[r].baseline += dy; }
-        for (i32 f = 0; f < L->nfr; f++) if (L->fr[f].line == l) L->fr[f].y += dy;
+    }
+    gal_lb *X = &L->X[b];
+    for (i32 r = X->run0; r < X->run1 && r < L->nrn; r++) {
+        i32 l = L->rn[r].line;
+        if (l >= x->line && l < x->line + x->nlines) { L->rn[r].y += dy; L->rn[r].baseline += dy; }
+    }
+    for (i32 f = X->frag0; f < X->frag1 && f < L->nfr; f++) {
+        i32 l = L->fr[f].line;
+        if (l >= x->line && l < x->line + x->nlines) L->fr[f].y += dy;
     }
     if (x->baseline >= 0) x->baseline += dy;
     if (L->X[b].lastbase >= 0) L->X[b].lastbase += dy;

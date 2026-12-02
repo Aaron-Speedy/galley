@@ -44,6 +44,8 @@ typedef struct {
     u8  emptydone;
     i32 srel;                // abs: the box the static position is relative to
     gal_strut bstrut;        // in-flow blocks: margins collapsing at the bottom
+    i32 run0, run1, frag0, frag1;   // inline content: runs and fragments of its last layout
+    i32 line0;               // the first line made while laying it out (-1 none)
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)

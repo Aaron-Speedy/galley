@@ -51,6 +51,7 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     }
     x->baseline = -1;
     X->lastbase = -1;
+    i32 nln0 = L->nln;
     switch (x->kind) {
     case GAL_BOX_FLEX: gal_lflex_(L, b, &cc, &contenth); break;
     case GAL_BOX_GRID: gal_lgrid_(L, b, &cc, &contenth); break;
@@ -69,6 +70,13 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     x = &L->B[b];
+    // the first line laid out inside (list markers sit beside it): the
+    // first of the new lines still current for its container
+    X->line0 = -1;
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_box *o = &L->B[L->ln[l].box];
+        if (l >= o->line && l < o->line + o->nlines) { X->line0 = l; break; }
+    }
     // the height
     f32 h;
     if (X->hset) h = x->h;
@@ -634,13 +642,7 @@ static void gal_layout_job_(void *arg)
     for (i32 b = 0; b < L->nb; b++) {
         gal_box *x = &L->B[b];
         if (x->style && (x->style->display == GAL_DISPLAY_LIST_ITEM) && x->kind != GAL_BOX_MARKER && x->kind != GAL_BOX_TEXT) {
-            // its lines: those of its descendants (the first one created)
-            i32 first = -1;
-            for (i32 l = 0; l < L->nln; l++) {
-                i32 q = L->ln[l].box;
-                while (q >= 0 && q != b) q = L->B[q].parent;
-                if (q == b) { first = l; break; }
-            }
+            i32 first = L->X[b].line0;
             gal_markers_(L, b, first, first >= 0 ? first + 1 : first);
         }
     }
