@@ -85,6 +85,8 @@ on pthreads. What runs in parallel:
 - style sheets compile one per job;
 - elements are styled level by level down the tree, each level in
   chunks of 64 elements, results stored by element index;
+- text is processed (white space, transforms, break opportunities) in
+  jobs of 128 inline formatting contexts, the pieces joined in order;
 - text is measured in batches of 256 text boxes.
 
 Output is byte-identical whatever the thread count (tested, also under
@@ -132,7 +134,8 @@ anywhere. The stance:
   section: tree depth (512), nodes (16M), attributes per element (256),
   CSS nesting (64), style sheets (256) and `@import` depth (8), selector
   length (256) and nesting (16), `var()` growth (1 MB per value), `calc()`
-  size (256 nodes), grid tracks (1000). Input past a limit is cut off as
+  size (256 nodes), grid tracks (1000), lengths (`GAL_MAX_PX`, 2^25 px,
+  larger ones clamped). Input past a limit is cut off as
   documented there, and reported once as `GAL_D_LIMIT`.
 - **No algorithm quadratic in the input** where browsers are linear:
   selector matching gives up early per combinator, `:has()` with a
