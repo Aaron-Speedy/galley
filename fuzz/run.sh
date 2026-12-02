@@ -22,10 +22,14 @@ for f in tests/layout/*/*.html; do
 done
 cp vendor/css-parsing-tests/*.json $out/css/
 grep -h -o '"[^"]*"' vendor/html5lib-tests/tokenizer/*.test | head -2000 | split -l 50 - $out/html/tok_
+# each target runs in its own directory (libFuzzer writes fuzz-N.log
+# files to the current directory); corpora grow in $out/<target>
+[ -d fuzz/corpus ] && for t in html css page; do [ -d fuzz/corpus/$t ] && cp fuzz/corpus/$t/* $out/$t/ 2>/dev/null; done
 for t in html css page; do
-    (cd $out && nice -n 19 ./fuzz_$t -max_total_time=$secs -timeout=20 -rss_limit_mb=2048 \
-        -max_len=65536 -jobs=$workers -workers=$workers -artifact_prefix=crashes/$t- \
-        $t > $t.log 2>&1) &
+    mkdir -p $out/run-$t
+    (cd $out/run-$t && nice -n 19 ../fuzz_$t -max_total_time=$secs -timeout=20 -rss_limit_mb=2048 \
+        -max_len=65536 -jobs=$workers -workers=$workers -artifact_prefix=../crashes/$t- \
+        ../$t > ../$t.log 2>&1) &
 done
 wait
 ls $out/crashes
