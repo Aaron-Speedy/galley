@@ -1854,7 +1854,10 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
     gal_len const *mnh = &x->style->min_height;
     b32 minh = mnh->kind == GAL_L_LEN && (mnh->px != 0 || (mnh->haspct && mnh->pct != 0));
-    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset && !minh;
+    // (min-height does not stop it: gal_lbox2_ drops the child's margins
+    // when min- or max-height changed the height, as Chromium does)
+    (void)minh;
+    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset;
     *collapsebottom = cb;
     f32 end;
     if (cb && seen) {

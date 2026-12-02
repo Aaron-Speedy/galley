@@ -121,6 +121,9 @@ The first release. Everything below is new.
 - Absolutely positioned boxes: a block-level static position goes beside
   floats (and at the right in rtl); an inline containing block (a
   relative `<span>`) is found again for every absolute child.
+- A last child's bottom margin collapses through a parent with
+  min-height, unless min- or max-height changed the parent's height:
+  then it is dropped (as in Chromium).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
