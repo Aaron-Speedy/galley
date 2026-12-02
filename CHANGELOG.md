@@ -197,6 +197,17 @@ The first release. Everything below is new.
   ends after the clamp's last line; that line's last run is cut to fit
   an ellipsis and flagged (`gal_run.ellipsis`). A vertical
   `-webkit-box` without a clamp is a flex column.
+- Text runs and inline fragments are grouped by box: text after an
+  inline-block on the same line is no longer lost to the inline-block's
+  own runs (slashdot story titles).
+- A line beside floats must fit the band over its whole height: a line
+  holding a tall or wide inline-block, or a word wider than the room
+  left, moves down to where the floats in the way end, as in Chromium.
+- Static positions of absolutely positioned boxes as in Chromium: an
+  originally inline one between blocks sits where `text-align` puts an
+  empty line's start; ones just before inline content join its
+  anonymous block (and its first line); a block-level one with nothing
+  before it on a line stays on that line.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

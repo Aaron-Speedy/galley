@@ -22287,8 +22287,12 @@ static void gal_fixkids_(gal_L *L, i32 b)
         b32 inl = (y->flags & GAL_BF_INLINE) || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR;
         if (flexgrid && (y->flags & GAL_BF_INLINE) && y->kind != GAL_BOX_TEXT) inl = 0;   // items are blockified
         if (!inl || y->kind == GAL_BOX_MARKER) { c = y->next; continue; }
-        // a run of inline-level boxes (floats and abs boxes in between join it)
+        // a run of inline-level boxes (floats and abs boxes in between join
+        // it, and those just before it: Blink reparents them into the new
+        // anonymous block)
         i32 r0 = c, r1 = c;
+        while (!flexgrid && L->B[r0].prev >= 0 && gal_isoof_(&L->B[L->B[r0].prev]) && L->B[L->B[r0].prev].kind != GAL_BOX_MARKER)
+            r0 = L->B[r0].prev;
         b32 content = 0;
         for (i32 q = c; q >= 0; q = L->B[q].next) {
             gal_box *z = &L->B[q];
@@ -23138,6 +23142,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_ipos p = pos;
         b32 blockline = 0;
         i32 blockk = -1;
+        f32 tallest = guessh;   // the strut, or the tallest atomic's margin box
         while (gal_ipos_ok_(L, b, p)) {
             gal_iitem *it = gal_iat_(L, b, p.k);
             if (it->kind == GAL_II_TEXT) {
@@ -23262,6 +23267,11 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 w += aw;
                 wnohang = w;
                 any = 1;
+                {
+                    gal_box const *ab = &L->B[it->box];
+                    f32 ah = ab->margin[0] + ab->h + ab->margin[2];
+                    if (ah > tallest) tallest = ah;
+                }
                 p.k++; p.p = 0;
                 if (wrap) { brk = p; wbrk = wnohang; }
                 continue;
@@ -23362,7 +23372,28 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
         gal_ipos e = p;
         b32 atend = !gal_ipos_ok_(L, b, p);
-        if (!forced && !atend && brk.k >= 0 && (p.k != brk.k || p.p != brk.p)) {
+        b32 rewind = !forced && !atend && brk.k >= 0 && (p.k != brk.k || p.p != brk.p);
+        if (F && F->n && any) {
+            // beside floats the line must fit its band over its whole
+            // height; else it moves down to where floats end (Chromium:
+            // the next layout opportunity), a wide word or atomic too
+            f32 need = rewind ? wbrk : wnohang;
+            f32 l2, r2;
+            gal_band_(F, c->by + I.y, c->by + I.y + tallest, c->bx + I.cl, c->bx + I.cr, &l2, &r2);
+            l2 -= c->bx;
+            r2 -= c->bx;
+            f32 st2 = l2 + (I.first ? indent : 0);
+            if ((l2 > I.cl + 0.01f || r2 < I.cr - 0.01f) && need > r2 - st2 + 0.01f) {
+                f32 nb = gal_nextfloatbottom_(F, c->by + I.y, c->by + I.y + tallest);
+                if (nb < GAL_INF && nb - c->by > I.y) {
+                    I.y = nb - c->by;
+                    continue;
+                }
+            }
+            startx = st2;
+            avr = r2;
+        }
+        if (rewind) {
             // break at the last opportunity: rewind the open stack
             e = brk;
             w = wbrk;
@@ -23711,7 +23742,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             L->X[it->box].sx = inl ? cx : I->cl;
             L->X[it->box].sy = I->y;
             L->X[it->box].srel = b;
-            if (!inl && nabsb < vcap) absb[nabsb++] = it->box;
+            // (with nothing before it on the line, at this line's top)
+            if (!inl && textseen && nabsb < vcap) absb[nabsb++] = it->box;
             continue;
         }
     }
@@ -24397,6 +24429,18 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             // ones are placed)
             if (npf && npa < 64) pendabs[npa++] = ch;
             else gal_absbeside_(L, c, ch, cl, cw);
+            // an originally inline one: where text-align puts an empty
+            // line's start (Blink)
+            if (y->style->blockified && y->style->display != GAL_DISPLAY_LIST_ITEM) {
+                i32 ta = x->style->text_align;
+                b32 rtl = x->style->direction == GAL_DIRECTION_RTL;
+                f32 sh = 0;
+                if (ta == GAL_TEXTALIGN_CENTER || ta == GAL_TEXTALIGN_WEBKIT_CENTER) sh = cw / 2;
+                else if (ta == GAL_TEXTALIGN_RIGHT || ta == GAL_TEXTALIGN_WEBKIT_RIGHT) sh = rtl ? 0 : cw;
+                else if (ta == GAL_TEXTALIGN_LEFT || ta == GAL_TEXTALIGN_WEBKIT_LEFT) sh = rtl ? -cw : 0;
+                else if (ta == GAL_TEXTALIGN_END) sh = rtl ? -cw : cw;
+                L->X[ch].sx += sh;
+            }
             continue;
         }
         if (y->flags & GAL_BF_FLOAT) {
@@ -25617,7 +25661,24 @@ static void gal_finish_(gal_L *L)
         }
         L->nfr = k;
     }
-    // fragments per inline box, runs per text box
+    // fragments per inline box, runs per text box. An inline-block's
+    // content is laid out while its line is built, so its runs land
+    // between those of the text around it: group them by box (stable,
+    // keeping line order) so each box's are contiguous
+    if (L->nrn > 1 || L->nfr > 1) {
+        i32 *cnt = NEW(L->t, L->nb + 1, i32);
+        gal_run *rt = NEW(L->t, L->nrn + 1, gal_run);
+        for (i32 r = 0; r < L->nrn; r++) cnt[L->rn[r].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 r = 0; r < L->nrn; r++) rt[cnt[L->rn[r].box]++] = L->rn[r];
+        for (i32 r = 0; r < L->nrn; r++) L->rn[r] = rt[r];
+        for (i32 b = 0; b <= L->nb; b++) cnt[b] = 0;
+        gal_frag *ft = NEW(L->t, L->nfr + 1, gal_frag);
+        for (i32 f = 0; f < L->nfr; f++) cnt[L->fr[f].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 f = 0; f < L->nfr; f++) ft[cnt[L->fr[f].box]++] = L->fr[f];
+        for (i32 f = 0; f < L->nfr; f++) L->fr[f] = ft[f];
+    }
     for (i32 f = 0; f < L->nfr; f++) {
         gal_box *y = &L->B[L->fr[f].box];
         if (y->nfrags == 0) y->frag = f;

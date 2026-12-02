@@ -1,0 +1,17 @@
+<!DOCTYPE html>
+<link rel=stylesheet href=../ahem.css>
+<title>inline/abs-static-align</title>
+<style>
+.c{width:300px;margin:0 20px 20px;border:1px solid;position:relative;text-align:center}
+.a{position:absolute;width:20px;height:10px}
+</style>
+<!-- static positions of absolute boxes on aligned lines: before, after
+     and between text, alone on a line, after a block (floatpos p05) -->
+<div class=c><div>XX</div><div class=a></div></div>
+<div class=c><div>XX</div><span class=a></span></div>
+<div class=c>XX<span class=a></span> X</div>
+<div class=c><span class=a></span></div>
+<div class=c><div class=a></div>XX</div>
+<div class=c style="text-align:right">XX<div class=a></div>X</div>
+<div class=c style="text-align:right"><div>X</div><div class=a></div></div>
+<div class=c style="text-align:right"><div>X</div><span class=a></span>X</div>
