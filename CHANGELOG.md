@@ -133,6 +133,9 @@ The first release. Everything below is new.
 - The static position of an absolutely positioned child of a flex or
   grid container is aligned as the sole item (justify-content,
   align-items, justify-self, align-self; reversed directions).
+- Sticky positioning is laid out as at scroll 0: a box nearer its
+  scrollport's edge than its inset moves away from it, within its
+  containing block.
 - Quirks mode as Chromium does it: the line height quirk (also in
   limited-quirks mode), quirky UA margins at the start of the body and
   table cells, `<html>` and `<body>` filling the viewport, percentage
@@ -141,6 +144,9 @@ The first release. Everything below is new.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
+- Absolutely positioned boxes: a block-level static position goes beside
+  floats (and at the right in rtl); an inline containing block (a
+  relative `<span>`) is found again for every absolute child.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
