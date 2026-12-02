@@ -50,6 +50,15 @@ listed.
 
 CORPUS_RESULTS
 
+Fixed in the browser through the corpus: web fonts; transforms, group
+opacity, clip-path, filters and blend modes through an offscreen layer;
+rounded clipping; inline SVG, sprites through `<use>`, and SVG styled
+from CSS; srcset and `<picture>`; animated WebP (CDNs serve it for GIF
+URLs); SVGs without a viewBox; `<base href>`; percent-encoding of
+resolved URLs (font paths with spaces); z-indexed boxes inside floats
+and positioned boxes without a z-index joining the enclosing stacking
+context; gradients sized with cover or contain.
+
 ### Pages that differ because there is no JavaScript
 
 The browser runs no scripts, so it is compared with Chromium with

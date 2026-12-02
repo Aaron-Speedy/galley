@@ -32,4 +32,7 @@ The first version of the browser, built in Galley's repository under
   rounded clipping of overflow and images; inline SVG (with `<use>` of
   local symbols); srcset, `<picture>` and video posters through
   `gal_image_source`; SVGs without a viewBox stretch to the box; linked
-  resources resolve against `<base href>`.
+  resources resolve against `<base href>`; filter, backdrop-filter and
+  mix-blend-mode; inline SVG styled from CSS and `<use>` of sprites;
+  animated WebP; percent-encoded URLs; z-index across atomically painted
+  boxes; gradients sized with cover and contain.

@@ -158,10 +158,13 @@ Portions of this software are copyright The FreeType Project
   Chromium's, which rasterizes again at the new scale.
 - Text in SVG images is not drawn (nanosvg has no text), nor are SVG
   filters, masks or patterns. Inline `<svg>` is drawn by serializing it
-  for nanosvg: presentation attributes and `currentColor` work, CSS
-  rules aimed at SVG elements do not. `clip-path: url(#...)` is ignored.
+  for nanosvg with Galley's computed fill and stroke, so CSS rules aimed
+  at SVG elements work. `clip-path: url(#...)`, `path()` and `shape()`
+  are ignored; `filter: url(#...)` too.
 - Video, audio, canvas and iframes draw nothing (a video shows its
-  poster).
+  poster, not its first frame); animated images show their first frame.
+- `mix-blend-mode` blends with everything painted below, not only the
+  enclosing stacking context (isolation is not honored).
 - Galley's own limits apply: no multi-column layout, no writing modes
   other than horizontal, no bidi reordering (see Galley's STATUS.md).
 
