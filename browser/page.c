@@ -636,22 +636,83 @@ static int32_t elem_by_id(gal_doc *d, gal_str id)
     return 0;
 }
 
-static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h);
+static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h, int inuse);
 
-static void svg_children(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth)
+static void svg_children(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, int inuse)
 {
     for (int32_t c = d->nodes[node].first; c; c = d->nodes[c].next) {
         if (d->nodes[c].type == GAL_TEXT) xml_esc(o, d->nodes[c].text, 0);
-        else if (d->nodes[c].type == GAL_ELEMENT) svg_out(d, c, o, cur, depth + 1, -1, -1);
+        else if (d->nodes[c].type == GAL_ELEMENT) svg_out(d, c, o, cur, depth + 1, -1, -1, inuse);
+    }
+}
+
+static int name_is(gal_str n, char const *z) { return n.len == (ptrdiff_t)strlen(z) && !memcmp(n.data, z, (size_t)n.len); }
+
+// the painting properties Galley computes, which replace the attributes
+static int svg_paint_attr(gal_str an)
+{
+    static char const *const k[] = { "fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-width",
+        "fill-rule", "stroke-linecap", "stroke-linejoin", "stroke-dasharray", "stroke-dashoffset",
+        "stroke-miterlimit", "style", "class", 0 };
+    for (int i = 0; k[i]; i++) if (name_is(an, k[i])) return 1;
+    return 0;
+}
+
+static void svg_paint_out(gb_buf *o, char const *prop, gal_paint const *p, float op)
+{
+    char tmp[160];
+    int kind = p->kind == GAL_PAINT_URL ? (p->url.len ? GAL_PAINT_URL : p->fallback) : p->kind;
+    if (kind == GAL_PAINT_NONE) { snprintf(tmp, sizeof tmp, " %s=\"none\"", prop); buf_put(o, tmp, (ptrdiff_t)strlen(tmp)); return; }
+    if (kind == GAL_PAINT_URL) {
+        // nanosvg resolves local references only: url(#id)
+        char const *h = memchr(p->url.data, '#', (size_t)p->url.len);
+        if (h) {
+            snprintf(tmp, sizeof tmp, " %s=\"url(", prop); buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
+            xml_esc(o, (gal_str){h, p->url.data + p->url.len - h}, 1);
+            buf_put(o, ")\"", 2);
+            return;
+        }
+    }
+    gal_color c = p->color;
+    float r = c.r < 0 ? 0 : c.r > 1 ? 1 : c.r, g = c.g < 0 ? 0 : c.g > 1 ? 1 : c.g, b = c.b < 0 ? 0 : c.b > 1 ? 1 : c.b;
+    snprintf(tmp, sizeof tmp, " %s=\"rgb(%d,%d,%d)\" %s-opacity=\"%g\"", prop, (int)(r * 255 + .5f), (int)(g * 255 + .5f),
+             (int)(b * 255 + .5f), prop, (double)(op * (kind == GAL_PAINT_COLOR ? c.a : 1)));
+    buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
+}
+
+// the computed painting properties as attributes
+static void svg_style_out(gal_doc *d, int32_t node, gb_buf *o)
+{
+    gal_cstyle const *s = gal_style_of(d, node);
+    if (!s) return;
+    svg_paint_out(o, "fill", &s->fill, s->fill_opacity);
+    svg_paint_out(o, "stroke", &s->stroke, s->stroke_opacity);
+    char tmp[200];
+    snprintf(tmp, sizeof tmp, " stroke-width=\"%g\" stroke-miterlimit=\"%g\" fill-rule=\"%s\" stroke-linecap=\"%s\" stroke-linejoin=\"%s\"",
+             (double)gal_len_resolve(&s->stroke_width, 0, 1), (double)s->stroke_miterlimit,
+             s->fill_rule == GAL_FILLRULE_EVENODD ? "evenodd" : "nonzero",
+             s->stroke_linecap == GAL_LINECAP_ROUND ? "round" : s->stroke_linecap == GAL_LINECAP_SQUARE ? "square" : "butt",
+             s->stroke_linejoin == GAL_LINEJOIN_ROUND ? "round" : s->stroke_linejoin == GAL_LINEJOIN_BEVEL ? "bevel" : "miter");
+    buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
+    if (s->nstroke_dasharray) {
+        buf_puts(o, " stroke-dasharray=\"");
+        for (int i = 0; i < s->nstroke_dasharray && i < 32; i++) {
+            snprintf(tmp, sizeof tmp, "%s%g", i ? " " : "", (double)gal_len_resolve(&s->stroke_dasharray[i], 0, 0));
+            buf_puts(o, tmp);
+        }
+        snprintf(tmp, sizeof tmp, "\" stroke-dashoffset=\"%g\"", (double)gal_len_resolve(&s->stroke_dashoffset, 0, 0));
+        buf_puts(o, tmp);
     }
 }
 
 // An element and its subtree as XML for nanosvg. currentColor becomes the
 // element's color; <use> of a local id is expanded in place (sprites).
-static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h)
+static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth, float w, float h, int inuse)
 {
     gal_node const *n = &d->nodes[node];
     if (depth > 64 || o->len > (8 << 20)) return;
+    gal_cstyle const *cs = inuse ? 0 : gal_style_of(d, node);
+    if (cs && cs->display == GAL_DISPLAY_NONE) return;
     gal_str name = gal_atom_name(d, n->name);
     static char const *const skip[] = { "style", "script", "foreignObject", "title", "desc", "metadata", 0 };
     for (int k = 0; skip[k]; k++) if ((ptrdiff_t)strlen(skip[k]) == name.len && !memcmp(name.data, skip[k], (size_t)name.len)) return;
@@ -672,7 +733,8 @@ static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth,
         char tmp[96];
         snprintf(tmp, sizeof tmp, "<g transform=\"translate(%g %g)\"", x, y);
         buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
-        for (int32_t a = 0; a < n->nattr; a++) {   // presentation attributes carry over
+        if (cs) svg_style_out(d, node, o);   // the symbol's content inherits the <use>'s
+        else for (int32_t a = 0; a < n->nattr; a++) {   // presentation attributes carry over
             gal_attr const *at = &d->attrs[n->attr + a];
             gal_str an = gal_atom_name(d, at->name);
             if ((an.len == 4 && !memcmp(an.data, "fill", 4)) || (an.len == 6 && !memcmp(an.data, "stroke", 6)) ||
@@ -683,8 +745,8 @@ static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth,
         }
         buf_put(o, ">", 1);
         gal_str tn = gal_atom_name(d, d->nodes[t].name);
-        if (tn.len == 6 && !memcmp(tn.data, "symbol", 6)) svg_children(d, t, o, cur, depth);
-        else svg_out(d, t, o, cur, depth + 1, -1, -1);
+        if (tn.len == 6 && !memcmp(tn.data, "symbol", 6)) svg_children(d, t, o, cur, depth, 1);
+        else svg_out(d, t, o, cur, depth + 1, -1, -1, 1);
         buf_put(o, "</g>", 4);
         return;
     }
@@ -693,6 +755,7 @@ static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth,
         gal_attr const *at = &d->attrs[n->attr + a];
         gal_str an = gal_atom_name(d, at->name);
         if (w >= 0 && ((an.len == 5 && !memcmp(an.data, "width", 5)) || (an.len == 6 && !memcmp(an.data, "height", 6)))) continue;
+        if (cs && svg_paint_attr(an)) continue;
         buf_put(o, " ", 1);
         if (at->ns == GAL_NS_XLINK) buf_put(o, "xlink:", 6);
         buf_put(o, an.data, an.len);
@@ -707,8 +770,9 @@ static void svg_out(gal_doc *d, int32_t node, gb_buf *o, gal_str cur, int depth,
         snprintf(tmp, sizeof tmp, " width=\"%g\" height=\"%g\"", w, h);
         buf_put(o, tmp, (ptrdiff_t)strlen(tmp));
     }
+    if (cs) svg_style_out(d, node, o);
     buf_put(o, ">", 1);
-    svg_children(d, node, o, cur, depth);
+    svg_children(d, node, o, cur, depth, inuse);
     buf_put(o, "</", 2); buf_put(o, name.data, name.len); buf_put(o, ">", 1);
 }
 
@@ -725,7 +789,7 @@ gb_image *page_inline_svg(gb_page *p, int32_t node, float w, float h)
     char col[32] = "black";
     if (s) snprintf(col, sizeof col, "#%02x%02x%02x", (int)(s->color.r * 255 + .5f), (int)(s->color.g * 255 + .5f), (int)(s->color.b * 255 + .5f));
     gb_buf o = {0};
-    svg_out(d, node, &o, (gal_str){col, (ptrdiff_t)strlen(col)}, 0, w, h);
+    svg_out(d, node, &o, (gal_str){col, (ptrdiff_t)strlen(col)}, 0, w, h, 0);
     gb_fetch f;
     memset(&f, 0, sizeof f);
     f.body = o;
