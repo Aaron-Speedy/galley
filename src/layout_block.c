@@ -295,7 +295,17 @@ static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x-
 static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
 {
     gal_box *x = &L->B[b];
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    gal_cstyle const *s = x->style;
+    // an anonymous block is skipped when resolving percentages (CSS 2.1 10.1)
+    if ((x->flags & GAL_BF_ANON) && !(x->flags & GAL_BF_INLINE) && !L->X[b].hset) return cbh;
+    f32 h0 = gal_boxsize_(x, &s->height, cbh, 0);
+    if (h0 < 0 && !L->X[b].hset && s->aspect_ratio > 0 && !s->aspect_auto && !L->X[b].replaced && L->X[b].wset) {
+        // a height from aspect-ratio and the width is definite (as the
+        // box's own height is computed in gal_lbox2_)
+        h0 = s->box_sizing == GAL_BOXSIZING_BORDER_BOX ? x->w / s->aspect_ratio
+                                                        : (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
+        h0 = gal_clamph_(x, h0, cbh);
+    }
     return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
 }
 
@@ -1485,9 +1495,10 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
     if (X->replaced) {
         f32 w, h;
-        // a percentage width contributes as zero (as Chromium does); a
-        // percentage max-width is ignored here (min-content is zeroed below)
-        gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
+        // a percentage width is auto here: an image's natural width (an
+        // unloaded one has none: zero, as Chromium does); a percentage
+        // max-width is ignored here (min-content is zeroed below)
+        gal_replacedsizes_(L, b, s->width.haspct && !X->loaded ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
         // a ratio with no natural size and no width (an svg with only a

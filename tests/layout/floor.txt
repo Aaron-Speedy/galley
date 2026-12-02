@@ -5,7 +5,7 @@ generated 13 62
 grid 43 256
 inline 53 236
 position 37 156
-replaced 1 53
+replaced 1 56
 table 13 142
 transform 2 27
 ua 13 75
@@ -13,4 +13,4 @@ wpt/css2 5 53
 wpt/flexbox 11 669
 wpt/grid 24 1471
 wpt/sizing 1 214
-total 363 4128
+total 363 4131

@@ -47,6 +47,12 @@ The first release. Everything below is new.
   presentation attributes and its viewBox gives the ratio (an svg with
   only a viewBox fills its line); `<canvas>` attributes are its natural
   size; iframe, embed, object and video without a poster have no ratio.
+- A video's poster gives its natural size; a loaded image's natural size
+  wins over its width and height attributes when CSS sets the size auto;
+  a percentage-width image adds its natural width to a shrink-to-fit size.
+- `aspect-ratio` heights are definite for percentage heights inside, and
+  grow to the content when min-height is auto; percentages skip anonymous
+  blocks.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

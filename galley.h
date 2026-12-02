@@ -19638,7 +19638,7 @@ typedef struct {
     i32 relto;               // the box its x, y are relative to
     f32 sx, sy;              // abs: static position, relative to the parent box
     f32 iw, ih, ir;          // replaced: intrinsic width, height, ratio (0: none)
-    u8  hasiw, hasih;
+    u8  hasiw, hasih, loaded;   // loaded: the size is the image's, not attributes'
     f32 lastbase;            // block containers: the last line's baseline (-1 none)
     u8  wset;                // the caller set the border-box width
     u8  hset;                // ... and the height (flex and grid stretch)
@@ -19879,10 +19879,13 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_str src;
     f32 dens = 1;
     b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
-    if (host->image && hassrc && a != GAL_A_video && a != GAL_A_iframe) {   // (an iframe's src is a page)
+    b32 loaded = 0;
+    // (a video's image is its poster, which sizes it until video data
+    // would; an iframe's src is a page)
+    if (host->image && hassrc && a != GAL_A_iframe) {
         f32 iw, ih;
         if (dens <= 0) dens = 1;
-        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
+        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; loaded = 1; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
     f32 ratio = -1;   // -1: from the natural size
@@ -19972,7 +19975,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     // an image without a loaded source takes its size from width and
     // height; the ratio comes from the image
     if (ratio < 0) ratio = (w > 0 && h > 0) ? w / h : 0;
-    if (n->ns == GAL_NS_HTML && a == GAL_A_img) {
+    if (n->ns == GAL_NS_HTML && a == GAL_A_img && !loaded) {
         if (aw >= 0 && ah >= 0 && !ratio) ratio = ah > 0 ? aw / ah : 0;
         if (aw >= 0) w = aw;
         if (ah >= 0) h = ah;
@@ -19981,6 +19984,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     }
     X->iw = w < 0 ? 0 : w;
     X->ih = h < 0 ? 0 : h;
+    X->loaded = (u8)loaded;
     X->hasiw = w >= 0;
     X->hasih = h >= 0;
     X->ir = ratio;
@@ -21064,7 +21068,17 @@ static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x-
 static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
 {
     gal_box *x = &L->B[b];
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    gal_cstyle const *s = x->style;
+    // an anonymous block is skipped when resolving percentages (CSS 2.1 10.1)
+    if ((x->flags & GAL_BF_ANON) && !(x->flags & GAL_BF_INLINE) && !L->X[b].hset) return cbh;
+    f32 h0 = gal_boxsize_(x, &s->height, cbh, 0);
+    if (h0 < 0 && !L->X[b].hset && s->aspect_ratio > 0 && !s->aspect_auto && !L->X[b].replaced && L->X[b].wset) {
+        // a height from aspect-ratio and the width is definite (as the
+        // box's own height is computed in gal_lbox2_)
+        h0 = s->box_sizing == GAL_BOXSIZING_BORDER_BOX ? x->w / s->aspect_ratio
+                                                        : (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
+        h0 = gal_clamph_(x, h0, cbh);
+    }
     return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
 }
 
@@ -22254,9 +22268,10 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
     if (X->replaced) {
         f32 w, h;
-        // a percentage width contributes as zero (as Chromium does); a
-        // percentage max-width is ignored here (min-content is zeroed below)
-        gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
+        // a percentage width is auto here: an image's natural width (an
+        // unloaded one has none: zero, as Chromium does); a percentage
+        // max-width is ignored here (min-content is zeroed below)
+        gal_replacedsizes_(L, b, s->width.haspct && !X->loaded ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
         // a ratio with no natural size and no width (an svg with only a
@@ -22642,9 +22657,11 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     if (X->hset) h = x->h;
     else {
         h = gal_boxsize_(x, &s->height, c->cbh, 0);
+        b32 fromratio = 0;
         if (h < 0 && s->aspect_ratio > 0 && !s->aspect_auto) {
             h = (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
+            fromratio = 1;
         }
         f32 ch = contenth;
         if (bfc && x->kind == GAL_BOX_BLOCK) {
@@ -22655,6 +22672,9 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         f32 auto_h = ch + gal_pbv_(x);
         if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < 0) h = auto_h;
+        // a height from aspect-ratio grows to the content when min-height
+        // is auto and the content is not scrolled (css-sizing-4 5.1)
+        if (fromratio && s->min_height.kind == GAL_L_AUTO && !(x->flags & GAL_BF_SCROLL) && h < auto_h) h = auto_h;
         h = gal_clamph_(x, h, c->cbh);
         // min-, max- and fit-content in min/max-height mean the content height
         gal_len const *mx = &s->max_height, *mn = &s->min_height;

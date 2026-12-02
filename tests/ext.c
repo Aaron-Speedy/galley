@@ -191,7 +191,10 @@ int main(void)
         cx->host.image = img480;
         gal_doc *d9 = gal_parse(cx, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
             "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"
-            "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"));
+            "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"
+            "<video poster=a></video><img src=a width=100 height=100 style=\"width:auto;height:auto\">"
+            "<div style=\"display:inline-block\"><img src=a style=\"width:50%\"></div>"
+            "<div style=\"width:300px;aspect-ratio:3/1\"><img src=a style=\"width:100%;height:100%\"></div>"));
         gal_media m10 = gal_screen(800, 600);
         m10.dpr = 2;
         CHECK(gal_style(d9, &m10) && gal_layout(d9, &m10), "image layout");
@@ -203,9 +206,13 @@ int main(void)
             if (ni == 0) CHECK(x->w == 103 && x->h == 103, "max-width 100% block image");
             if (ni == 1) CHECK(x->w == 240 && x->h == 240, "a 2x candidate is half its natural size");
             if (ni == 2) CHECK(x->w == 200 && x->h == 200, "a block image inside an inline box (block-in-inline)");
+            if (ni == 3) CHECK(x->w == 480 && x->h == 480, "a video's poster sizes it");
+            if (ni == 4) CHECK(x->w == 480 && x->h == 480, "a loaded image's natural size, not its attributes");
+            if (ni == 5) CHECK(x->w == 240 && d9->boxes[x->parent].w == 480, "a percentage width: the natural width in shrink-to-fit");
+            if (ni == 6) CHECK(x->w == 300 && x->h == 100, "a percentage height against an aspect-ratio height");
             ni++;
         }
-        CHECK(ni == 3, "three images");
+        CHECK(ni == 7, "seven images");
     }
     // image source selection
     {

@@ -144,9 +144,11 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     if (X->hset) h = x->h;
     else {
         h = gal_boxsize_(x, &s->height, c->cbh, 0);
+        b32 fromratio = 0;
         if (h < 0 && s->aspect_ratio > 0 && !s->aspect_auto) {
             h = (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
+            fromratio = 1;
         }
         f32 ch = contenth;
         if (bfc && x->kind == GAL_BOX_BLOCK) {
@@ -157,6 +159,9 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         f32 auto_h = ch + gal_pbv_(x);
         if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < 0) h = auto_h;
+        // a height from aspect-ratio grows to the content when min-height
+        // is auto and the content is not scrolled (css-sizing-4 5.1)
+        if (fromratio && s->min_height.kind == GAL_L_AUTO && !(x->flags & GAL_BF_SCROLL) && h < auto_h) h = auto_h;
         h = gal_clamph_(x, h, c->cbh);
         // min-, max- and fit-content in min/max-height mean the content height
         gal_len const *mx = &s->max_height, *mn = &s->min_height;

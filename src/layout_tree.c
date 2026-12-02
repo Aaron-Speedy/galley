@@ -47,7 +47,7 @@ typedef struct {
     i32 relto;               // the box its x, y are relative to
     f32 sx, sy;              // abs: static position, relative to the parent box
     f32 iw, ih, ir;          // replaced: intrinsic width, height, ratio (0: none)
-    u8  hasiw, hasih;
+    u8  hasiw, hasih, loaded;   // loaded: the size is the image's, not attributes'
     f32 lastbase;            // block containers: the last line's baseline (-1 none)
     u8  wset;                // the caller set the border-box width
     u8  hset;                // ... and the height (flex and grid stretch)
@@ -288,10 +288,13 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_str src;
     f32 dens = 1;
     b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
-    if (host->image && hassrc && a != GAL_A_video && a != GAL_A_iframe) {   // (an iframe's src is a page)
+    b32 loaded = 0;
+    // (a video's image is its poster, which sizes it until video data
+    // would; an iframe's src is a page)
+    if (host->image && hassrc && a != GAL_A_iframe) {
         f32 iw, ih;
         if (dens <= 0) dens = 1;
-        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
+        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; loaded = 1; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
     f32 ratio = -1;   // -1: from the natural size
@@ -381,7 +384,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     // an image without a loaded source takes its size from width and
     // height; the ratio comes from the image
     if (ratio < 0) ratio = (w > 0 && h > 0) ? w / h : 0;
-    if (n->ns == GAL_NS_HTML && a == GAL_A_img) {
+    if (n->ns == GAL_NS_HTML && a == GAL_A_img && !loaded) {
         if (aw >= 0 && ah >= 0 && !ratio) ratio = ah > 0 ? aw / ah : 0;
         if (aw >= 0) w = aw;
         if (ah >= 0) h = ah;
@@ -390,6 +393,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     }
     X->iw = w < 0 ? 0 : w;
     X->ih = h < 0 ? 0 : h;
+    X->loaded = (u8)loaded;
     X->hasiw = w >= 0;
     X->hasih = h >= 0;
     X->ir = ratio;
