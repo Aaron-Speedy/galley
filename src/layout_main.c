@@ -149,6 +149,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
         }
         f32 ch = contenth;
+        if (s->contain & GAL_CONTAIN_SIZE) ch = 0;   // size containment: sized as if empty
         if (bfc && x->kind == GAL_BOX_BLOCK) {
             // a BFC root's auto height includes its floats
             f32 top = x->border[0] + x->padding[0];
@@ -200,7 +201,10 @@ static i32 gal_abscb_(gal_L *L, i32 b)
     for (i32 p = L->B[b].parent; p >= 0; p = L->B[p].parent) {
         gal_box const *y = &L->B[p];
         if (y->kind == GAL_BOX_TEXT) continue;
-        b32 tf = y->kind != GAL_BOX_INLINE && gal_hastransform_(y->style);
+        // transforms, filters and layout or paint containment make a
+        // containing block for absolute and fixed descendants
+        b32 tf = y->kind != GAL_BOX_INLINE && (gal_hastransform_(y->style) || y->style->nfilter || y->style->nbackdrop_filter ||
+                                               (y->style->contain & (GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT)));
         if (tf || (!fixed && y->style->position != GAL_POSITION_STATIC)) return p;
     }
     return -1;

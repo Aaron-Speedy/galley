@@ -49,6 +49,7 @@ static tcase const cases[] = {
     {"<p id=t style=\"-webkit-backdrop-filter:sepia() invert(.5);backdrop-filter:opacity(-1)\">", "t", "backdrop-filter", "sepia(1) invert(0.5)"},
     {"<p id=t style=\"mix-blend-mode:color-dodge;mix-blend-mode:nope\">", "t", "mix-blend-mode", "color-dodge"},
     {"<p id=t style=\"isolation:isolate\">", "t", "isolation", "isolate"},
+    {"<p id=t style=\"contain:content;contain:size inline-size\">", "t", "contain", "layout style paint"},
     {"<p id=t style=\"container:card sidebar / size\">", "t", "container-name", "card sidebar"},
     {"<p id=t style=\"container:card / size\">", "t", "container-type", "size"},
     {"<p id=t style=\"container-type:inline-size;container-name:none\">", "t", "container-name", "none"},

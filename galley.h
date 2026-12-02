@@ -1308,6 +1308,11 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// contain (CSS Containment 2): bits. strict is size, layout, paint and
+// style; content is layout, paint and style.
+enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
+       GAL_CONTAIN_PAINT = 16 };
+
 // A filter function (Filter Effects 1), for filter and backdrop-filter.
 // v: blur, the radius in px; hue-rotate, degrees; the others, the amount
 // as a number (100% is 1; grayscale, invert, opacity and sepia at most 1).
@@ -1385,6 +1390,7 @@ struct gal_cstyle {
     // normal is a query container for @container rules and cq* units
     // (gal_layout lays the document out again once its size is known).
     uint8_t container_type;          // GAL_CONTAINER_
+    uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
     gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
@@ -12034,6 +12040,7 @@ enum {
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
     GAL_PT_FILTER,      // a list of gal_sfilter, or none
     GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
+    GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
 };
 
 // Flags of GAL_PT_LP.
@@ -12106,6 +12113,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
     X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
     X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
+    X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
     X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
     X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
@@ -13794,6 +13802,30 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// contain: none | strict | content | [size | inline-size] || layout ||
+// style || paint
+static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    out->kind = GAL_V_NUM;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    if (gal_vident_(k, "strict")) { p->i++; out->num = GAL_CONTAIN_SIZE | GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    if (gal_vident_(k, "content")) { p->i++; out->num = GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    i32 bits = 0;
+    while ((k = gal_vpeek_(p))) {
+        i32 b = gal_vident_(k, "size") ? GAL_CONTAIN_SIZE : gal_vident_(k, "inline-size") ? GAL_CONTAIN_INLINE_SIZE :
+                gal_vident_(k, "layout") ? GAL_CONTAIN_LAYOUT : gal_vident_(k, "style") ? GAL_CONTAIN_STYLE :
+                gal_vident_(k, "paint") ? GAL_CONTAIN_PAINT : 0;
+        if (!b || (bits & b) || ((bits | b) & 3) == 3) return 0;
+        bits |= b;
+        p->i++;
+    }
+    if (!bits) return 0;
+    out->num = (f32)bits;
+    return 1;
+}
+
 // container-name: none | <custom-ident>+ (stops at a '/', for the
 // container shorthand)
 static b32 gal_pnames_(gal_vp *p, gal_sval *out)
@@ -14413,6 +14445,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
     case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
     case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
+    case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -16192,6 +16225,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CONTAIN: s->contain = (u8)v->num; break;
     case GAL_PT_FILTER: {
         gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
         i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;
@@ -19679,6 +19713,13 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
         break;
     }
+    case GAL_PT_CONTAIN: {
+        static char const *const nm[] = {"size", "inline-size", "layout", "style", "paint"};
+        b32 any = 0;
+        for (i32 q = 0; q < 5; q++) if (s->contain >> q & 1) { if (any) gal_outz_(o, " "); gal_outz_(o, nm[q]); any = 1; }
+        if (!any) gal_outz_(o, "none");
+        break;
+    }
     case GAL_PT_NAMELIST: {
         i32 n = *GAL_LISTN_(s, pd);
         if (!n) gal_outz_(o, "none");
@@ -22163,7 +22204,7 @@ static b32 gal_isbfc_(gal_L *L, i32 b)
     if (x->parent < 0) return 1;
     if (x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE | GAL_BF_SCROLL)) return 1;
     if (x->kind != GAL_BOX_BLOCK) return 1;
-    if (s->container_type != GAL_CONTAINER_NORMAL) return 1;   // layout containment
+    if (s->container_type != GAL_CONTAINER_NORMAL || (s->contain & (GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT))) return 1;   // layout containment
     if (s->display == GAL_DISPLAY_FLOW_ROOT || s->display == GAL_DISPLAY_TABLE_CELL ||
         s->display == GAL_DISPLAY_TABLE_CAPTION || s->display == GAL_DISPLAY_INLINE_BLOCK ||
         s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE) return 1;
@@ -22466,7 +22507,8 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_cstyle const *s = x->style;
     gal_edges_(x, 0);
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
-    if (s->container_type != GAL_CONTAINER_NORMAL && !X->replaced) {
+    if ((s->container_type != GAL_CONTAINER_NORMAL || (s->contain & (GAL_CONTAIN_SIZE | GAL_CONTAIN_INLINE_SIZE))) &&
+        !X->replaced) {
         // a query container has inline-size containment: its content
         // does not size it
     } else if (X->replaced) {
@@ -22860,6 +22902,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
         }
         f32 ch = contenth;
+        if (s->contain & GAL_CONTAIN_SIZE) ch = 0;   // size containment: sized as if empty
         if (bfc && x->kind == GAL_BOX_BLOCK) {
             // a BFC root's auto height includes its floats
             f32 top = x->border[0] + x->padding[0];
@@ -22911,7 +22954,10 @@ static i32 gal_abscb_(gal_L *L, i32 b)
     for (i32 p = L->B[b].parent; p >= 0; p = L->B[p].parent) {
         gal_box const *y = &L->B[p];
         if (y->kind == GAL_BOX_TEXT) continue;
-        b32 tf = y->kind != GAL_BOX_INLINE && gal_hastransform_(y->style);
+        // transforms, filters and layout or paint containment make a
+        // containing block for absolute and fixed descendants
+        b32 tf = y->kind != GAL_BOX_INLINE && (gal_hastransform_(y->style) || y->style->nfilter || y->style->nbackdrop_filter ||
+                                               (y->style->contain & (GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT)));
         if (tf || (!fixed && y->style->position != GAL_POSITION_STATIC)) return p;
     }
     return -1;

@@ -76,6 +76,7 @@ enum {
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
     GAL_PT_FILTER,      // a list of gal_sfilter, or none
     GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
+    GAL_PT_CONTAIN,     // GAL_CONTAIN_ bits (a number)
 };
 
 // Flags of GAL_PT_LP.
@@ -148,6 +149,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
     X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
     X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
+    X(CONTAIN, "contain", 0, CONTAIN, 0, contain, contain) \
     X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
     X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
@@ -1836,6 +1838,30 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// contain: none | strict | content | [size | inline-size] || layout ||
+// style || paint
+static b32 gal_pcontain_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    out->kind = GAL_V_NUM;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    if (gal_vident_(k, "strict")) { p->i++; out->num = GAL_CONTAIN_SIZE | GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    if (gal_vident_(k, "content")) { p->i++; out->num = GAL_CONTAIN_LAYOUT | GAL_CONTAIN_PAINT | GAL_CONTAIN_STYLE; return 1; }
+    i32 bits = 0;
+    while ((k = gal_vpeek_(p))) {
+        i32 b = gal_vident_(k, "size") ? GAL_CONTAIN_SIZE : gal_vident_(k, "inline-size") ? GAL_CONTAIN_INLINE_SIZE :
+                gal_vident_(k, "layout") ? GAL_CONTAIN_LAYOUT : gal_vident_(k, "style") ? GAL_CONTAIN_STYLE :
+                gal_vident_(k, "paint") ? GAL_CONTAIN_PAINT : 0;
+        if (!b || (bits & b) || ((bits | b) & 3) == 3) return 0;
+        bits |= b;
+        p->i++;
+    }
+    if (!bits) return 0;
+    out->num = (f32)bits;
+    return 1;
+}
+
 // container-name: none | <custom-ident>+ (stops at a '/', for the
 // container shorthand)
 static b32 gal_pnames_(gal_vp *p, gal_sval *out)
@@ -2455,6 +2481,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
     case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
     case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
+    case GAL_PT_CONTAIN: ok = gal_pcontain_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;

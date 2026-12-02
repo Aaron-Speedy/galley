@@ -30,6 +30,10 @@ The first release. Everything below is new.
   `gal_layout` lays out, takes the containers' sizes, and styles and lays
   out again while they change (at most three rounds); query containers
   get layout containment and no content-based inline size.
+- `contain` (size, inline-size, layout, style, paint, strict, content):
+  layout and paint containment make a formatting context and a
+  containing block for absolute and fixed boxes; size containment sizes
+  as if empty. Filters also contain absolute and fixed boxes.
 - Filter Effects and Compositing: `filter`, `backdrop-filter` (function
   lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,

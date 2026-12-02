@@ -335,6 +335,11 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// contain (CSS Containment 2): bits. strict is size, layout, paint and
+// style; content is layout, paint and style.
+enum { GAL_CONTAIN_SIZE = 1, GAL_CONTAIN_INLINE_SIZE = 2, GAL_CONTAIN_LAYOUT = 4, GAL_CONTAIN_STYLE = 8,
+       GAL_CONTAIN_PAINT = 16 };
+
 // A filter function (Filter Effects 1), for filter and backdrop-filter.
 // v: blur, the radius in px; hue-rotate, degrees; the others, the amount
 // as a number (100% is 1; grayscale, invert, opacity and sepia at most 1).
@@ -412,6 +417,7 @@ struct gal_cstyle {
     // normal is a query container for @container rules and cq* units
     // (gal_layout lays the document out again once its size is known).
     uint8_t container_type;          // GAL_CONTAINER_
+    uint8_t contain;                 // GAL_CONTAIN_ bits (container-type adds none here)
     gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end

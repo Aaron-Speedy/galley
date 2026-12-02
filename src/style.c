@@ -3077,6 +3077,13 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
         break;
     }
+    case GAL_PT_CONTAIN: {
+        static char const *const nm[] = {"size", "inline-size", "layout", "style", "paint"};
+        b32 any = 0;
+        for (i32 q = 0; q < 5; q++) if (s->contain >> q & 1) { if (any) gal_outz_(o, " "); gal_outz_(o, nm[q]); any = 1; }
+        if (!any) gal_outz_(o, "none");
+        break;
+    }
     case GAL_PT_NAMELIST: {
         i32 n = *GAL_LISTN_(s, pd);
         if (!n) gal_outz_(o, "none");

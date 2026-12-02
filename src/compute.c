@@ -825,6 +825,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CONTAIN: s->contain = (u8)v->num; break;
     case GAL_PT_FILTER: {
         gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
         i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;
