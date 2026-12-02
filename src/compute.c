@@ -25,6 +25,7 @@ typedef struct {
     b32 dark;
     gal_calc const *tmpcalc;    // an expression with custom units folded (gal_ccureso_)
     i32 node;                   // the element's node
+    b32 pseudo;                 // computing one of its pseudo-elements
 } gal_cc;
 
 static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
@@ -45,6 +46,26 @@ static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
 }
 
 // Fill the relative unit r of c->u (font-relative ones need metrics).
+// The content box size along one axis (0 inline, 1 block) of the
+// element's nearest query container for that axis (for a pseudo-element,
+// its element counts), from the last layout. With none, or before layout,
+// the small viewport's, as Chromium does.
+static f64 gal_cqaxis_(gal_cc *c, i32 axis)
+{
+    gal_doc *d = c->d;
+    f32 const *cq = d->x ? d->x->cq : 0;
+    i32 n = c->pseudo ? c->node : d->nodes[c->node].parent;
+    for (i32 guard = 0; n > 0 && guard < (1 << 20); n = d->nodes[n].parent, guard++) {
+        i32 e = d->nodes[n].type == GAL_ELEMENT ? d->nodes[n].elem : -1;
+        if (e < 0) continue;
+        u8 ct = d->styles[e].container_type;
+        if (ct == GAL_CONTAINER_NORMAL || (axis && ct != GAL_CONTAINER_SIZE)) continue;
+        if (cq && cq[2 * e + axis] >= 0) return cq[2 * e + axis];
+        break;
+    }
+    return axis ? c->m->height : c->m->width;
+}
+
 static f64 gal_rel_(gal_cc *c, i32 r)
 {
     if (c->have >> r & 1) return c->u.rel[r];
@@ -82,6 +103,13 @@ static f64 gal_rel_(gal_cc *c, i32 r)
     case GAL_REL_VH: case GAL_REL_VB: v = m->height / 100; break;
     case GAL_REL_VMIN: v = (m->width < m->height ? m->width : m->height) / 100; break;
     case GAL_REL_VMAX: v = (m->width > m->height ? m->width : m->height) / 100; break;
+    case GAL_REL_CQW: case GAL_REL_CQI: v = gal_cqaxis_(c, 0) / 100; break;
+    case GAL_REL_CQH: case GAL_REL_CQB: v = gal_cqaxis_(c, 1) / 100; break;
+    case GAL_REL_CQMIN: case GAL_REL_CQMAX: {
+        f64 a = gal_cqaxis_(c, 0), b = gal_cqaxis_(c, 1);
+        v = (r == GAL_REL_CQMIN ? (a < b ? a : b) : (a > b ? a : b)) / 100;
+        break;
+    }
     }
     c->u.rel[r] = v;
     c->have |= 1u << r;
@@ -844,7 +872,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         s->clip_path = o;
         break;
     }
-    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST:
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: case GAL_PT_NAMELIST:
         *GAL_LISTP_(s, &gal_props_[prop], void) = v->p;
         *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
         break;

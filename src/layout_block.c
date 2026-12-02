@@ -1161,6 +1161,7 @@ static b32 gal_isbfc_(gal_L *L, i32 b)
     if (x->parent < 0) return 1;
     if (x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE | GAL_BF_SCROLL)) return 1;
     if (x->kind != GAL_BOX_BLOCK) return 1;
+    if (s->container_type != GAL_CONTAINER_NORMAL) return 1;   // layout containment
     if (s->display == GAL_DISPLAY_FLOW_ROOT || s->display == GAL_DISPLAY_TABLE_CELL ||
         s->display == GAL_DISPLAY_TABLE_CAPTION || s->display == GAL_DISPLAY_INLINE_BLOCK ||
         s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE) return 1;
@@ -1463,7 +1464,10 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_cstyle const *s = x->style;
     gal_edges_(x, 0);
     f32 pb = gal_pbh_(x), mn = 0, mx = 0;
-    if (X->replaced) {
+    if (s->container_type != GAL_CONTAINER_NORMAL && !X->replaced) {
+        // a query container has inline-size containment: its content
+        // does not size it
+    } else if (X->replaced) {
         f32 w, h;
         // a percentage width contributes as zero (as Chromium does); a
         // percentage max-width is ignored here (min-content is zeroed below)

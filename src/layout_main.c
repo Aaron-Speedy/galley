@@ -872,9 +872,56 @@ static void gal_layout_job_(void *arg)
     d->frags = L->fr; d->nfrags = L->nfr;
 }
 
+static int32_t gal_layout1_(gal_doc *d, gal_media const *m);
+
+// Query containers' content box sizes from the layout just made, into
+// d->x->cq; whether any changed.
+static b32 gal_cqsizes_(gal_doc *d)
+{
+    struct gal_docx *X = d->x;
+    b32 changed = 0;
+    if (!X->cq) {
+        X->cq = (f32 *)gal_alloc(d->arena, (iz)sizeof(f32) * 2 * ((iz)d->nelems + 1), (iz)sizeof(f32));
+        if (!X->cq) return 0;
+        for (i32 q = 0; q < 2 * d->nelems; q++) X->cq[q] = -1;
+    }
+    for (i32 b = 0; b < d->nboxes; b++) {
+        gal_box const *x = &d->boxes[b];
+        if ((x->flags & GAL_BF_ANON) || x->pseudo || x->node <= 0 || !x->style) continue;
+        if (x->style->container_type == GAL_CONTAINER_NORMAL) continue;
+        i32 e = d->nodes[x->node].elem;
+        if (e < 0 || e >= d->nelems) continue;
+        f32 w = x->w - x->border[1] - x->border[3] - x->padding[1] - x->padding[3];
+        f32 h = x->h - x->border[0] - x->border[2] - x->padding[0] - x->padding[2];
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+        if (X->cq[2 * e] != w || X->cq[2 * e + 1] != h) changed = 1;
+        X->cq[2 * e] = w;
+        X->cq[2 * e + 1] = h;
+    }
+    return changed;
+}
+
+// With query containers (container-type), @container rules and cq units
+// depend on layout: lay out, record the containers' sizes, style again
+// with them and lay out again, while sizes change (at most 3 rounds;
+// size containment makes one enough unless containers nest).
 int32_t gal_layout(gal_doc *d, gal_media const *m)
 {
     if (!d || d->failed || !m || !d->styles) return 0;
+    if (!gal_layout1_(d, m)) return 0;
+    for (i32 round = 0; round < 3 && d->x->hascq && gal_cqsizes_(d); round++) {
+        gal_media sm = d->x->smedia;
+        d->x->restyle = 1;
+        b32 ok = gal_style(d, &sm);
+        d->x->restyle = 0;
+        if (!ok || !gal_layout1_(d, m)) return 0;
+    }
+    return 1;
+}
+
+static int32_t gal_layout1_(gal_doc *d, gal_media const *m)
+{
     gal_t t;
     gal_zero_(&t, (iz)sizeof(t));
     t.cx = d->cx;

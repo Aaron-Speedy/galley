@@ -167,6 +167,8 @@ typedef struct { float r, g, b, a; } gal_color;
     X(BLEND, SOFT_LIGHT, "soft-light") X(BLEND, DIFFERENCE, "difference") X(BLEND, EXCLUSION, "exclusion") \
     X(BLEND, HUE, "hue") X(BLEND, SATURATION, "saturation") X(BLEND, COLOR, "color") \
     X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
+#define GAL_KWS_CONTAINERTYPE(X) X(CONTAINER, NORMAL, "normal") X(CONTAINER, SIZE, "size") \
+    X(CONTAINER, INLINE_SIZE, "inline-size")
 #define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
@@ -230,6 +232,7 @@ enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
 enum { GAL_KWS_BLEND(GAL_KWENUM_) };
 enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
+enum { GAL_KWS_CONTAINERTYPE(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
@@ -405,6 +408,11 @@ struct gal_cstyle {
     gal_filterfn const *backdrop_filter; int32_t nbackdrop_filter;  // none: 0
     uint8_t mix_blend_mode;          // GAL_BLEND_
     uint8_t isolation;               // GAL_ISOLATION_
+    // Container queries: an element with a container type other than
+    // normal is a query container for @container rules and cq* units
+    // (gal_layout lays the document out again once its size is known).
+    uint8_t container_type;          // GAL_CONTAINER_
+    gal_str const *container_name; int32_t ncontainer_name;   // none: 0
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
     // state of finite animations that fill forwards is in this style.

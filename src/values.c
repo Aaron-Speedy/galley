@@ -228,6 +228,8 @@ enum {
     GAL_REL_CH, GAL_REL_RCH, GAL_REL_CAP, GAL_REL_RCAP, GAL_REL_IC,
     GAL_REL_RIC, GAL_REL_LH, GAL_REL_RLH, GAL_REL_VW, GAL_REL_VH,
     GAL_REL_VMIN, GAL_REL_VMAX, GAL_REL_VI, GAL_REL_VB,
+    GAL_REL_CQW, GAL_REL_CQH, GAL_REL_CQI, GAL_REL_CQB, GAL_REL_CQMIN, GAL_REL_CQMAX,
+    GAL_REL_COUNT_
 };
 #define GAL_UNITS(X) \
     X(NONE, "",     GAL_TY_N,      1, NONE) \
@@ -265,6 +267,9 @@ enum {
     X(SVI,  "svi",  GAL_TY_LENGTH, 1, VI) X(SVB, "svb", GAL_TY_LENGTH, 1, VB) \
     X(LVI,  "lvi",  GAL_TY_LENGTH, 1, VI) X(LVB, "lvb", GAL_TY_LENGTH, 1, VB) \
     X(DVI,  "dvi",  GAL_TY_LENGTH, 1, VI) X(DVB, "dvb", GAL_TY_LENGTH, 1, VB) \
+    X(CQW,  "cqw",  GAL_TY_LENGTH, 1, CQW) X(CQH, "cqh", GAL_TY_LENGTH, 1, CQH) \
+    X(CQI,  "cqi",  GAL_TY_LENGTH, 1, CQI) X(CQB, "cqb", GAL_TY_LENGTH, 1, CQB) \
+    X(CQMIN, "cqmin", GAL_TY_LENGTH, 1, CQMIN) X(CQMAX, "cqmax", GAL_TY_LENGTH, 1, CQMAX) \
     X(DEG,  "deg",  GAL_TY_ANGLE,  1, NONE) \
     X(GRAD, "grad", GAL_TY_ANGLE,  0.9, NONE) \
     X(RAD,  "rad",  GAL_TY_ANGLE,  57.29577951308232, NONE) \
@@ -700,7 +705,7 @@ static gal_calc *gal_calcparse_(gal_vp *p, i32 want, i32 pctas)
 
 // Values given to relative units: the font and viewport sizes in px.
 typedef struct {
-    f64 rel[GAL_REL_VB + 1];   // px per unit, by GAL_REL_
+    f64 rel[GAL_REL_COUNT_];   // px per unit, by GAL_REL_
 } gal_ureso;
 
 // The canonical value (px, deg, s, Hz, dppx) of v in unit u.

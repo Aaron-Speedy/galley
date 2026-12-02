@@ -25,6 +25,11 @@ The first release. Everything below is new.
   4, ranges), `@supports`, `@import`, `<link>`, `@property`,
   `@font-face` (reported to the host to load). `url()` values come back
   resolved against their sheet's URL.
+- Container queries: `container-type`, `container-name`, `container`,
+  `@container` (size features, named containers) and the `cq*` units.
+  `gal_layout` lays out, takes the containers' sizes, and styles and lays
+  out again while they change (at most three rounds); query containers
+  get layout containment and no content-based inline size.
 - Filter Effects and Compositing: `filter`, `backdrop-filter` (function
   lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,

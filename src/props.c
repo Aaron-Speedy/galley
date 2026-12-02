@@ -10,7 +10,7 @@
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -75,6 +75,7 @@ enum {
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
     GAL_PT_FILTER,      // a list of gal_sfilter, or none
+    GAL_PT_NAMELIST,    // a space-separated list of custom identifiers (none: empty)
 };
 
 // Flags of GAL_PT_LP.
@@ -147,6 +148,8 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
     X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
     X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
+    X(CONTAINER_TYPE, "container-type", 0, KW, GAL_KS_CONTAINERTYPE, container_type, container_type) \
+    X(CONTAINER_NAME, "container-name", 0, NAMELIST, 0, container_name, ncontainer_name) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -285,7 +288,7 @@ static gal_propdef const gal_props_[] = {
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
     X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
     X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
-    X(WEBKIT_ANIMATION, "-webkit-animation")
+    X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -1833,6 +1836,29 @@ static b32 gal_piter1_(gal_vp *p, void *it, i32 arg)
 }
 
 // An animation name: an identifier (none: empty) or a string.
+// container-name: none | <custom-ident>+ (stops at a '/', for the
+// container shorthand)
+static b32 gal_pnames_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    out->kind = GAL_V_DATA;
+    if (gal_vident_(k, "none")) { p->i++; return 1; }
+    gal_str *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p)) && !gal_vdelim_(k, '/')) {
+        if (k->type != GAL_T_IDENT || gal_vident_(k, "none") || gal_vident_(k, "and") || gal_vident_(k, "or") ||
+            gal_vident_(k, "not") || gal_vident_(k, "default") || gal_vident_(k, "initial") || gal_vident_(k, "inherit") ||
+            gal_vident_(k, "unset") || n >= 64) return 0;
+        *PUSH(p->t, v, n, cap) = k->s;
+        p->i++;
+    }
+    if (!n) return 0;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 static b32 gal_panimname1_(gal_vp *p, void *it, i32 arg)
 {
     (void)arg;
@@ -2428,6 +2454,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
     case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
+    case GAL_PT_NAMELIST: ok = gal_pnames_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -2504,6 +2531,7 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
                             out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
                             out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
+    case GAL_SH_CONTAINER: out[n++] = GAL_P_CONTAINER_NAME; out[n++] = GAL_P_CONTAINER_TYPE; break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION:
         out[n++] = GAL_P_ANIMATION_NAME; out[n++] = GAL_P_ANIMATION_DURATION; out[n++] = GAL_P_ANIMATION_DELAY;
         out[n++] = GAL_P_ANIMATION_ITERATION_COUNT; out[n++] = GAL_P_ANIMATION_DIRECTION; out[n++] = GAL_P_ANIMATION_FILL_MODE;
@@ -3257,6 +3285,24 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
     case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
     case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
     case GAL_SH_ANIMATION: case GAL_SH_WEBKIT_ANIMATION: ok = gal_panimation_(p, imp, o); break;
+    case GAL_SH_CONTAINER: {
+        // <'container-name'> [ / <'container-type'> ]?
+        if (!gal_pnames_(p, &v[0])) break;
+        gal_zero_(&v[1], (iz)sizeof(v[1]));
+        v[1] = gal_pinitial_(GAL_P_CONTAINER_TYPE);
+        gal_ctok const *k = gal_vpeek_(p);
+        if (k && gal_vdelim_(k, '/')) {
+            p->i++;
+            i32 kw;
+            if (!gal_vkwset_(p, GAL_KS_CONTAINERTYPE, &kw)) break;
+            v[1].kind = GAL_V_KW;
+            v[1].kw = (u16)kw;
+        }
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_NAME, imp, v[0]);
+        gal_dpush_(p->t, o, GAL_P_CONTAINER_TYPE, imp, v[1]);
+        ok = 1;
+        break;
+    }
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:

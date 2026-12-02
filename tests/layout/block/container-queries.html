@@ -1,0 +1,16 @@
+<!doctype html>
+<title>block/container-queries: @container rules and cq units</title>
+<link rel=stylesheet href=../ahem.css>
+<style>
+@container card (min-width: 400px) { .t { width: 50cqw; height: 10px } }
+@container (width < 300px) { .t { width: 20px; height: 30px } }
+@container wide (inline-size > 1000px) { .t { height: 99px } }
+.c { container-type: inline-size }
+.s { container-type: size; width: 300px; height: 200px }
+</style>
+<div class=c style="width:500px"><div style="font-size:clamp(20px, 6cqw, 40px)">X</div><div style="font-size:4cqi">X</div></div>
+<div style="font-size:clamp(10px, 2cqw, 30px)">X</div>
+<div style="container:card / inline-size;width:450px;padding:0 10px"><p class=t>X</p></div>
+<div class=c style="width:200px"><p class=t>X</p></div>
+<div class=s><div style="width:50cqw;height:25cqh"></div><div style="width:10cqmin;height:10cqmax"></div></div>
+<div class=c style="width:600px"><div class=c style="width:50%"><div style="width:50cqw;height:5px"></div></div></div>
