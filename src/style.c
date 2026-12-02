@@ -3252,6 +3252,11 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_POSITION: {
+        gal_len const *l = (gal_len const *)f;
+        gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
+        break;
+    }
     case GAL_PT_TORIGIN:
         gal_outlen_(o, &s->transform_origin[0]); gal_outz_(o, " "); gal_outlen_(o, &s->transform_origin[1]);
         if (s->transform_origin_z) { gal_outz_(o, " "); gal_outnum_(o, s->transform_origin_z); gal_outz_(o, "px"); }

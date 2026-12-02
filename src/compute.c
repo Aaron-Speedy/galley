@@ -309,6 +309,9 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->mask_origin = &borderbox; s->nmask_origin = 1;
     s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
+    s->object_position[0].kind = s->object_position[1].kind = GAL_L_LEN;
+    s->object_position[0].haspct = s->object_position[1].haspct = 1;
+    s->object_position[0].pct = s->object_position[1].pct = 50;
     s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
@@ -935,6 +938,13 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         for (i32 q = 0; q < n; q++) gal_cctfn_(c, &sf[q], &o[q]);
         s->transform = o;
         s->ntransform = n;
+        break;
+    }
+    case GAL_PT_POSITION: {
+        gal_sval const *sv = (gal_sval const *)v->p;
+        gal_len *o = (gal_len *)f;
+        o[0] = gal_cclen_(c, &sv[0]);
+        o[1] = gal_cclen_(c, &sv[1]);
         break;
     }
     case GAL_PT_TORIGIN: {

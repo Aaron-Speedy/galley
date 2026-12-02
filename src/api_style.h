@@ -461,6 +461,7 @@ struct gal_cstyle {
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
     uint8_t object_fit, pointer_events, text_overflow, cursor;
+    gal_len object_position[2];      // initial 50% 50%: where object-fit puts the image
 
     // painting (data only: galley draws nothing). Background layers are
     // the lists below, each cycled to the length of background_image.

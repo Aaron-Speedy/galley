@@ -1434,6 +1434,7 @@ struct gal_cstyle {
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical
     uint8_t object_fit, pointer_events, text_overflow, cursor;
+    gal_len object_position[2];      // initial 50% 50%: where object-fit puts the image
 
     // painting (data only: galley draws nothing). Background layers are
     // the lists below, each cycled to the length of background_image.
@@ -12539,6 +12540,7 @@ enum {
     GAL_PT_DECOLINE,
     GAL_PT_TRANSFORM,   // a list of gal_stfn
     GAL_PT_TORIGIN,     // 3 gal_sval: x, y, z
+    GAL_PT_POSITION,    // 2 gal_sval: x, y (a <position>)
     GAL_PT_TRANSLATE,   // 3 gal_sval, or none
     GAL_PT_ROTATE,      // 4 numbers (axis, deg), or none
     GAL_PT_SCALE,       // 3 numbers, or none
@@ -12651,6 +12653,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BORDER_BOTTOM_RIGHT_RADIUS, "border-bottom-right-radius", 0, RADIUS, 0, border_radius[2], border_radius[2]) \
     X(BORDER_BOTTOM_LEFT_RADIUS, "border-bottom-left-radius", 0, RADIUS, 0, border_radius[3], border_radius[3]) \
     X(OBJECT_FIT, "object-fit", 0, KW, GAL_KS_OBJECTFIT, object_fit, object_fit) \
+    X(OBJECT_POSITION, "object-position", 0, POSITION, 0, object_position, object_position) \
     X(POINTER_EVENTS, "pointer-events", 1, KW, GAL_KS_POINTEREVENTS, pointer_events, pointer_events) \
     X(TEXT_OVERFLOW, "text-overflow", 0, KW, GAL_KS_TEXTOVERFLOW, text_overflow, text_overflow) \
     X(FONT_FAMILY, "font-family", 1, FFAMILY, 0, font_family, nfont_family) \
@@ -15362,6 +15365,13 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_DECOLINE: ok = gal_pdecoline_(p, out); break;
     case GAL_PT_TRANSFORM: ok = gal_ptransform_(p, out); break;
     case GAL_PT_TORIGIN: ok = gal_ptorigin_(p, out); break;
+    case GAL_PT_POSITION: {
+        gal_sval *xy = NEW(p->t, 2, gal_sval);
+        ok = gal_pposition_(p, xy);
+        out->kind = GAL_V_DATA;
+        out->p = xy;
+        break;
+    }
     case GAL_PT_TRANSLATE: ok = gal_ptranslate_(p, out); break;
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
@@ -16646,6 +16656,9 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->mask_origin = &borderbox; s->nmask_origin = 1;
     s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
+    s->object_position[0].kind = s->object_position[1].kind = GAL_L_LEN;
+    s->object_position[0].haspct = s->object_position[1].haspct = 1;
+    s->object_position[0].pct = s->object_position[1].pct = 50;
     s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
@@ -17272,6 +17285,13 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         for (i32 q = 0; q < n; q++) gal_cctfn_(c, &sf[q], &o[q]);
         s->transform = o;
         s->ntransform = n;
+        break;
+    }
+    case GAL_PT_POSITION: {
+        gal_sval const *sv = (gal_sval const *)v->p;
+        gal_len *o = (gal_len *)f;
+        o[0] = gal_cclen_(c, &sv[0]);
+        o[1] = gal_cclen_(c, &sv[1]);
         break;
     }
     case GAL_PT_TORIGIN: {
@@ -20860,6 +20880,11 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_POSITION: {
+        gal_len const *l = (gal_len const *)f;
+        gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
+        break;
+    }
     case GAL_PT_TORIGIN:
         gal_outlen_(o, &s->transform_origin[0]); gal_outz_(o, " "); gal_outlen_(o, &s->transform_origin[1]);
         if (s->transform_origin_z) { gal_outz_(o, " "); gal_outnum_(o, s->transform_origin_z); gal_outz_(o, "px"); }

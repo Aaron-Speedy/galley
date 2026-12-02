@@ -70,6 +70,8 @@ static tcase const cases[] = {
     {"<svg stroke-width=2><path id=t /></svg>", "t", "stroke-width", "2px"},
     {"<svg><path id=t stroke-dasharray=\"4 2,1\" /></svg>", "t", "stroke-dasharray", "4px, 2px, 1px"},
     {"<p id=t>", "t", "stroke", "none"},
+    {"<img id=t style=\"object-position:right 10px top\">", "t", "object-position", "calc(100% + -10px) 0%"},
+    {"<img id=t>", "t", "object-position", "50% 50%"},
     {"<p id=t style=\"color:hsl(from #3366cc calc(h + 180) s l)\">", "t", "color", "rgb(204, 153, 51)"},
     {"<p id=t style=\"color:red;background-color:rgb(from currentColor b r g / calc(alpha / 5))\">", "t", "background-color", "rgba(0, 255, 0, 0.2)"},
     {"<p id=t style=\"color:hwb(from red h 50% b)\">", "t", "color", "rgb(255, 128, 128)"},

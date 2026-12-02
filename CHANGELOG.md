@@ -37,6 +37,7 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- `object-position` (computed, for hosts that paint `object-fit`).
 - Relative color syntax (CSS Color 5): `rgb(from <color> r g b / alpha)`
   and the same for hsl, hwb, lab, lch, oklab, oklch and color(), with
   channel keywords in calc(); currentcolor origins resolve per element.
