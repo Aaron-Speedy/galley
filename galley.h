@@ -276,6 +276,11 @@ struct gal_host {
 #ifndef GAL_MAX_DEPTH
 #define GAL_MAX_DEPTH 512
 #endif
+// Largest computed length magnitude, in CSS px (Chromium clamps near
+// 2^25 too); larger lengths are clamped, NaN is 0.
+#ifndef GAL_MAX_PX
+#define GAL_MAX_PX 33554431.0
+#endif
 // Most nodes in one document. Tokens past it are dropped.
 #ifndef GAL_MAX_NODES
 #define GAL_MAX_NODES (1 << 24)
@@ -1258,6 +1263,14 @@ struct gal_cstyle {
     uint8_t    const *background_origin;     int32_t nbackground_origin;
     uint8_t    const *background_clip;       int32_t nbackground_clip;
     uint8_t    const *background_attachment; int32_t nbackground_attachment;
+    // mask layers (mask-* and -webkit-mask-*), like the background's,
+    // cycled to the length of mask_image; no mask when it is one "none"
+    gal_image  const *mask_image;            int32_t nmask_image;
+    gal_len    const *mask_position;         int32_t nmask_position;        // x, y pairs
+    gal_bgsize const *mask_size;             int32_t nmask_size;
+    uint8_t    const *mask_repeat;           int32_t nmask_repeat;          // x, y pairs
+    uint8_t    const *mask_origin;           int32_t nmask_origin;
+    uint8_t    const *mask_clip;             int32_t nmask_clip;
     gal_shadow const *box_shadow; int32_t nbox_shadow;
     gal_shadow const *text_shadow; int32_t ntext_shadow;
     uint8_t outline_style, text_decoration_line, text_decoration_style, pad7;
@@ -1270,7 +1283,11 @@ struct gal_cstyle {
     gal_str const *font_family; int32_t nfont_family;
     float   font_size;               // px
     int32_t font_weight;             // 1..1000
-    uint8_t font_style, pad1[3];
+    uint8_t font_style;
+    uint8_t font_size_kw;            // 1: the size comes from a keyword (or
+                                     // inherits one), so the generic
+                                     // monospace family scales it (13/16)
+    uint8_t pad1[2];
     float   font_stretch;            // percent
     int32_t font;                    // the host's font handle (gal_host.font)
 
@@ -2002,6 +2019,7 @@ static void gal_bputnum_(gal_t *t, gal_buf *b, f64 v, i32 digits)
     if (v > 1e15) { gal_bput_(t, b, tmp, n); gal_bput_(t, b, "inf", 3); return; }
     f64 scale = 1;
     for (i32 k = 0; k < digits; k++) scale *= 10;
+    while (digits > 0 && v * scale > 1e18) { digits--; scale /= 10; }   // stay within u64
     u64 whole = (u64)(v * scale + 0.5);
     u64 ip = whole / (u64)scale, fp = whole % (u64)scale;
     if (n == 1 && whole == 0) n = 0;   // no "-0"
@@ -11834,6 +11852,12 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(BACKGROUND_ORIGIN, "background-origin", 0, KWLIST, GAL_KS_BGBOX, background_origin, nbackground_origin) \
     X(BACKGROUND_CLIP, "background-clip", 0, KWLIST, GAL_KS_BGBOX, background_clip, nbackground_clip) \
     X(BACKGROUND_ATTACHMENT, "background-attachment", 0, KWLIST, GAL_KS_BGATTACH, background_attachment, nbackground_attachment) \
+    X(MASK_IMAGE, "mask-image", 0, IMAGES, 0, mask_image, nmask_image) \
+    X(MASK_POSITION, "mask-position", 0, BGPOS, 0, mask_position, nmask_position) \
+    X(MASK_SIZE, "mask-size", 0, BGSIZE, 0, mask_size, nmask_size) \
+    X(MASK_REPEAT, "mask-repeat", 0, BGREPEAT, 0, mask_repeat, nmask_repeat) \
+    X(MASK_ORIGIN, "mask-origin", 0, KWLIST, GAL_KS_BGBOX, mask_origin, nmask_origin) \
+    X(MASK_CLIP, "mask-clip", 0, KWLIST, GAL_KS_BGBOX, mask_clip, nmask_clip) \
     X(BOX_SHADOW, "box-shadow", 0, SHADOW, 1, box_shadow, nbox_shadow) \
     X(TEXT_SHADOW, "text-shadow", 1, SHADOW, 0, text_shadow, ntext_shadow) \
     X(OUTLINE_STYLE, "outline-style", 0, KW, GAL_KS_BORDERSTYLE, outline_style, outline_style) \
@@ -11883,7 +11907,8 @@ static gal_propdef const gal_props_[] = {
     X(INSET_BLOCK, "inset-block") X(INSET_INLINE, "inset-inline") \
     X(BORDER_BLOCK, "border-block") X(BORDER_INLINE, "border-inline") \
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
-    X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration")
+    X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
+    X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -11921,7 +11946,15 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-order", GAL_P_ORDER}, {"grid-row-gap", GAL_P_ROW_GAP}, {"grid-column-gap", GAL_P_COLUMN_GAP},
     {"-webkit-text-decoration-line", GAL_P_TEXT_DECORATION_LINE}, {"-webkit-box-shadow", GAL_P_BOX_SHADOW},
     {"-webkit-background-size", GAL_P_BACKGROUND_SIZE}, {"-webkit-background-clip", GAL_P_BACKGROUND_CLIP},
+    {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
+    {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
+
+// List-valued properties are a pointer and an int32_t count, adjacent in
+// gal_cstyle: their addresses from the property's offset and size.
+#define GAL_LISTP_(s, pd, T) ((T const **)(void *)((char *)(s) + (pd)->off))
+#define GAL_LISTN_(s, pd) ((i32 *)(void *)((char *)(s) + (pd)->off + (pd)->size - 4))
 
 // The longhand with the name, or -1. Linear in the table, ASCII
 // case-insensitive; names are short and the table is small, and sheets
@@ -13276,9 +13309,15 @@ static b32 gal_pbgsize1_(gal_vp *p, void *it, i32 arg)
     if (gal_vident_(k, "cover")) { z->kind = GAL_BGSIZE_COVER; p->i++; return 1; }
     if (gal_vident_(k, "contain")) { z->kind = GAL_BGSIZE_CONTAIN; p->i++; return 1; }
     if (!gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->w)) return 0;
-    gal_ctok const *n = gal_vpeek_(p);
-    if (n && n->type != GAL_T_COMMA) { if (!gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->h)) return 0; }
-    else { z->h.kind = GAL_V_KW; z->h.kw = GAL_L_AUTO; }
+    // the second size is optional (in the background shorthand, other
+    // components may follow)
+    i32 save = p->i;
+    if (!gal_vpeek_(p) || !gal_plp_(p, GAL_F_AUTO | GAL_F_NONNEG, &z->h)) {
+        p->i = save;
+        gal_zero_(&z->h, (iz)sizeof(z->h));
+        z->h.kind = GAL_V_KW;
+        z->h.kw = GAL_L_AUTO;
+    }
     return 1;
 }
 
@@ -13542,6 +13581,9 @@ static i32 gal_shlong_(i32 sh, i32 *out)
                             out[n++] = GAL_P_BACKGROUND_POSITION; out[n++] = GAL_P_BACKGROUND_SIZE;
                             out[n++] = GAL_P_BACKGROUND_REPEAT; out[n++] = GAL_P_BACKGROUND_ORIGIN;
                             out[n++] = GAL_P_BACKGROUND_CLIP; out[n++] = GAL_P_BACKGROUND_ATTACHMENT; break;
+    case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK:
+                            out[n++] = GAL_P_MASK_IMAGE; out[n++] = GAL_P_MASK_POSITION; out[n++] = GAL_P_MASK_SIZE;
+                            out[n++] = GAL_P_MASK_REPEAT; out[n++] = GAL_P_MASK_ORIGIN; out[n++] = GAL_P_MASK_CLIP; break;
     case GAL_SH_OUTLINE: out[n++] = GAL_P_OUTLINE_WIDTH; out[n++] = GAL_P_OUTLINE_STYLE; out[n++] = GAL_P_OUTLINE_COLOR; break;
     case GAL_SH_TEXT_DECORATION: out[n++] = GAL_P_TEXT_DECORATION_LINE; out[n++] = GAL_P_TEXT_DECORATION_STYLE;
                                  out[n++] = GAL_P_TEXT_DECORATION_COLOR; out[n++] = GAL_P_TEXT_DECORATION_THICKNESS; break;
@@ -13908,7 +13950,7 @@ static b32 gal_pfont_(gal_vp *p, b32 imp, gal_declv *o)
 
 // background: layers separated by commas, each [image || position [/
 // size]? || repeat || attachment || box || box], the last also a color.
-static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
+static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o, b32 mask)
 {
     i32 nl = 1;
     for (i32 i = p->i; i < p->end; i = gal_cnext_(p->ts, i, p->end)) if (p->ts->t[i].type == GAL_T_COMMA) nl++;
@@ -13946,7 +13988,9 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
             p->i = save;
             if (!gr && gal_pbgrepeat1_(p, &rep[2*l], 0)) { gr = 1; continue; }
             p->i = save;
-            if (!ga && gal_vkwset_(p, GAL_KS_BGATTACH, &kw)) { att[l] = (u8)kw; ga = 1; continue; }
+            if (!mask && !ga && gal_vkwset_(p, GAL_KS_BGATTACH, &kw)) { att[l] = (u8)kw; ga = 1; continue; }
+            p->i = save;
+            if (mask && gal_vident_(gal_vpeek_(p), "no-clip")) { p->i++; clip[l] = GAL_BGBOX_BORDER_BOX; continue; }
             p->i = save;
             if (nbox < 2 && gal_vkwset_(p, GAL_KS_BGBOX, &kw)) {
                 if (!nbox) org[l] = clip[l] = (u8)kw; else clip[l] = (u8)kw;
@@ -13954,7 +13998,7 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
                 continue;
             }
             p->i = save;
-            if (l == nl - 1 && !hascolor) {
+            if (!mask && l == nl - 1 && !hascolor) {
                 gal_scolor *c = NEW(p->t, 1, gal_scolor);
                 if (gal_vcolor_(p, c, 0)) { color.kind = GAL_V_COLOR; color.p = c; hascolor = 1; continue; }
                 p->i = save;
@@ -13971,8 +14015,20 @@ static b32 gal_pbackground_(gal_vp *p, b32 imp, gal_declv *o)
         color.p = tr;
     }
     gal_sval v;
-    gal_dpush_(p->t, o, GAL_P_BACKGROUND_COLOR, imp, color);
     gal_zero_(&v, (iz)sizeof(v)); v.kind = GAL_V_DATA; v.num = (f32)nl;
+    if (mask) {
+        // mask: border-box origin by default, like its longhand
+        for (i32 l = 0; l < nl; l++) if (org[l] == GAL_BGBOX_PADDING_BOX && clip[l] == GAL_BGBOX_BORDER_BOX) org[l] = GAL_BGBOX_BORDER_BOX;
+        v.p = img; gal_dpush_(p->t, o, GAL_P_MASK_IMAGE, imp, v);
+        v.p = pos; gal_dpush_(p->t, o, GAL_P_MASK_POSITION, imp, v);
+        v.p = sz; gal_dpush_(p->t, o, GAL_P_MASK_SIZE, imp, v);
+        v.p = rep; gal_dpush_(p->t, o, GAL_P_MASK_REPEAT, imp, v);
+        v.p = org; gal_dpush_(p->t, o, GAL_P_MASK_ORIGIN, imp, v);
+        v.p = clip; gal_dpush_(p->t, o, GAL_P_MASK_CLIP, imp, v);
+        p->i = p->end;
+        return 1;
+    }
+    gal_dpush_(p->t, o, GAL_P_BACKGROUND_COLOR, imp, color);
     v.p = img; gal_dpush_(p->t, o, GAL_P_BACKGROUND_IMAGE, imp, v);
     v.p = pos; gal_dpush_(p->t, o, GAL_P_BACKGROUND_POSITION, imp, v);
     v.p = sz; gal_dpush_(p->t, o, GAL_P_BACKGROUND_SIZE, imp, v);
@@ -14225,7 +14281,8 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         ok = 1;
         break;
     }
-    case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o); break;
+    case GAL_SH_BACKGROUND: ok = gal_pbackground_(p, imp, o, 0); break;
+    case GAL_SH_MASK: case GAL_SH_WEBKIT_MASK: ok = gal_pbackground_(p, imp, o, 1); break;
     }
     if (ok && !gal_vdone_(p)) ok = 0;
 bad:
@@ -14452,11 +14509,21 @@ static f64 gal_ext_unitpx_(gal_cc *c, i32 k)
     return u->px + u->em * c->s->font_size + u->vw * c->m->width / 100 + u->vh * c->m->height / 100;
 }
 
+// Computed lengths are kept within +-GAL_MAX_PX (browsers clamp too);
+// NaN becomes 0. Keeps layout arithmetic finite on any input.
+static f64 gal_pxclamp_(f64 v)
+{
+    if (!(v == v)) return 0;
+    if (v > GAL_MAX_PX) return GAL_MAX_PX;
+    if (v < -GAL_MAX_PX) return -GAL_MAX_PX;
+    return v;
+}
+
 static f64 gal_ccabs_(gal_cc *c, f64 v, i32 unit)
 {
-    if (unit < GAL_U_COUNT && gal_units_[unit].rel) return v * gal_rel_(c, gal_units_[unit].rel);
-    if (unit >= GAL_U_CUSTOM) return v * gal_ext_unitpx_(c, unit - GAL_U_CUSTOM);
-    return gal_tocanon_(v, unit, 0);
+    if (unit < GAL_U_COUNT && gal_units_[unit].rel) return gal_pxclamp_(v * gal_rel_(c, gal_units_[unit].rel));
+    if (unit >= GAL_U_CUSTOM) return gal_pxclamp_(v * gal_ext_unitpx_(c, unit - GAL_U_CUSTOM));
+    return gal_pxclamp_(gal_tocanon_(v, unit, 0));
 }
 
 // A specified length-percentage to its computed value.
@@ -14488,8 +14555,8 @@ static gal_len gal_cclen_(gal_cc *c, gal_sval const *v)
         f64 px, pct;
         if (gal_calclinear_(k, u, &px, &pct)) {
             l.kind = GAL_L_LEN;
-            l.px = (f32)px;
-            l.pct = (f32)pct;
+            l.px = (f32)gal_pxclamp_(px);
+            l.pct = (f32)gal_pxclamp_(pct);
             l.haspct = k->haspct;
             if (v->unit && !k->haspct && l.px < 0) l.px = 0;   // non-negative contexts clamp
         } else {
@@ -14588,6 +14655,12 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->background_origin = &padbox; s->nbackground_origin = 1;
     s->background_clip = &borderbox; s->nbackground_clip = 1;
     s->background_attachment = &scroll; s->nbackground_attachment = 1;
+    s->mask_image = &noimage; s->nmask_image = 1;
+    s->mask_position = pos00; s->nmask_position = 1;
+    s->mask_size = &sizeauto; s->nmask_size = 1;
+    s->mask_repeat = rep2; s->nmask_repeat = 1;
+    s->mask_origin = &borderbox; s->nmask_origin = 1;
+    s->mask_clip = &borderbox; s->nmask_clip = 1;
     s->outline_width = 3;
     s->text_decoration_thickness.kind = GAL_L_AUTO;
     for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) s->border_radius[q][r].kind = GAL_L_LEN;
@@ -15011,8 +15084,8 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
             b->stops = st;
             b->nstops = a->nstops;
         }
-        s->background_image = im;
-        s->nbackground_image = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_image) = im;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
     case GAL_PT_BGPOS: {
@@ -15020,8 +15093,8 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         i32 n = (i32)v->num;
         gal_len *o = NEW(c->t, 2 * n, gal_len);
         for (i32 q = 0; q < 2 * n; q++) o[q] = gal_cclen_(c, &sp[q]);
-        s->background_position = o;
-        s->nbackground_position = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_len) = o;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
     case GAL_PT_BGSIZE: {
@@ -15032,20 +15105,14 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
             o[q].kind = sz[q].kind;
             if (sz[q].kind == GAL_BGSIZE_LENGTHS) { o[q].w = gal_cclen_(c, &sz[q].w); o[q].h = gal_cclen_(c, &sz[q].h); }
         }
-        s->background_size = o;
-        s->nbackground_size = n;
+        *GAL_LISTP_(s, &gal_props_[prop], gal_bgsize) = o;
+        *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
-    case GAL_PT_BGREPEAT: s->background_repeat = (u8 const *)v->p; s->nbackground_repeat = (i32)v->num; break;
-    case GAL_PT_KWLIST: {
-        u8 const **lp = prop == GAL_P_BACKGROUND_ORIGIN ? &s->background_origin : prop == GAL_P_BACKGROUND_CLIP ?
-                        &s->background_clip : &s->background_attachment;
-        i32 *np = prop == GAL_P_BACKGROUND_ORIGIN ? &s->nbackground_origin : prop == GAL_P_BACKGROUND_CLIP ?
-                  &s->nbackground_clip : &s->nbackground_attachment;
-        *lp = (u8 const *)v->p;
-        *np = (i32)v->num;
+    case GAL_PT_BGREPEAT: case GAL_PT_KWLIST:
+        *GAL_LISTP_(s, &gal_props_[prop], u8) = (u8 const *)v->p;
+        *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
         break;
-    }
     case GAL_PT_SHADOW: {
         gal_shadow const **lp = prop == GAL_P_BOX_SHADOW ? &s->box_shadow : &s->text_shadow;
         i32 *np = prop == GAL_P_BOX_SHADOW ? &s->nbox_shadow : &s->ntext_shadow;
@@ -15415,6 +15482,8 @@ static char const *const gal_uacss_[] = {
     "center { text-align: -webkit-center }\n"
     "a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer }\n"
     "mark { background-color: yellow; color: black }\n"
+    "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
+    "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
     "q::before { content: open-quote } q::after { content: close-quote }\n"
     "iframe { border: 2px inset }\n"
@@ -15428,8 +15497,13 @@ static char const *const gal_uacss_[] = {
     "dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content;"
     " margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText }\n"
     "input, select, button, textarea, meter, progress { display: inline-block }\n"
-    "button { padding: 1px 6px; border: 2px outset ButtonBorder; text-align: center }\n"
-    "input { padding: 1px 2px; border: 2px inset }\n"
+    "input, select, button, textarea { font: 13.333333px sans-serif; letter-spacing: normal;"
+    " word-spacing: normal; text-transform: none; text-indent: 0; text-shadow: none }\n"
+    "button { padding: 1px 6px; border: 2px outset ButtonBorder; text-align: center;"
+    " background-color: ButtonFace; color: ButtonText }\n"
+    "input { padding: 1px 2px; border: 2px inset; background-color: Field; color: FieldText }\n"
+    "textarea { background-color: Field; color: FieldText }\n"
+    "input[type=checkbox i], input[type=radio i] { margin: 3px 3px 3px 4px; padding: 0; border: 0 }\n"
     "select { border: 1px solid }\n"
     "textarea { padding: 2px; border: 1px solid }\n"
     "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
@@ -15494,6 +15568,7 @@ typedef struct {
     gal_media const *m;
     gal_ctoks const *ts;
     i32 depth;
+    gal_t *t;            // for calc() (scratch allocations)
 } gal_mq;
 
 // A value in a media feature: a length (px), a number, a ratio, a
@@ -15520,6 +15595,37 @@ static i32 gal_mqval_(gal_mq *q, i32 *i, i32 end, f64 *v, gal_str *id)
                 *i = j + 1;
             }
         }
+        return 1;
+    }
+    if (k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+        // calc() and friends: lengths (em and rem as the initial font
+        // size, viewport units from the media), or numbers
+        gal_vp p;
+        gal_zero_(&p, (iz)sizeof(p));
+        p.t = q->t;
+        p.cx = q->t ? q->t->cx : 0;
+        p.ts = q->ts;
+        p.i = *i;
+        p.end = end;
+        gal_calc *c = q->t ? gal_calcparse_(&p, GAL_TY_LENGTH, -1) : 0;
+        b32 len = c != 0;
+        if (!c && q->t) { p.i = *i; c = gal_calcparse_(&p, GAL_TY_N, -1); }
+        if (!c && q->t) { p.i = *i; c = gal_calcparse_(&p, GAL_TY_RES, -1); }
+        if (!c) return 0;
+        gal_ureso u;
+        gal_zero_(&u, (iz)sizeof(u));
+        f64 fs = q->m->font_size > 0 ? q->m->font_size : 16;
+        u.rel[GAL_REL_EM] = u.rel[GAL_REL_REM] = u.rel[GAL_REL_LH] = u.rel[GAL_REL_RLH] = fs;
+        u.rel[GAL_REL_EX] = u.rel[GAL_REL_CH] = u.rel[GAL_REL_REX] = u.rel[GAL_REL_RCH] = fs * 0.5;
+        u.rel[GAL_REL_CAP] = u.rel[GAL_REL_RCAP] = u.rel[GAL_REL_IC] = u.rel[GAL_REL_RIC] = fs;
+        u.rel[GAL_REL_VW] = u.rel[GAL_REL_VI] = q->m->width / 100;
+        u.rel[GAL_REL_VH] = u.rel[GAL_REL_VB] = q->m->height / 100;
+        f64 mn = q->m->width < q->m->height ? q->m->width : q->m->height, mx = q->m->width + q->m->height - mn;
+        u.rel[GAL_REL_VMIN] = mn / 100;
+        u.rel[GAL_REL_VMAX] = mx / 100;
+        *v = gal_calceval_(c, &u, 0);
+        (void)len;
+        *i = p.i;
         return 1;
     }
     if (k->type == GAL_T_DIMENSION) {
@@ -16274,6 +16380,7 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
             q.m = m;
             q.ts = k->ts;
             q.depth = 0;
+            q.t = t;
             v = gal_mqlist_(&q, k->beg, k->end);
         }
     }
@@ -16544,6 +16651,30 @@ static void gal_registered_(gal_cc *c, gal_cvars *V, gal_sstate *st, b32 root)
 }
 
 // Compute a style from the winners in W into s.
+static b32 gal_monoonly_(gal_cstyle const *s)
+{
+    return s && s->nfont_family == 1 && gal_strieq_(s->font_family[0], S("monospace"));
+}
+
+// Browsers size the generic monospace family smaller: a keyword size (and
+// one inherited from a keyword) is 13/16 of the usual when the family is
+// monospace alone (HTML's "medium" for <code> and <pre> is 13px).
+static void gal_monosize_(gal_cstyle *s, gal_cstyle const *parent, gal_decl const *fs)
+{
+    b32 kw, declared = 0;
+    if (!fs) kw = parent ? parent->font_size_kw : 1;
+    else if (fs->wide == GAL_W_INITIAL) { kw = 1; declared = 1; }
+    else if (fs->wide == GAL_W_INHERIT || fs->wide == GAL_W_UNSET) kw = parent ? parent->font_size_kw : 1;
+    else if (!fs->pending && fs->wide == 0 && fs->v.kind == GAL_V_NUM && fs->v.num > 0) { kw = 1; declared = 1; }
+    else kw = 0;
+    if (!fs && !parent) declared = 1;
+    s->font_size_kw = (u8)kw;
+    if (!kw) return;
+    b32 mono = gal_monoonly_(s), pmono = !declared && gal_monoonly_(parent);
+    if (mono && !pmono) s->font_size = s->font_size * 13 / 16;
+    else if (!mono && pmono) s->font_size = s->font_size * 16 / 13;
+}
+
 static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_cstyle const *parent,
                             b32 root, i32 parentdisplay, b32 pseudo)
 {
@@ -16630,6 +16761,7 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
         }
         if (W->win[p]) gal_ccdecl_(&c, &V, inh, W->win[p], W->prev[p]);
         done[p] = 1;
+        if (p == GAL_P_FONT_FAMILY) gal_monosize_(s, root ? 0 : parent, W->win[GAL_P_FONT_SIZE]);
     }
     // registered custom properties compute now (em needs the font), and
     // later var()s see their typed values
@@ -17033,7 +17165,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if (tb) {
             if ((v = gal_attr_get(d, tb, GAL_A_cellpadding)).data) gal_hintlen_(t, &b, "padding", v, 1);
             gal_str bv = gal_attr_get(d, tb, GAL_A_border);
-            if (bv.data && !(gal_trim_(bv).len == 1 && gal_trim_(bv).data[0] == '0')) gal_bputs_(t, &b, S("border:1px inset;"));
+            if (bv.data && !(gal_trim_(bv).len == 1 && gal_trim_(bv).data[0] == '0')) gal_bputs_(t, &b, S("border:1px inset gray;"));
         }
         if (gal_attr_get(d, node, GAL_A_nowrap).data) gal_bputs_(t, &b, S("white-space:nowrap;"));
     }
@@ -17476,7 +17608,9 @@ static void gal_outnum_(gal_out *o, f64 v)
 {
     char tmp[64];
     i32 n = 0;
+    if (!(v == v)) v = 0;
     if (v < 0) { tmp[n++] = '-'; v = -v; }
+    if (v > 1e15) v = 1e15;   // dumps stay finite text
     u64 w = (u64)(v * 1000 + 0.5);
     u64 ip = w / 1000, fp = w % 1000;
     if (n && !w) n = 0;
@@ -17619,8 +17753,8 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     case GAL_PT_IMAGES:
-        for (i32 q = 0; q < s->nbackground_image; q++) {
-            gal_image const *im = &s->background_image[q];
+        for (i32 q = 0; q < *GAL_LISTN_(s, pd); q++) {
+            gal_image const *im = &(*GAL_LISTP_(s, pd, gal_image))[q];
             if (q) gal_outz_(o, ", ");
             if (im->kind == GAL_IMAGE_NONE) { gal_outz_(o, "none"); continue; }
             if (im->kind == GAL_IMAGE_URL) { gal_outz_(o, "url(\""); gal_outs_(o, im->url); gal_outz_(o, "\")"); continue; }
@@ -17638,16 +17772,17 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     case GAL_PT_BGPOS:
-        for (i32 q = 0; q < s->nbackground_position; q++) {
+        for (i32 q = 0; q < *GAL_LISTN_(s, pd); q++) {
+            gal_len const *ps = *GAL_LISTP_(s, pd, gal_len);
             if (q) gal_outz_(o, ", ");
-            gal_outlen_(o, &s->background_position[2*q]);
+            gal_outlen_(o, &ps[2*q]);
             gal_outz_(o, " ");
-            gal_outlen_(o, &s->background_position[2*q+1]);
+            gal_outlen_(o, &ps[2*q+1]);
         }
         break;
     case GAL_PT_BGSIZE:
-        for (i32 q = 0; q < s->nbackground_size; q++) {
-            gal_bgsize const *z = &s->background_size[q];
+        for (i32 q = 0; q < *GAL_LISTN_(s, pd); q++) {
+            gal_bgsize const *z = &(*GAL_LISTP_(s, pd, gal_bgsize))[q];
             if (q) gal_outz_(o, ", ");
             if (z->kind == GAL_BGSIZE_COVER) gal_outz_(o, "cover");
             else if (z->kind == GAL_BGSIZE_CONTAIN) gal_outz_(o, "contain");
@@ -17655,16 +17790,17 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     case GAL_PT_BGREPEAT:
-        for (i32 q = 0; q < s->nbackground_repeat; q++) {
+        for (i32 q = 0; q < *GAL_LISTN_(s, pd); q++) {
+            u8 const *rp = *GAL_LISTP_(s, pd, u8);
             if (q) gal_outz_(o, ", ");
-            gal_outkw_(o, GAL_KS_BGREPEAT, s->background_repeat[2*q]);
+            gal_outkw_(o, GAL_KS_BGREPEAT, rp[2*q]);
             gal_outz_(o, " ");
-            gal_outkw_(o, GAL_KS_BGREPEAT, s->background_repeat[2*q+1]);
+            gal_outkw_(o, GAL_KS_BGREPEAT, rp[2*q+1]);
         }
         break;
     case GAL_PT_KWLIST: {
-        u8 const *v = p == GAL_P_BACKGROUND_ORIGIN ? s->background_origin : p == GAL_P_BACKGROUND_CLIP ? s->background_clip : s->background_attachment;
-        i32 n = p == GAL_P_BACKGROUND_ORIGIN ? s->nbackground_origin : p == GAL_P_BACKGROUND_CLIP ? s->nbackground_clip : s->nbackground_attachment;
+        u8 const *v = *GAL_LISTP_(s, pd, u8);
+        i32 n = *GAL_LISTN_(s, pd);
         for (i32 q = 0; q < n; q++) { if (q) gal_outz_(o, ", "); gal_outkw_(o, pd->arg, v[q]); }
         break;
     }
@@ -17792,13 +17928,20 @@ ptrdiff_t gal_dump_style(gal_doc *d, int32_t node, int32_t all, char *buf, ptrdi
     gal_cstyle const *s = gal_style_of(d, node);
     if (!s) return 0;
     gal_sstate *st = d->x->style;
+    // the initial values as this element would compute them: border widths
+    // and outline width zero (their styles are none), currentcolor as its color
+    gal_cstyle init = st->init;
+    for (i32 q = 0; q < 4; q++) init.border_width[q] = 0;
+    init.outline_width = 0;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) {
+        gal_propdef const *pd = &gal_props_[p];
+        if (pd->type != GAL_PT_COLOR || pd->size != (u16)sizeof(gal_color)) continue;
+        gal_color *c = (gal_color *)((char *)&init + pd->off);
+        if (gal_iscurcolor_(*c)) *c = s->color;
+    }
     for (i32 p = 0; p < GAL_P_COUNT; p++) {
         gal_propdef const *pd = &gal_props_[p];
         if (!all) {
-            // differs from the initial value? (border widths: initially
-            // zero, as border styles are none)
-            gal_cstyle init = st->init;
-            for (i32 q = 0; q < 4; q++) init.border_width[q] = 0;
             char const *a = (char const *)s + pd->off, *b = (char const *)&init + pd->off;
             b32 same = 1;
             for (i32 k = 0; k < pd->size && same; k++) same = a[k] == b[k];
@@ -17967,6 +18110,16 @@ static b32 gal_isoof_(gal_box const *b) { return (b->flags & (GAL_BF_FLOAT | GAL
 
 // The element is replaced: its content is outside CSS (images, form
 // controls, embedded documents).
+// A positive integer attribute (HTML's rules, roughly), or the default.
+static i32 gal_posattr_(gal_doc *d, i32 node, i32 name, i32 def)
+{
+    gal_str v = gal_trim_(gal_attr_get(d, node, name));
+    i32 k = 0;
+    iz i = 0;
+    for (; i < v.len && gal_isdigit_((u8)v.data[i]) && k < 100000; i++) k = k * 10 + (v.data[i] - '0');
+    return i && k > 0 ? k : def;
+}
+
 static b32 gal_isreplaced_(gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
@@ -18035,13 +18188,24 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     } else if (a == GAL_A_input || a == GAL_A_select || a == GAL_A_textarea || a == GAL_A_meter || a == GAL_A_progress) {
         // form controls: their size from their font, roughly as browsers
         f32 fs = x->style->font_size;
-        if (a == GAL_A_textarea) { w = fs * 10.f; h = fs * 2.4f; }
+        gal_metrics fm;
+        gal_hostmetrics_(L->cx, x->style->font, fs, &fm);
+        f32 lh = fm.ascent + fm.descent + fm.linegap;
+        if (a == GAL_A_textarea) {
+            // cols (20) characters by rows (2) lines
+            i32 cols = gal_posattr_(d, node, GAL_A_cols, 20), rows = gal_posattr_(d, node, GAL_A_rows, 2);
+            w = fm.zero * (f32)cols; h = lh * (f32)rows;
+        }
         else if (a == GAL_A_meter) { w = 80; h = 16; }
         else if (a == GAL_A_progress) { w = 160; h = 16; }
         else {
             gal_str ty = gal_attr_get(d, node, GAL_A_type);
             if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; }
-            else { w = fs * 9.5f; h = fs * 1.15f; }
+            else {
+                // size (20) characters of the font's "0", one line high
+                w = fm.zero * (f32)gal_posattr_(d, node, GAL_A_size, 20);
+                h = lh;
+            }
         }
     } else if (a == GAL_A_audio) {
         w = 300; h = 54;
@@ -18583,12 +18747,16 @@ typedef struct {
     b32 prevspace;        // the last character emitted in the context was a collapsible space
     b32 prevword;         // ... was part of a word (no break between boxes)
     b32 capnext;          // capitalize: next letter starts a word
+    // where pieces go: the layout's array, or a job's own (merged after)
+    gal_t *t;
+    gal_piece *pc; i32 npc, cpc;
+    u8 *brk; i32 cbrk;    // break classes of the current word (reused)
 } gal_wsstate;
 
-// Append one piece to L->pc.
-static gal_piece *gal_pcpush_(gal_L *L, i32 kind, i32 off, i32 len, i32 soff, i32 slen, u8 brk)
+// Append one piece to the state's piece array.
+static gal_piece *gal_pcpush_(gal_wsstate *W, i32 kind, i32 off, i32 len, i32 soff, i32 slen, u8 brk)
 {
-    gal_piece *p = PUSH(L->t, L->pc, L->npc, L->cpc);
+    gal_piece *p = PUSH(W->t, W->pc, W->npc, W->cpc);
     p->kind = (u8)kind;
     p->off = off; p->len = len; p->soff = soff; p->slen = slen;
     p->brk = brk;
@@ -18599,7 +18767,8 @@ static gal_piece *gal_pcpush_(gal_L *L, i32 kind, i32 off, i32 len, i32 soff, i3
 static void gal_emit_(gal_L *L, gal_wsstate *W, gal_cstyle const *s, char const *p, iz n)
 {
     i32 tt = s->text_transform;
-    if (tt == GAL_TEXTTRANSFORM_NONE || tt == GAL_TEXTTRANSFORM_FULL_WIDTH) { gal_bput_(L->t, &W->out, p, n); return; }
+    (void)L;
+    if (tt == GAL_TEXTTRANSFORM_NONE || tt == GAL_TEXTTRANSFORM_FULL_WIDTH) { gal_bput_(W->t, &W->out, p, n); return; }
     iz i = 0;
     while (i < n) {
         iz j = i;
@@ -18611,7 +18780,7 @@ static void gal_emit_(gal_L *L, gal_wsstate *W, gal_cstyle const *s, char const 
             W->capnext = !gal_isletter_cp_(c);
         }
         char u[4];
-        gal_bput_(L->t, &W->out, u, gal_utf8enc_(c, u));
+        gal_bput_(W->t, &W->out, u, gal_utf8enc_(c, u));
         i = j;
     }
 }
@@ -18631,7 +18800,7 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
     b32 keepbreaks = ws != GAL_WSCOLLAPSE_COLLAPSE;
     b32 wrap = s->text_wrap != GAL_TEXTWRAP_NOWRAP;
     W->out.data = 0; W->out.len = 0; W->out.cap = 0;
-    X->pc = L->npc;
+    X->pc = W->npc;
     if (x->kind == GAL_BOX_MARKER) {
         // marker text is kept as written (white-space: pre)
         collapse = 0;
@@ -18654,26 +18823,26 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
                 }
                 if (nl) {
                     // spaces around the newline go; each newline breaks
-                    if (L->npc > X->pc && L->pc[L->npc - 1].kind == GAL_PK_SPACE && L->pc[L->npc - 1].hang) {
-                        L->pc[L->npc - 1].w = 0;
-                        L->pc[L->npc - 1].len = 0;
+                    if (W->npc > X->pc && W->pc[W->npc - 1].kind == GAL_PK_SPACE && W->pc[W->npc - 1].hang) {
+                        W->pc[W->npc - 1].w = 0;
+                        W->pc[W->npc - 1].len = 0;
                     }
                     for (iz k = i; k < j; k++) {
                         if (u[k] != '\n') continue;
-                        gal_pcpush_(L, GAL_PK_BREAK, W->out.len, 0, (i32)k, 1, GAL_BRK_MUST);
+                        gal_pcpush_(W, GAL_PK_BREAK, W->out.len, 0, (i32)k, 1, GAL_BRK_MUST);
                     }
                     W->prevspace = 1;
                     W->prevword = 0;
                 } else if (!W->prevspace) {
                     i32 off = W->out.len;
-                    gal_bputc_(L->t, &W->out, ' ');
-                    gal_piece *p = gal_pcpush_(L, GAL_PK_SPACE, off, 1, (i32)i, (i32)(j - i), GAL_BRK_NONE);
+                    gal_bputc_(W->t, &W->out, ' ');
+                    gal_piece *p = gal_pcpush_(W, GAL_PK_SPACE, off, 1, (i32)i, (i32)(j - i), GAL_BRK_NONE);
                     p->hang = 1;
                     W->prevspace = 1;
                     W->prevword = 0;
                 } else {
                     // collapsed into the previous space (keep the source span)
-                    if (L->npc > X->pc && L->pc[L->npc - 1].kind == GAL_PK_SPACE) L->pc[L->npc - 1].slen = (i32)(j - L->pc[L->npc - 1].soff);
+                    if (W->npc > X->pc && W->pc[W->npc - 1].kind == GAL_PK_SPACE) W->pc[W->npc - 1].slen = (i32)(j - W->pc[W->npc - 1].soff);
                 }
                 W->capnext = 1;
                 i = j;
@@ -18682,15 +18851,15 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
             // preserved
             if (c == '\n' || c == '\r' || c == '\f') {
                 if (c == '\r' && i + 1 < n && u[i + 1] == '\n') { i++; continue; }
-                gal_pcpush_(L, GAL_PK_BREAK, W->out.len, 0, (i32)i, 1, GAL_BRK_MUST);
+                gal_pcpush_(W, GAL_PK_BREAK, W->out.len, 0, (i32)i, 1, GAL_BRK_MUST);
                 W->prevspace = 0;
                 W->prevword = 0;
                 i++;
                 continue;
             }
             i32 off = W->out.len;
-            gal_bputc_(L->t, &W->out, (char)c);
-            gal_piece *p = gal_pcpush_(L, c == '\t' ? GAL_PK_TAB : GAL_PK_SPACE, off, 1, (i32)i, 1, GAL_BRK_NONE);
+            gal_bputc_(W->t, &W->out, (char)c);
+            gal_piece *p = gal_pcpush_(W, c == '\t' ? GAL_PK_TAB : GAL_PK_SPACE, off, 1, (i32)i, 1, GAL_BRK_NONE);
             // pre-wrap spaces hang at the end of a line; break-spaces do not
             p->hang = (u8)(ws == GAL_WSCOLLAPSE_PRESERVE && wrap);
             W->prevspace = 0;
@@ -18705,8 +18874,13 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
         gal_str w = {(char const *)u + i, j - i};
         // break opportunities within the word
         if (!brk || 1) {
-            gal_mark mk = gal_save(L->t->arena);
-            brk = NEWRAW(L->t, w.len, u8);
+            if (w.len > W->cbrk) {
+                i32 nc = W->cbrk ? W->cbrk : 64;
+                while (nc < w.len) { if (nc > 0x3fffffff / 2) gal_oom_(W->t); nc *= 2; }
+                W->brk = NEWRAW(W->t, nc, u8);
+                W->cbrk = nc;
+            }
+            brk = W->brk;
             gal_host const *h = &L->cx->host;
             if (h->breaks) h->breaks(h->ctx, w, s->lang, brk);
             else gal_defaultbreaks_(w, brk, s->word_break);
@@ -18717,20 +18891,19 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
                 i32 off = W->out.len;
                 gal_emit_(L, W, s, w.data + a, k - a);
                 u8 pb;
-                if (a == 0) pb = (W->prevspace || !W->prevword) && wrap && L->npc > 0 ? GAL_BRK_ALLOW : GAL_BRK_NONE;
+                if (a == 0) pb = (W->prevspace || !W->prevword) && wrap && W->npc > 0 ? GAL_BRK_ALLOW : GAL_BRK_NONE;
                 else pb = brk[a];
                 if (a == 0 && !W->prevspace && W->prevword) pb = GAL_BRK_NONE;
                 if (!wrap) pb = GAL_BRK_NONE;
-                gal_pcpush_(L, GAL_PK_WORD, off, W->out.len - off, (i32)(i + a), (i32)(k - a), pb);
+                gal_pcpush_(W, GAL_PK_WORD, off, W->out.len - off, (i32)(i + a), (i32)(k - a), pb);
                 a = k;
             }
-            (void)mk;
         }
         W->prevspace = 0;
         W->prevword = 1;
         i = j;
     }
-    X->npc = L->npc - X->pc;
+    X->npc = W->npc - X->pc;
     X->text.data = W->out.data ? W->out.data : "";
     X->text.len = W->out.len;
 }
@@ -19017,14 +19190,28 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c);
 
 // Collect the items of a block container's inline content, processing
 // text into pieces on the way (white space collapses across boxes).
+// Process the text of block container b's inline content, in order
+// (white space collapses across its boxes). W's sink receives the pieces.
+static void gal_ifctext_(gal_L *L, i32 b, gal_wsstate *W)
+{
+    gal_lb *X = &L->X[b];
+    W->prevspace = 1;   // leading white space of a block collapses away
+    W->prevword = 0;
+    W->capnext = 1;
+    for (i32 k = 0; k < X->nit; k++) {
+        gal_iitem *it = &L->it[X->it + k];
+        if (it->kind == GAL_II_TEXT) gal_textpieces_(L, it->box, W);
+        else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_BLOCK) { W->prevspace = it->kind == GAL_II_BLOCK; W->prevword = 0; }
+        else if (it->kind == GAL_II_BR) { W->prevspace = 1; W->prevword = 0; }
+    }
+}
+
 static void gal_ifcitems_(gal_L *L, i32 b)
 {
     gal_lb *X = &L->X[b];
     X->it = L->nit;
     gal_wsstate W;
     gal_zero_(&W, (iz)sizeof(W));
-    W.prevspace = 1;   // leading white space of a block collapses away
-    W.capnext = 1;
     // iterative walk: descend into inline boxes
     i32 c = L->B[b].first;
     while (c >= 0) {
@@ -19044,15 +19231,7 @@ static void gal_ifcitems_(gal_L *L, i32 b)
         else if (y->kind == GAL_BOX_INLINE) { kind = GAL_II_OPEN; descend = 1; }
         else if (y->flags & GAL_BF_INLINE) kind = GAL_II_ATOMIC;
         else kind = GAL_II_BLOCK;   // block-level inside inline content
-        if (kind == GAL_II_TEXT) {
-            gal_textpieces_(L, c, &W);
-        } else if (kind == GAL_II_ATOMIC || kind == GAL_II_BLOCK) {
-            W.prevspace = kind == GAL_II_BLOCK;
-            W.prevword = 0;
-        } else if (kind == GAL_II_BR) {
-            W.prevspace = 1;
-            W.prevword = 0;
-        }
+        (void)W;
         if (kind >= 0) {
             gal_iitem *it = PUSH(L->t, L->it, L->nit, L->cit);
             it->kind = (u8)kind;
@@ -19532,6 +19711,13 @@ static f32 gal_vshift_(gal_L *L, gal_cstyle const *s, gal_cstyle const *ps, f32 
 // Lay out one line: items [s, e). startx and avr bound the line (container
 // coordinates); mode 1: the last line, 2: ends at a forced break, 3: an
 // empty line (no line box). openstk: inline boxes open at the start.
+// The leading above the glyphs: half the leading, floored to whole pixels
+// as Chromium does (the rest goes below).
+static f32 gal_halflead_(f32 lead)
+{
+    return (f32)gal_floor_(lead / 2);
+}
+
 static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 avr, b32 mode, b32 forcedend,
                             i32 *openstk, i32 nopen)
 {
@@ -19617,7 +19803,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     vb[0].base = 0;
     vb[0].ctop = -ra;
     vb[0].cbot = rd;
-    vb[0].top = -ra - (rlh - ra - rd) / 2;
+    vb[0].top = -ra - gal_halflead_(rlh - ra - rd);
     vb[0].bot = vb[0].top + rlh;
     vb[0].va = 0;
     nvb = 1;
@@ -19635,7 +19821,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
         v->ctop = v->base - a;
         v->cbot = v->base + d;
-        v->top = v->base - a - (lh - a - d) / 2;
+        v->top = v->base - a - gal_halflead_(lh - a - d);
         v->bot = v->top + lh;
         vstk[nv++] = nvb++;
     }
@@ -19707,7 +19893,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
                 v->ctop = v->base - a;
                 v->cbot = v->base + d;
-                v->top = v->base - a - (lh - a - d) / 2;
+                v->top = v->base - a - gal_halflead_(lh - a - d);
                 v->bot = v->top + lh;
                 fx0[nv] = cx + y->margin[3];
                 vstk[nv++] = nvb++;
@@ -20056,6 +20242,7 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
     f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    b32 fill = 0;
     if (w < 0) {
         if (shrink) {
             f32 mn, mx;
@@ -20066,10 +20253,16 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
         } else {
             w = avail - x->margin[1] - x->margin[3];
             if (w < gal_pbh_(x)) w = gal_pbh_(x);
-            ml = mr = 0;
+            fill = 1;
         }
     }
-    w = gal_clampw_(L, b, w, cbw);
+    {
+        // auto margins with an auto width are 0, unless min- or max-width
+        // changed the width: then they take the rest (CSS 2 10.4)
+        f32 w0 = w;
+        w = gal_clampw_(L, b, w, cbw);
+        if (fill && w == w0) ml = mr = 0;
+    }
     f32 rest = avail - w - (ml ? 0 : x->margin[3]) - (mr ? 0 : x->margin[1]);
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
@@ -20479,6 +20672,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 // ----------------------------------------------------------------------
 
 static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static void gal_textall_(gal_L *L);
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
 static void gal_tablecollapse_(gal_L *L, i32 b);
@@ -21085,6 +21279,112 @@ static void gal_prepare_(gal_L *L)
         }
         L->X[b].ifc = 1;
         gal_ifcitems_(L, b);
+    }
+    gal_textall_(L);
+}
+
+// Text processing (white space, transforms, break opportunities) for
+// every inline formatting context and outside list marker: independent of
+// each other, so they run as jobs of 128 contexts, each filling its own
+// piece array; the arrays are then joined in job order (indices rebased),
+// so the result does not depend on scheduling.
+typedef struct {
+    gal_L *L;
+    i32 *ctx; i32 n;          // block containers with inline content, then markers
+    i32 nifc;                 // the first nifc entries are containers
+    gal_wsstate *W;           // per job
+    gal_arena *ar;            // per job (threads)
+    gal_t *t;                 // per job
+    b32 *failed;
+    b32 threads;
+} gal_textrun;
+
+typedef struct { gal_textrun *R; i32 job; } gal_textjobarg;
+
+static void gal_textchunk_(void *arg)
+{
+    gal_textjobarg *a = (gal_textjobarg *)arg;
+    gal_textrun *R = a->R;
+    gal_wsstate *W = &R->W[a->job];
+    i32 b0 = a->job * 128, b1 = b0 + 128 < R->n ? b0 + 128 : R->n;
+    for (i32 q = b0; q < b1; q++) {
+        i32 b = R->ctx[q];
+        if (q < R->nifc) gal_ifctext_(R->L, b, W);
+        else {
+            // an outside marker: its text alone, kept as written
+            W->prevspace = 0; W->prevword = 0; W->capnext = 1;
+            gal_textpieces_(R->L, b, W);
+        }
+    }
+}
+
+static void gal_textjob_(void *arg, i32 i, i32 w)
+{
+    gal_textrun *R = (gal_textrun *)arg;
+    gal_textjobarg a = {R, i};
+    (void)w;
+    if (!gal_run_(&R->t[i], &R->L->cx->host, gal_textchunk_, &a)) R->failed[i] = 1;
+}
+
+static void gal_textall_(gal_L *L)
+{
+    gal_t *t = L->t;
+    gal_textrun R;
+    gal_zero_(&R, (iz)sizeof(R));
+    R.L = L;
+    R.ctx = NEW(t, L->nb + 1, i32);
+    for (i32 b = 0; b < L->nb; b++) if (L->X[b].ifc && L->X[b].nit) R.ctx[R.n++] = b;
+    R.nifc = R.n;
+    for (i32 b = 0; b < L->nb; b++) {
+        gal_box *x = &L->B[b];
+        if (x->kind == GAL_BOX_MARKER && x->parent >= 0 && x->style->list_style_position != GAL_LISTPOS_INSIDE) R.ctx[R.n++] = b;
+    }
+    i32 nj = (R.n + 127) / 128;
+    if (!nj) return;
+    gal_ctx *cx = L->cx;
+    R.threads = cx->workers.run && nj > 1 && L->d->arena->grow;
+    R.W = NEW(t, nj, gal_wsstate);
+    R.t = NEW(t, nj, gal_t);
+    R.ar = NEW(t, nj, gal_arena);
+    R.failed = NEW(t, nj, b32);
+    for (i32 j = 0; j < nj; j++) {
+        R.t[j].cx = cx;
+        R.t[j].doc = L->d;
+        if (R.threads) {
+            R.ar[j].grow = L->d->arena->grow;
+            R.ar[j].drop = L->d->arena->drop;
+            R.ar[j].ctx = L->d->arena->ctx;
+            R.t[j].arena = &R.ar[j];
+            R.t[j].worker = 1;
+        } else R.t[j].arena = t->arena;
+        R.W[j].t = &R.t[j];
+    }
+    if (R.threads) cx->workers.run(cx->workers.ctx, nj, gal_textjob_, &R);
+    else for (i32 j = 0; j < nj; j++) gal_textjob_(&R, j, 0);
+    // join the pieces in job order
+    for (i32 j = 0; j < nj; j++) {
+        if (R.threads) gal_splice_(t->arena, &R.ar[j]);
+        if (R.failed[j]) gal_oom_(t);
+    }
+    for (i32 j = 0; j < nj; j++) {
+        gal_wsstate *W = &R.W[j];
+        i32 base = L->npc;
+        if (W->npc) {
+            GROW(t, L->pc, L->cpc, (iz)L->npc + W->npc);
+            gal_cpy_(L->pc + L->npc, W->pc, (iz)W->npc * (iz)sizeof(gal_piece));
+            L->npc += W->npc;
+        }
+        i32 b0 = j * 128, b1 = b0 + 128 < R.n ? b0 + 128 : R.n;
+        for (i32 q = b0; q < b1; q++) {
+            i32 b = R.ctx[q];
+            if (q < R.nifc) {
+                gal_lb *X = &L->X[b];
+                for (i32 k = 0; k < X->nit; k++) {
+                    gal_iitem *it = &L->it[X->it + k];
+                    if (it->kind == GAL_II_TEXT) L->X[it->box].pc += base;
+                }
+            } else L->X[b].pc += base;
+        }
     }
 }
 

@@ -54,12 +54,16 @@ typedef struct {
     b32 prevspace;        // the last character emitted in the context was a collapsible space
     b32 prevword;         // ... was part of a word (no break between boxes)
     b32 capnext;          // capitalize: next letter starts a word
+    // where pieces go: the layout's array, or a job's own (merged after)
+    gal_t *t;
+    gal_piece *pc; i32 npc, cpc;
+    u8 *brk; i32 cbrk;    // break classes of the current word (reused)
 } gal_wsstate;
 
-// Append one piece to L->pc.
-static gal_piece *gal_pcpush_(gal_L *L, i32 kind, i32 off, i32 len, i32 soff, i32 slen, u8 brk)
+// Append one piece to the state's piece array.
+static gal_piece *gal_pcpush_(gal_wsstate *W, i32 kind, i32 off, i32 len, i32 soff, i32 slen, u8 brk)
 {
-    gal_piece *p = PUSH(L->t, L->pc, L->npc, L->cpc);
+    gal_piece *p = PUSH(W->t, W->pc, W->npc, W->cpc);
     p->kind = (u8)kind;
     p->off = off; p->len = len; p->soff = soff; p->slen = slen;
     p->brk = brk;
@@ -70,7 +74,8 @@ static gal_piece *gal_pcpush_(gal_L *L, i32 kind, i32 off, i32 len, i32 soff, i3
 static void gal_emit_(gal_L *L, gal_wsstate *W, gal_cstyle const *s, char const *p, iz n)
 {
     i32 tt = s->text_transform;
-    if (tt == GAL_TEXTTRANSFORM_NONE || tt == GAL_TEXTTRANSFORM_FULL_WIDTH) { gal_bput_(L->t, &W->out, p, n); return; }
+    (void)L;
+    if (tt == GAL_TEXTTRANSFORM_NONE || tt == GAL_TEXTTRANSFORM_FULL_WIDTH) { gal_bput_(W->t, &W->out, p, n); return; }
     iz i = 0;
     while (i < n) {
         iz j = i;
@@ -82,7 +87,7 @@ static void gal_emit_(gal_L *L, gal_wsstate *W, gal_cstyle const *s, char const 
             W->capnext = !gal_isletter_cp_(c);
         }
         char u[4];
-        gal_bput_(L->t, &W->out, u, gal_utf8enc_(c, u));
+        gal_bput_(W->t, &W->out, u, gal_utf8enc_(c, u));
         i = j;
     }
 }
@@ -102,7 +107,7 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
     b32 keepbreaks = ws != GAL_WSCOLLAPSE_COLLAPSE;
     b32 wrap = s->text_wrap != GAL_TEXTWRAP_NOWRAP;
     W->out.data = 0; W->out.len = 0; W->out.cap = 0;
-    X->pc = L->npc;
+    X->pc = W->npc;
     if (x->kind == GAL_BOX_MARKER) {
         // marker text is kept as written (white-space: pre)
         collapse = 0;
@@ -125,26 +130,26 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
                 }
                 if (nl) {
                     // spaces around the newline go; each newline breaks
-                    if (L->npc > X->pc && L->pc[L->npc - 1].kind == GAL_PK_SPACE && L->pc[L->npc - 1].hang) {
-                        L->pc[L->npc - 1].w = 0;
-                        L->pc[L->npc - 1].len = 0;
+                    if (W->npc > X->pc && W->pc[W->npc - 1].kind == GAL_PK_SPACE && W->pc[W->npc - 1].hang) {
+                        W->pc[W->npc - 1].w = 0;
+                        W->pc[W->npc - 1].len = 0;
                     }
                     for (iz k = i; k < j; k++) {
                         if (u[k] != '\n') continue;
-                        gal_pcpush_(L, GAL_PK_BREAK, W->out.len, 0, (i32)k, 1, GAL_BRK_MUST);
+                        gal_pcpush_(W, GAL_PK_BREAK, W->out.len, 0, (i32)k, 1, GAL_BRK_MUST);
                     }
                     W->prevspace = 1;
                     W->prevword = 0;
                 } else if (!W->prevspace) {
                     i32 off = W->out.len;
-                    gal_bputc_(L->t, &W->out, ' ');
-                    gal_piece *p = gal_pcpush_(L, GAL_PK_SPACE, off, 1, (i32)i, (i32)(j - i), GAL_BRK_NONE);
+                    gal_bputc_(W->t, &W->out, ' ');
+                    gal_piece *p = gal_pcpush_(W, GAL_PK_SPACE, off, 1, (i32)i, (i32)(j - i), GAL_BRK_NONE);
                     p->hang = 1;
                     W->prevspace = 1;
                     W->prevword = 0;
                 } else {
                     // collapsed into the previous space (keep the source span)
-                    if (L->npc > X->pc && L->pc[L->npc - 1].kind == GAL_PK_SPACE) L->pc[L->npc - 1].slen = (i32)(j - L->pc[L->npc - 1].soff);
+                    if (W->npc > X->pc && W->pc[W->npc - 1].kind == GAL_PK_SPACE) W->pc[W->npc - 1].slen = (i32)(j - W->pc[W->npc - 1].soff);
                 }
                 W->capnext = 1;
                 i = j;
@@ -153,15 +158,15 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
             // preserved
             if (c == '\n' || c == '\r' || c == '\f') {
                 if (c == '\r' && i + 1 < n && u[i + 1] == '\n') { i++; continue; }
-                gal_pcpush_(L, GAL_PK_BREAK, W->out.len, 0, (i32)i, 1, GAL_BRK_MUST);
+                gal_pcpush_(W, GAL_PK_BREAK, W->out.len, 0, (i32)i, 1, GAL_BRK_MUST);
                 W->prevspace = 0;
                 W->prevword = 0;
                 i++;
                 continue;
             }
             i32 off = W->out.len;
-            gal_bputc_(L->t, &W->out, (char)c);
-            gal_piece *p = gal_pcpush_(L, c == '\t' ? GAL_PK_TAB : GAL_PK_SPACE, off, 1, (i32)i, 1, GAL_BRK_NONE);
+            gal_bputc_(W->t, &W->out, (char)c);
+            gal_piece *p = gal_pcpush_(W, c == '\t' ? GAL_PK_TAB : GAL_PK_SPACE, off, 1, (i32)i, 1, GAL_BRK_NONE);
             // pre-wrap spaces hang at the end of a line; break-spaces do not
             p->hang = (u8)(ws == GAL_WSCOLLAPSE_PRESERVE && wrap);
             W->prevspace = 0;
@@ -176,8 +181,13 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
         gal_str w = {(char const *)u + i, j - i};
         // break opportunities within the word
         if (!brk || 1) {
-            gal_mark mk = gal_save(L->t->arena);
-            brk = NEWRAW(L->t, w.len, u8);
+            if (w.len > W->cbrk) {
+                i32 nc = W->cbrk ? W->cbrk : 64;
+                while (nc < w.len) { if (nc > 0x3fffffff / 2) gal_oom_(W->t); nc *= 2; }
+                W->brk = NEWRAW(W->t, nc, u8);
+                W->cbrk = nc;
+            }
+            brk = W->brk;
             gal_host const *h = &L->cx->host;
             if (h->breaks) h->breaks(h->ctx, w, s->lang, brk);
             else gal_defaultbreaks_(w, brk, s->word_break);
@@ -188,20 +198,19 @@ static void gal_textpieces_(gal_L *L, i32 b, gal_wsstate *W)
                 i32 off = W->out.len;
                 gal_emit_(L, W, s, w.data + a, k - a);
                 u8 pb;
-                if (a == 0) pb = (W->prevspace || !W->prevword) && wrap && L->npc > 0 ? GAL_BRK_ALLOW : GAL_BRK_NONE;
+                if (a == 0) pb = (W->prevspace || !W->prevword) && wrap && W->npc > 0 ? GAL_BRK_ALLOW : GAL_BRK_NONE;
                 else pb = brk[a];
                 if (a == 0 && !W->prevspace && W->prevword) pb = GAL_BRK_NONE;
                 if (!wrap) pb = GAL_BRK_NONE;
-                gal_pcpush_(L, GAL_PK_WORD, off, W->out.len - off, (i32)(i + a), (i32)(k - a), pb);
+                gal_pcpush_(W, GAL_PK_WORD, off, W->out.len - off, (i32)(i + a), (i32)(k - a), pb);
                 a = k;
             }
-            (void)mk;
         }
         W->prevspace = 0;
         W->prevword = 1;
         i = j;
     }
-    X->npc = L->npc - X->pc;
+    X->npc = W->npc - X->pc;
     X->text.data = W->out.data ? W->out.data : "";
     X->text.len = W->out.len;
 }

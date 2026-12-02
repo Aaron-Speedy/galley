@@ -416,6 +416,7 @@ static void gal_bputnum_(gal_t *t, gal_buf *b, f64 v, i32 digits)
     if (v > 1e15) { gal_bput_(t, b, tmp, n); gal_bput_(t, b, "inf", 3); return; }
     f64 scale = 1;
     for (i32 k = 0; k < digits; k++) scale *= 10;
+    while (digits > 0 && v * scale > 1e18) { digits--; scale /= 10; }   // stay within u64
     u64 whole = (u64)(v * scale + 0.5);
     u64 ip = whole / (u64)scale, fp = whole % (u64)scale;
     if (n == 1 && whole == 0) n = 0;   // no "-0"

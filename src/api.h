@@ -276,6 +276,11 @@ struct gal_host {
 #ifndef GAL_MAX_DEPTH
 #define GAL_MAX_DEPTH 512
 #endif
+// Largest computed length magnitude, in CSS px (Chromium clamps near
+// 2^25 too); larger lengths are clamped, NaN is 0.
+#ifndef GAL_MAX_PX
+#define GAL_MAX_PX 33554431.0
+#endif
 // Most nodes in one document. Tokens past it are dropped.
 #ifndef GAL_MAX_NODES
 #define GAL_MAX_NODES (1 << 24)

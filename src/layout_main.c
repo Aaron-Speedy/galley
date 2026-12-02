@@ -3,6 +3,7 @@
 // ----------------------------------------------------------------------
 
 static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static void gal_textall_(gal_L *L);
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
 static void gal_tablecollapse_(gal_L *L, i32 b);
@@ -609,6 +610,112 @@ static void gal_prepare_(gal_L *L)
         }
         L->X[b].ifc = 1;
         gal_ifcitems_(L, b);
+    }
+    gal_textall_(L);
+}
+
+// Text processing (white space, transforms, break opportunities) for
+// every inline formatting context and outside list marker: independent of
+// each other, so they run as jobs of 128 contexts, each filling its own
+// piece array; the arrays are then joined in job order (indices rebased),
+// so the result does not depend on scheduling.
+typedef struct {
+    gal_L *L;
+    i32 *ctx; i32 n;          // block containers with inline content, then markers
+    i32 nifc;                 // the first nifc entries are containers
+    gal_wsstate *W;           // per job
+    gal_arena *ar;            // per job (threads)
+    gal_t *t;                 // per job
+    b32 *failed;
+    b32 threads;
+} gal_textrun;
+
+typedef struct { gal_textrun *R; i32 job; } gal_textjobarg;
+
+static void gal_textchunk_(void *arg)
+{
+    gal_textjobarg *a = (gal_textjobarg *)arg;
+    gal_textrun *R = a->R;
+    gal_wsstate *W = &R->W[a->job];
+    i32 b0 = a->job * 128, b1 = b0 + 128 < R->n ? b0 + 128 : R->n;
+    for (i32 q = b0; q < b1; q++) {
+        i32 b = R->ctx[q];
+        if (q < R->nifc) gal_ifctext_(R->L, b, W);
+        else {
+            // an outside marker: its text alone, kept as written
+            W->prevspace = 0; W->prevword = 0; W->capnext = 1;
+            gal_textpieces_(R->L, b, W);
+        }
+    }
+}
+
+static void gal_textjob_(void *arg, i32 i, i32 w)
+{
+    gal_textrun *R = (gal_textrun *)arg;
+    gal_textjobarg a = {R, i};
+    (void)w;
+    if (!gal_run_(&R->t[i], &R->L->cx->host, gal_textchunk_, &a)) R->failed[i] = 1;
+}
+
+static void gal_textall_(gal_L *L)
+{
+    gal_t *t = L->t;
+    gal_textrun R;
+    gal_zero_(&R, (iz)sizeof(R));
+    R.L = L;
+    R.ctx = NEW(t, L->nb + 1, i32);
+    for (i32 b = 0; b < L->nb; b++) if (L->X[b].ifc && L->X[b].nit) R.ctx[R.n++] = b;
+    R.nifc = R.n;
+    for (i32 b = 0; b < L->nb; b++) {
+        gal_box *x = &L->B[b];
+        if (x->kind == GAL_BOX_MARKER && x->parent >= 0 && x->style->list_style_position != GAL_LISTPOS_INSIDE) R.ctx[R.n++] = b;
+    }
+    i32 nj = (R.n + 127) / 128;
+    if (!nj) return;
+    gal_ctx *cx = L->cx;
+    R.threads = cx->workers.run && nj > 1 && L->d->arena->grow;
+    R.W = NEW(t, nj, gal_wsstate);
+    R.t = NEW(t, nj, gal_t);
+    R.ar = NEW(t, nj, gal_arena);
+    R.failed = NEW(t, nj, b32);
+    for (i32 j = 0; j < nj; j++) {
+        R.t[j].cx = cx;
+        R.t[j].doc = L->d;
+        if (R.threads) {
+            R.ar[j].grow = L->d->arena->grow;
+            R.ar[j].drop = L->d->arena->drop;
+            R.ar[j].ctx = L->d->arena->ctx;
+            R.t[j].arena = &R.ar[j];
+            R.t[j].worker = 1;
+        } else R.t[j].arena = t->arena;
+        R.W[j].t = &R.t[j];
+    }
+    if (R.threads) cx->workers.run(cx->workers.ctx, nj, gal_textjob_, &R);
+    else for (i32 j = 0; j < nj; j++) gal_textjob_(&R, j, 0);
+    // join the pieces in job order
+    for (i32 j = 0; j < nj; j++) {
+        if (R.threads) gal_splice_(t->arena, &R.ar[j]);
+        if (R.failed[j]) gal_oom_(t);
+    }
+    for (i32 j = 0; j < nj; j++) {
+        gal_wsstate *W = &R.W[j];
+        i32 base = L->npc;
+        if (W->npc) {
+            GROW(t, L->pc, L->cpc, (iz)L->npc + W->npc);
+            gal_cpy_(L->pc + L->npc, W->pc, (iz)W->npc * (iz)sizeof(gal_piece));
+            L->npc += W->npc;
+        }
+        i32 b0 = j * 128, b1 = b0 + 128 < R.n ? b0 + 128 : R.n;
+        for (i32 q = b0; q < b1; q++) {
+            i32 b = R.ctx[q];
+            if (q < R.nifc) {
+                gal_lb *X = &L->X[b];
+                for (i32 k = 0; k < X->nit; k++) {
+                    gal_iitem *it = &L->it[X->it + k];
+                    if (it->kind == GAL_II_TEXT) L->X[it->box].pc += base;
+                }
+            } else L->X[b].pc += base;
+        }
     }
 }
 
