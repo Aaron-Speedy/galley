@@ -17804,6 +17804,15 @@ static char const *const gal_uacss_[] = {
     "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
     "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
     "nobr { white-space: nowrap }\n"
+    "marquee { display: inline-block; width: -webkit-fill-available; overflow: hidden;"
+    " text-align: initial; white-space: nowrap }\n"
+    "marquee:is([direction=up i], [direction=down i]) { overflow-x: visible; white-space: normal }\n"
+    // popovers: never open with scripts off
+    "[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content;"
+    " height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto;"
+    " color: CanvasText; background-color: Canvas }\n"
+    "[popover]:not(:popover-open):not(dialog[open]) { display: none }\n"
+    "dialog:popover-open { display: block }\n"
     "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
@@ -20124,6 +20133,13 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         }
     }
     if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+    if (a == GAL_A_marquee) {
+        if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+    }
     if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
         if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
         if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
