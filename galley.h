@@ -247,10 +247,12 @@ struct gal_host {
 // Every limit that bounds work on untrusted input. Input past a limit is
 // handled as documented below, and reported as a GAL_D_LIMIT diagnostic.
 //
-// Deepest element nesting in the tree. The HTML parser inserts elements
-// deeper than this as siblings of the deepest open element (the tree stays
-// at most this deep); style and layout walk the tree with explicit stacks
-// sized by it.
+// Deepest element nesting in the tree. Past it, the HTML parser inserts
+// start tags as empty elements in the deepest open element (their content
+// goes there too, and their end tags are matched by count), and nesting
+// that its error recovery deepens later is moved up after parsing; so the
+// tree is at most this deep. Style and layout walk the tree with explicit
+// stacks sized by it.
 #ifndef GAL_MAX_DEPTH
 #define GAL_MAX_DEPTH 512
 #endif
@@ -3343,6 +3345,26 @@ static uint16_t const gal_entcp2_[GAL_NENTITIES] = {
 };
 #define GAL_ENT_MAXLEN 32     // longest name, ';' included
 #define GAL_ENT_LEGACYLEN 6   // longest name without ';'
+// ----------------------------------------------------------------------
+// HTML
+// ----------------------------------------------------------------------
+//
+// The WHATWG HTML parser (the living standard as of late 2026): the
+// tokenizer and every insertion mode of tree construction, without
+// scripting. Choices the standard leaves open, or that differ from it:
+//
+//   - Processing instructions (<?target data?>) are tokenized as the
+//     current standard says, and become GAL_PI nodes; "xml" and
+//     "xml-stylesheet" targets still become comments.
+//   - The customizable select: a select's first selectedcontent element
+//     gets a copy of the selected option's contents, as the option
+//     insertion steps would leave it, computed once after parsing.
+//   - Limits (see GAL_MAX_DEPTH, GAL_MAX_ATTRS, GAL_MAX_NODES): the stack of
+//     open elements and the list of active formatting elements are
+//     bounded, so every walk over them is bounded, and the cost of a
+//     token is constant past the limits; parsing is linear in the input.
+//   - No encoding sniffing: input is UTF-8 (a byte order mark is skipped).
+//
 // ----------------------------------------------------------------------
 // HTML: input preprocessing
 // ----------------------------------------------------------------------

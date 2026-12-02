@@ -450,7 +450,7 @@ static void run_tokenizer(char const *root)
     gal_freechain(&a);
 }
 
-static int tree_pass, tree_total, tree_skip, tree_outdated;
+static int tree_pass, tree_total, tree_skip, tree_outdated, err_agree, err_total;
 
 static void run_tree(char const *root)
 {
@@ -528,6 +528,24 @@ static void run_tree(char const *root)
             }
             while (n && dump[n-1] == '\n') n--;
             total++;
+            {   // expected errors: lines of #errors (and #new-errors)
+                int ne = 0;
+                char *q = errs + 9, *stop = frag ? frag : doc;
+                char *nn = strstr(errs, "\n#new-errors\n");
+                char *son2 = strstr(errs, "\n#script-");
+                if (son2 && son2 < stop) stop = son2;
+                if (nn && nn < stop) stop = nn;
+                for (char *x = q; x < stop; x++) if (*x == '\n') ne++;
+                if (stop > q && stop[-1] != '\n') ne++;
+                if (nn && nn < doc) {
+                    char *x = nn + 13, *st2 = frag ? frag : doc;
+                    if (son2 && son2 > nn && son2 < st2) st2 = son2;
+                    for (; x < st2; x++) if (*x == '\n') ne++;
+                    if (st2 > nn + 13 && st2[-1] != '\n') ne++;
+                }
+                err_total++;
+                if (ne == d->nerrors) err_agree++;
+            }
             // The current spec tokenizes <?target ...> as a processing
             // instruction; these tests predate that and expect a comment.
             int outdated = datalen >= 2 && !strncmp(body, "<?", 2) && strstr(want, "<!-- ?") &&
@@ -565,5 +583,6 @@ int main(int argc, char **argv)
     printf("html5lib tree-construction: %d/%d passed (%.2f%%), %d skipped, %d outdated by the "
            "processing instruction change\n", tree_pass, tree_total,
            tree_total ? 100.0 * tree_pass / tree_total : 0.0, tree_skip, tree_outdated);
+    printf("html5lib tree-construction parse error counts agree (informational): %d/%d\n", err_agree, err_total);
     return tok_pass == tok_total && tree_pass + tree_outdated == tree_total ? 0 : 1;
 }

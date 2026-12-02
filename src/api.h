@@ -247,10 +247,12 @@ struct gal_host {
 // Every limit that bounds work on untrusted input. Input past a limit is
 // handled as documented below, and reported as a GAL_D_LIMIT diagnostic.
 //
-// Deepest element nesting in the tree. The HTML parser inserts elements
-// deeper than this as siblings of the deepest open element (the tree stays
-// at most this deep); style and layout walk the tree with explicit stacks
-// sized by it.
+// Deepest element nesting in the tree. Past it, the HTML parser inserts
+// start tags as empty elements in the deepest open element (their content
+// goes there too, and their end tags are matched by count), and nesting
+// that its error recovery deepens later is moved up after parsing; so the
+// tree is at most this deep. Style and layout walk the tree with explicit
+// stacks sized by it.
 #ifndef GAL_MAX_DEPTH
 #define GAL_MAX_DEPTH 512
 #endif
