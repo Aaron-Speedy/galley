@@ -49,7 +49,12 @@ static float svg_len(char const *s, char const *end, char const *attr)
         if (e == q) return -1;
         if (*e == '%') return -1;
         if (!strncmp(e, "em", 2)) v *= 16;
+        else if (!strncmp(e, "ex", 2)) v *= 8;
         else if (!strncmp(e, "pt", 2)) v *= 4.0 / 3;
+        else if (!strncmp(e, "pc", 2)) v *= 16;
+        else if (!strncmp(e, "in", 2)) v *= 96;
+        else if (!strncmp(e, "cm", 2)) v *= 96 / 2.54;
+        else if (!strncmp(e, "mm", 2)) v *= 96 / 25.4;
         return (float)v;
     }
     return -1;
