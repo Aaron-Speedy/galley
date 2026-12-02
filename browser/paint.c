@@ -303,9 +303,15 @@ static uint32_t shade(uint32_t c, int lighter)
     float r = (float)(c >> 16 & 255), g = (float)(c >> 8 & 255), b = (float)(c & 255);
     float v = maxf(r, maxf(g, b)) / 255;
     if (v <= 0) return (c & 0xff000000u) | (lighter ? 0x545454u : 0x545454u);
-    float k = lighter ? (v + .33f) / v : maxf(0, (v - .33f) / v);
-    uint32_t R = (uint32_t)clampf(r * k, 0, 255), G = (uint32_t)clampf(g * k, 0, 255), B = (uint32_t)clampf(b * k, 0, 255);
-    return (c & 0xff000000u) | R << 16 | G << 8 | B;
+    float k = lighter ? minf(1, v + .33f) / v : maxf(0, (v - .33f) / v);
+    float R = roundf(clampf(r * k, 0, 255)), G = roundf(clampf(g * k, 0, 255)), B = roundf(clampf(b * k, 0, 255));
+    // as Blink: only when the change moves the color toward black (or
+    // white) at all; a near-white light edge stays its own color
+    float e = lighter ? 255 : 0;
+    float dc = (r - e) * (r - e) + (g - e) * (g - e) + (b - e) * (b - e);
+    float dn = (r - R) * (r - R) + (g - G) * (g - G) + (b - B) * (b - B);
+    if (!(dc > dn)) return c;
+    return (c & 0xff000000u) | (uint32_t)R << 16 | (uint32_t)G << 8 | (uint32_t)B;
 }
 
 // Borders: the ring between the outer rounded rectangle and the inner one,
