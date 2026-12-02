@@ -23563,9 +23563,14 @@ static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_box *x = &L->B[b];
     f32 mn = 0, mx = 0;
     b32 row = x->style->flex_direction == GAL_FLEXDIR_ROW || x->style->flex_direction == GAL_FLEXDIR_ROW_REVERSE;
+    // the main-axis gap between items (a percentage gap counts as zero)
+    gal_len const *gl = &x->style->column_gap;
+    f32 gap = row && gl->kind != GAL_L_NORMAL && !gl->haspct ? gal_lenpx_(gl, 0) : 0;
+    i32 nitems = 0;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->flags & GAL_BF_ABS) continue;
+        if (row && nitems++) { mx += gap; if (x->style->flex_wrap == GAL_FLEXWRAP_NOWRAP) mn += gap; }
         f32 a, cc;
         gal_intrinsic_(L, c, &a, &cc);
         gal_edges_(y, 0);
