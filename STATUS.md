@@ -57,7 +57,7 @@ explained.
       (`gal_image_source`).
 - [x] Out of scope for 1.0, stated in README and GUIDE:
       multi-column layout, vertical writing modes, bidi reordering,
-      @container/@scope, sticky positioning (laid out as at scroll 0).
+      @container/@scope, sticky positioning (offsets as at scroll 0).
 - [x] No stubs, TODOs or demo-only paths in shipped code.
 
 ### API

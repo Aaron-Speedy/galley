@@ -75,6 +75,9 @@ The first release. Everything below is new.
 - The static position of an absolutely positioned child of a flex or
   grid container is aligned as the sole item (justify-content,
   align-items, justify-self, align-self; reversed directions).
+- Sticky positioning is laid out as at scroll 0: a box nearer its
+  scrollport's edge than its inset moves away from it, within its
+  containing block.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

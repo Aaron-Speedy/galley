@@ -22790,12 +22790,65 @@ static void gal_labs_(gal_L *L, i32 b)
 
 // ---- finishing ----
 
-// Relative and sticky offsets (sticky: as at scroll 0, which mostly means
-// none; galley documents it as relative positioning with no offset).
+// Sticky offsets at scroll 0: a box whose inset edge starts nearer its
+// scrollport's edge than the inset moves away from it, as far as its
+// containing block (the parent's content box) lets its margin box go.
+static void gal_stickyoffset_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    i32 p = x->parent;
+    if (p < 0 || x->kind == GAL_BOX_INLINE) return;
+    // the scrollport: the nearest scroll container, or the viewport (the
+    // root's and body's overflow belong to the viewport)
+    i32 sc = -1;
+    for (i32 q = p; q > 0; q = L->B[q].parent)
+        if ((L->B[q].flags & GAL_BF_SCROLL) && !(L->B[q].parent == 0 && !(L->B[0].flags & GAL_BF_SCROLL))) { sc = q; break; }
+    f32 bx, by, px, py, sx0 = 0, sy0 = 0, sw = L->icbw, sh = L->icbh;
+    gal_relpos_(L, b, -1, &bx, &by);
+    gal_relpos_(L, p, -1, &px, &py);
+    if (sc >= 0) {
+        gal_box *y = &L->B[sc];
+        gal_relpos_(L, sc, -1, &sx0, &sy0);
+        // its content box (Chromium deflates the scrollport by the padding)
+        sx0 += y->border[3] + y->padding[3]; sy0 += y->border[0] + y->padding[0];
+        sw = y->w - gal_pbh_(y);
+        sh = y->h - gal_pbv_(y);
+    }
+    gal_box *y = &L->B[p];
+    // the containing block's content box, in page coordinates
+    f32 c0x = px + y->border[3] + y->padding[3], c1x = px + y->w - y->border[1] - y->padding[1];
+    f32 c0y = py + y->border[0] + y->padding[0], c1y = py + y->h - y->border[2] - y->padding[2];
+    f32 dx = 0, dy = 0;
+    if (s->inset[0].kind != GAL_L_AUTO) {
+        f32 lim = sy0 + gal_lenpx_(&s->inset[0], sh);
+        if (by < lim) dy = lim - by;
+        f32 room = c1y - (by + x->h + x->margin[2]);
+        if (dy > room) dy = room > 0 ? room : 0;
+    } else if (s->inset[2].kind != GAL_L_AUTO) {
+        f32 lim = sy0 + sh - gal_lenpx_(&s->inset[2], sh);
+        if (by + x->h > lim) dy = lim - (by + x->h);
+        f32 room = c0y - (by - x->margin[0]);
+        if (dy < room) dy = room < 0 ? room : 0;
+    }
+    if (s->inset[3].kind != GAL_L_AUTO) {
+        f32 lim = sx0 + gal_lenpx_(&s->inset[3], sw);
+        if (bx < lim) dx = lim - bx;
+        // (the specified right margin: a block's used one fills the line)
+        f32 mr = s->margin[1].kind == GAL_L_AUTO ? 0 : gal_lenpx_(&s->margin[1], c1x - c0x);
+        f32 room = c1x - (bx + x->w + mr);
+        if (dx > room) dx = room > 0 ? room : 0;
+    }
+    x->x += dx;
+    x->y += dy;
+}
+
+// Relative and sticky offsets (sticky: as at scroll 0).
 static void gal_reloffset_(gal_L *L, i32 b)
 {
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
+    if (s->position == GAL_POSITION_STICKY) { gal_stickyoffset_(L, b); return; }
     if (s->position != GAL_POSITION_RELATIVE) return;
     i32 p = x->parent;
     f32 cbw = p >= 0 ? L->B[p].w - gal_pbh_(&L->B[p]) : L->icbw;
