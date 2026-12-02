@@ -1412,6 +1412,7 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         }
     }
     X->cminc = mn + pb;
+    X->cmaxc = mx + pb;
     // a definite width is the intrinsic size
     gal_len const *w = &s->width;
     if (w->kind == GAL_L_LEN && !w->haspct) {

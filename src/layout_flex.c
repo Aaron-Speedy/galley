@@ -127,7 +127,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 mn, mx;
                 gal_intrinsic_(L, f->box, &mn, &mx);
-                base = mx;
+                base = fb->kind == GAL_L_CONTENT ? L->X[f->box].cmaxc : mx;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
@@ -170,7 +170,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 }
             } else {
                 content = f->base;
-                if (fb->kind != GAL_L_AUTO && fb->kind != GAL_L_CONTENT) {
+                {
                     // the content height at its width
                     f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
                     if (iw < 0) iw = cw - f->cstart - f->cend;
