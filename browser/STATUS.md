@@ -45,8 +45,7 @@ The browser ships with Galley and shares its version (0.9.0 until Galley's
 - [x] License: the Unlicense; vendored code recorded with its licenses.
 - [x] Checked against headless Chromium (scripts off) on local pages and
       real sites (below).
-- [ ] The Galley issues found through the browser are fixed (below). The
-      browser needs no change for them.
+- [x] The Galley issues found through the browser are fixed (below).
 
 ## Compared with Chromium
 
@@ -56,6 +55,12 @@ pages checked: example.com, Wikipedia (Typesetting, Galley proof),
 text.npr.org, lite.cnn.com, Hacker News, LWN, craigslist, the HTML
 spec (multipage, and the 16 MB single page: about 12 s to load, nearly
 all of it Galley's style and layout of 640k boxes).
+
+With Galley's fixes, every one of these matches Chromium in layout at
+1024x768, and Wikipedia also at 1600x900 (its page grid). What still
+differs is small: dashed border rhythm, glyph rasterization, Wikipedia's
+sticky TOC fade (Galley lays sticky out as relative), and the time-varying
+content of news pages.
 
 The local test pages (`tests/pages/`) match Chromium closely: border
 styles, radii, gradients, shadows, stacking, decorations, fonts and
@@ -75,11 +80,11 @@ Reported to Galley's lead with minimal cases:
 | 5 | auto margins with max-width | fixed |
 | 6 | half-leading rounding | fixed |
 | 7 | gal_dump_style listed currentcolor colors | fixed |
-| 8 | margins after a collapsed-through empty block | open |
-| 9 | quirks-mode table resets (Hacker News centred) | open |
-| 10 | overflow: hidden block in a column flex item loses its floats (craigslist) | open |
-| 11 | form control sizes (submit inputs, select, textarea, input widths) | open |
-| 12 | grid-template-areas names other than known atoms lost (Wikipedia at 1120px and wider) | open |
+| 8 | margins after a collapsed-through empty block | fixed |
+| 9 | quirks-mode table resets (Hacker News centred) | fixed |
+| 10 | overflow: hidden block in a column flex item loses its floats (craigslist) | fixed |
+| 11 | form control sizes (submit inputs, select, textarea, input widths) | fixed |
+| 12 | grid-template-areas names other than known atoms lost (Wikipedia at 1120px and wider) | fixed |
 
 ## Limits
 
