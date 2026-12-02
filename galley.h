@@ -16649,6 +16649,10 @@ static i32 gal_boxkind_(i32 display)
     case GAL_DISPLAY_INLINE: case GAL_DISPLAY_RUBY: case GAL_DISPLAY_RUBY_TEXT: return GAL_BOX_INLINE;
     case GAL_DISPLAY_FLEX: case GAL_DISPLAY_INLINE_FLEX: return GAL_BOX_FLEX;
     case GAL_DISPLAY_GRID: case GAL_DISPLAY_INLINE_GRID: return GAL_BOX_GRID;
+    case GAL_DISPLAY_TABLE: case GAL_DISPLAY_INLINE_TABLE: case GAL_DISPLAY_TABLE_ROW_GROUP:
+    case GAL_DISPLAY_TABLE_HEADER_GROUP: case GAL_DISPLAY_TABLE_FOOTER_GROUP: case GAL_DISPLAY_TABLE_ROW:
+    case GAL_DISPLAY_TABLE_COLUMN: case GAL_DISPLAY_TABLE_COLUMN_GROUP:
+        return GAL_BOX_TABLE;
     }
     if (display >= GAL_DISPLAY_CUSTOM) return GAL_BOX_CUSTOM;
     return GAL_BOX_BLOCK;
@@ -18546,6 +18550,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 }
 
 static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 
 // The min-content and max-content border-box widths of a box. Memoized;
@@ -18567,6 +18572,9 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_flexintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_GRID) {
         gal_gridintrinsic_(L, b, &mn, &mx);
+    } else if (x->kind == GAL_BOX_TABLE) {
+        gal_tableintrinsic_(L, b, &mn, &mx);
+        mn -= pb; mx -= pb;   // (pb is added below)
     } else if (X->ifc) {
         gal_ifcintrinsic_(L, b, &mn, &mx);
     } else {
@@ -18794,6 +18802,8 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 // ----------------------------------------------------------------------
 
 static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static void gal_tablefix_(gal_L *L, i32 b);
 static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 
 // Lay out box b: its width (unless the caller set it), its content, its
@@ -18842,6 +18852,7 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     switch (x->kind) {
     case GAL_BOX_FLEX: gal_lflex_(L, b, &cc, &contenth); break;
     case GAL_BOX_GRID: gal_lgrid_(L, b, &cc, &contenth); break;
+    case GAL_BOX_TABLE: gal_ltable_(L, b, &cc, &contenth); break;
     case GAL_BOX_CUSTOM: {
         struct gal_ctxx *XX = L->cx->x;
         i32 k = s->display - GAL_DISPLAY_CUSTOM;
@@ -19293,6 +19304,7 @@ static void gal_prepare_(gal_L *L)
     for (i32 b = 0; b < n; b++) {
         gal_box *x = &L->B[b];
         if (x->kind == GAL_BOX_BLOCK || x->kind == GAL_BOX_FLEX || x->kind == GAL_BOX_GRID || x->kind == GAL_BOX_CUSTOM) gal_fixkids_(L, b);
+        else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) gal_tablefix_(L, b);
     }
     for (i32 b = 0; b < L->nb; b++) {
         gal_box *x = &L->B[b];
@@ -20855,6 +20867,499 @@ static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     }
     *minc = res[0];
     *maxc = res[1] < res[0] ? res[0] : res[1];
+}
+// ----------------------------------------------------------------------
+// Layout: tables (CSS 2.1 section 17, with the automatic layout most
+// browsers share)
+// ----------------------------------------------------------------------
+
+static b32 gal_istablepart_(i32 d)
+{
+    return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP ||
+           d == GAL_DISPLAY_TABLE_FOOTER_GROUP || d == GAL_DISPLAY_TABLE_ROW ||
+           d == GAL_DISPLAY_TABLE_CELL || d == GAL_DISPLAY_TABLE_COLUMN ||
+           d == GAL_DISPLAY_TABLE_COLUMN_GROUP || d == GAL_DISPLAY_TABLE_CAPTION;
+}
+static b32 gal_isrowgroup_(i32 d)
+{
+    return d == GAL_DISPLAY_TABLE_ROW_GROUP || d == GAL_DISPLAY_TABLE_HEADER_GROUP || d == GAL_DISPLAY_TABLE_FOOTER_GROUP;
+}
+
+// Wrap the children [r0 .. after) of p in a new anonymous box of display.
+static i32 gal_wrapanon_(gal_L *L, i32 p, i32 r0, i32 after, i32 display)
+{
+    i32 kind = display == GAL_DISPLAY_TABLE_CELL ? GAL_BOX_BLOCK : GAL_BOX_TABLE;
+    gal_box *a = gal_bnew_(L, L->B[p].node, kind, gal_anonstyle_(L, L->B[p].style, display), -1);
+    i32 ab = L->nb - 1;
+    a->flags |= GAL_BF_ANON;
+    gal_binsert_(L, p, ab, r0);
+    for (i32 q = r0; q != after;) {
+        i32 nx = L->B[q].next;
+        gal_bmove_(L, q, ab);
+        q = nx;
+    }
+    return ab;
+}
+
+// Make a table's children proper: rows in row groups, cells in rows.
+static void gal_tablefix_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    i32 d = x->style->display;
+    i32 want;   // the display children must have
+    if (d == GAL_DISPLAY_TABLE || d == GAL_DISPLAY_INLINE_TABLE) want = GAL_DISPLAY_TABLE_ROW_GROUP;
+    else if (gal_isrowgroup_(d)) want = GAL_DISPLAY_TABLE_ROW;
+    else if (d == GAL_DISPLAY_TABLE_ROW) want = GAL_DISPLAY_TABLE_CELL;
+    else return;
+    i32 c = x->first;
+    while (c >= 0) {
+        gal_box *y = &L->B[c];
+        i32 yd = y->style->display;
+        b32 ok;
+        if (want == GAL_DISPLAY_TABLE_ROW_GROUP)
+            ok = gal_isrowgroup_(yd) || yd == GAL_DISPLAY_TABLE_CAPTION || yd == GAL_DISPLAY_TABLE_COLUMN ||
+                 yd == GAL_DISPLAY_TABLE_COLUMN_GROUP;
+        else ok = yd == want && y->kind != GAL_BOX_TEXT;
+        if (y->kind == GAL_BOX_TEXT && gal_allcollapsible_(L->X[c].text, y->style)) {
+            // white space between table parts vanishes
+            i32 nx = y->next;
+            if (y->prev >= 0) L->B[y->prev].next = y->next; else L->B[b].first = y->next;
+            if (y->next >= 0) L->B[y->next].prev = y->prev; else L->B[b].last = y->prev;
+            y->parent = -1;
+            c = nx;
+            continue;
+        }
+        if (ok || (y->flags & GAL_BF_ABS)) { c = y->next; continue; }
+        // a run of children that are not what the table part wants
+        i32 r1 = c;
+        for (i32 q = c; q >= 0; q = L->B[q].next) {
+            gal_box *z = &L->B[q];
+            i32 zd = z->style->display;
+            b32 zok = want == GAL_DISPLAY_TABLE_ROW_GROUP
+                ? (gal_isrowgroup_(zd) || zd == GAL_DISPLAY_TABLE_CAPTION || zd == GAL_DISPLAY_TABLE_COLUMN || zd == GAL_DISPLAY_TABLE_COLUMN_GROUP)
+                : (zd == want && z->kind != GAL_BOX_TEXT);
+            if (zok) break;
+            r1 = q;
+        }
+        i32 after = L->B[r1].next;
+        // rows directly in a table go in an anonymous row group; anything
+        // else in a row group in an anonymous row; in a row, in a cell
+        i32 wd = want;
+        if (want == GAL_DISPLAY_TABLE_ROW_GROUP && yd != GAL_DISPLAY_TABLE_ROW && !gal_isrowgroup_(yd)) wd = GAL_DISPLAY_TABLE_ROW_GROUP;
+        i32 ab = gal_wrapanon_(L, b, c, after, wd);
+        x = &L->B[b];
+        gal_tablefix_(L, ab);
+        c = after;
+    }
+    for (c = L->B[b].first; c >= 0; c = L->B[c].next) {
+        i32 yd = L->B[c].style->display;
+        if (gal_isrowgroup_(yd) || yd == GAL_DISPLAY_TABLE_ROW) gal_tablefix_(L, c);
+    }
+}
+
+// An HTML integer attribute (colspan, rowspan), or dflt.
+static i32 gal_attrint_(gal_doc *d, i32 node, gal_atom a, i32 dflt, i32 lo, i32 hi)
+{
+    if (node <= 0) return dflt;
+    gal_str v = gal_trim_(gal_attr_get(d, node, a));
+    if (!v.len || !gal_isdigit_((u8)v.data[0])) return dflt;
+    i64 r = 0;
+    for (iz i = 0; i < v.len && gal_isdigit_((u8)v.data[i]); i++) if (r < 100000) r = r * 10 + (v.data[i] - '0');
+    if (r < lo) r = lo;
+    if (r > hi) r = hi;
+    return (i32)r;
+}
+
+typedef struct { i32 box, row, col, rs, cs; f32 minw, maxw; } gal_tcell;
+
+typedef struct {
+    i32 *rows; i32 nrows;            // row boxes in display order
+    gal_tcell *cells; i32 ncells;
+    i32 ncols;
+    f32 *colmin, *colmax, *colfix;   // colfix: a specified width (-1 none)
+    f32 hs, vs;                      // border spacing
+    b32 collapse;
+} gal_tgrid;
+
+// The rows of the table in order (header groups, bodies, footer groups),
+// and the cell grid.
+static void gal_tablegrid_(gal_L *L, i32 b, gal_tgrid *G)
+{
+    gal_box *x = &L->B[b];
+    gal_doc *d = L->d;
+    gal_zero_(G, (iz)sizeof(*G));
+    G->collapse = x->style->border_collapse == GAL_BORDERCOLLAPSE_COLLAPSE;
+    G->hs = G->collapse ? 0 : x->style->border_spacing[0];
+    G->vs = G->collapse ? 0 : x->style->border_spacing[1];
+    i32 cap = 0;
+    for (i32 pass = 0; pass < 3; pass++) {
+        for (i32 g = x->first; g >= 0; g = L->B[g].next) {
+            i32 gd = L->B[g].style->display;
+            if (!gal_isrowgroup_(gd)) continue;
+            i32 ord = gd == GAL_DISPLAY_TABLE_HEADER_GROUP ? 0 : gd == GAL_DISPLAY_TABLE_FOOTER_GROUP ? 2 : 1;
+            if (ord != pass) continue;
+            for (i32 r = L->B[g].first; r >= 0; r = L->B[r].next) {
+                if (L->B[r].style->display != GAL_DISPLAY_TABLE_ROW) continue;
+                *PUSH(L->t, G->rows, G->nrows, cap) = r;
+            }
+        }
+    }
+    // place cells: occupied slots per row (rowspans from rows above)
+    i32 ccap = 0;
+    i32 *colfill = 0;   // for each column, the row up to which it is taken
+    i32 nfill = 0, cfill = 0;
+    for (i32 ri = 0; ri < G->nrows; ri++) {
+        i32 col = 0;
+        // the row's group: rowspan 0 spans to its end
+        i32 gend = ri;
+        while (gend + 1 < G->nrows && L->B[G->rows[gend + 1]].parent == L->B[G->rows[ri]].parent) gend++;
+        for (i32 c = L->B[G->rows[ri]].first; c >= 0; c = L->B[c].next) {
+            gal_box *y = &L->B[c];
+            if (y->style->display != GAL_DISPLAY_TABLE_CELL) continue;
+            while (col < nfill && colfill[col] > ri) col++;
+            i32 node = (y->flags & GAL_BF_ANON) ? 0 : y->node;
+            i32 cs = gal_attrint_(d, node, GAL_A_colspan, 1, 1, 1000);
+            i32 rs = gal_attrint_(d, node, GAL_A_rowspan, 1, 0, 65534);
+            if (rs == 0) rs = gend - ri + 1;
+            if (ri + rs > G->nrows) rs = G->nrows - ri;
+            if (rs < 1) rs = 1;
+            if (col + cs > GAL_MAX_TRACKS) cs = GAL_MAX_TRACKS - col > 0 ? GAL_MAX_TRACKS - col : 1;
+            gal_tcell *tc = PUSH(L->t, G->cells, G->ncells, ccap);
+            tc->box = c; tc->row = ri; tc->col = col; tc->rs = rs; tc->cs = cs;
+            while (nfill < col + cs) *PUSH(L->t, colfill, nfill, cfill) = 0;
+            for (i32 k = col; k < col + cs; k++) colfill[k] = ri + rs;
+            col += cs;
+            if (col > G->ncols) G->ncols = col;
+        }
+    }
+    if (nfill > G->ncols) G->ncols = nfill;
+}
+
+// Column minimum and maximum widths from the cells (and col elements).
+static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
+{
+    i32 nc = G->ncols;
+    G->colmin = NEW(L->t, nc + 1, f32);
+    G->colmax = NEW(L->t, nc + 1, f32);
+    G->colfix = NEW(L->t, nc + 1, f32);
+    for (i32 k = 0; k < nc; k++) G->colfix[k] = -1;
+    // col and colgroup widths
+    i32 ci = 0;
+    gal_box *x = &L->B[b];
+    for (i32 c = x->first; c >= 0 && ci < nc; c = L->B[c].next) {
+        gal_box *y = &L->B[c];
+        i32 yd = y->style->display;
+        if (yd != GAL_DISPLAY_TABLE_COLUMN && yd != GAL_DISPLAY_TABLE_COLUMN_GROUP) continue;
+        i32 first = y->first;
+        if (yd == GAL_DISPLAY_TABLE_COLUMN_GROUP && first >= 0) {
+            for (i32 cc = first; cc >= 0 && ci < nc; cc = L->B[cc].next) {
+                gal_box *z = &L->B[cc];
+                i32 span = gal_attrint_(L->d, z->node, GAL_A_span, 1, 1, 1000);
+                f32 w = z->style->width.kind == GAL_L_LEN && !z->style->width.haspct ? z->style->width.px : -1;
+                for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+            }
+            continue;
+        }
+        i32 span = gal_attrint_(L->d, y->node, GAL_A_span, 1, 1, 1000);
+        f32 w = y->style->width.kind == GAL_L_LEN && !y->style->width.haspct ? y->style->width.px : -1;
+        for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+    }
+    // single-column cells first, then spanning cells add what they need
+    for (i32 pass = 0; pass < 2; pass++) {
+        for (i32 q = 0; q < G->ncells; q++) {
+            gal_tcell *tc = &G->cells[q];
+            if ((tc->cs == 1) != (pass == 0)) continue;
+            gal_box *y = &L->B[tc->box];
+            f32 mn, mx;
+            gal_intrinsic_(L, tc->box, &mn, &mx);
+            f32 spec = -1;
+            if (y->style->width.kind == GAL_L_LEN && !y->style->width.haspct) {
+                gal_edges_(y, 0);
+                spec = y->style->width.px + (y->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? gal_pbh_(y) : 0);
+                if (spec < mn) spec = mn;
+                mx = spec;
+            }
+            tc->minw = mn;
+            tc->maxw = mx;
+            if (tc->cs == 1) {
+                if (mn > G->colmin[tc->col]) G->colmin[tc->col] = mn;
+                if (mx > G->colmax[tc->col]) G->colmax[tc->col] = mx;
+                if (spec >= 0 && spec > G->colfix[tc->col]) G->colfix[tc->col] = spec;
+            } else {
+                f32 hmn = G->hs * (f32)(tc->cs - 1), hmx = hmn;
+                for (i32 k = tc->col; k < tc->col + tc->cs; k++) { hmn += G->colmin[k]; hmx += G->colmax[k]; }
+                if (mn > hmn) {
+                    f32 extra = (mn - hmn) / (f32)tc->cs;
+                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) G->colmin[k] += extra;
+                }
+                if (mx > hmx) {
+                    // spread in proportion to the columns' max widths
+                    f32 sum = 0;
+                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) sum += G->colmax[k];
+                    for (i32 k = tc->col; k < tc->col + tc->cs; k++)
+                        G->colmax[k] += sum > 0 ? (mx - hmx) * G->colmax[k] / sum : (mx - hmx) / (f32)tc->cs;
+                }
+            }
+        }
+    }
+    for (i32 k = 0; k < nc; k++) {
+        if (G->colfix[k] >= 0) {
+            if (G->colfix[k] < G->colmin[k]) G->colfix[k] = G->colmin[k];
+            G->colmax[k] = G->colfix[k] > G->colmin[k] ? G->colfix[k] : G->colmin[k];
+        }
+        if (G->colmax[k] < G->colmin[k]) G->colmax[k] = G->colmin[k];
+    }
+    (void)tablew;
+}
+
+// The table's edges in the box: in the collapsing model, half the outer
+// cells' borders (approximated by the table's own border).
+static f32 gal_tablepbh_(gal_box *x) { return gal_pbh_(x); }
+
+static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
+{
+    gal_tgrid G;
+    gal_tablegrid_(L, b, &G);
+    gal_tablecols_(L, b, &G, -1);
+    f32 mn = G.hs * (f32)(G.ncols + 1), mx = mn;
+    if (!G.ncols) mn = mx = 0;
+    for (i32 k = 0; k < G.ncols; k++) { mn += G.colmin[k]; mx += G.colmax[k]; }
+    // captions widen the table
+    for (i32 c = L->B[b].first; c >= 0; c = L->B[c].next) {
+        if (L->B[c].style->display != GAL_DISPLAY_TABLE_CAPTION) continue;
+        f32 a, cc;
+        gal_intrinsic_(L, c, &a, &cc);
+        if (a > mn) mn = a;
+    }
+    *minc = mn;
+    *maxc = mx < mn ? mn : mx;
+}
+
+// Move the content of a box down by dy (cell vertical alignment).
+static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
+{
+    gal_box *x = &L->B[b];
+    for (i32 c = x->first; c >= 0; c = L->B[c].next) {
+        gal_box *y = &L->B[c];
+        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & GAL_BF_INLINE && 0)) continue;
+        y->y += dy;
+    }
+    for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
+        if (L->ln[l].box != b) continue;
+        L->ln[l].y += dy;
+        L->ln[l].baseline += dy;
+        for (i32 r = 0; r < L->nrn; r++) if (L->rn[r].line == l) { L->rn[r].y += dy; L->rn[r].baseline += dy; }
+        for (i32 f = 0; f < L->nfr; f++) if (L->fr[f].line == l) L->fr[f].y += dy;
+    }
+    if (x->baseline >= 0) x->baseline += dy;
+    if (L->X[b].lastbase >= 0) L->X[b].lastbase += dy;
+    // atomic inlines and floats on its lines are children with y set
+}
+
+static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
+{
+    gal_box *x = &L->B[b];
+    gal_tgrid G;
+    gal_tablegrid_(L, b, &G);
+    f32 tw = x->w - gal_tablepbh_(x);   // the table's content width
+    gal_tablecols_(L, b, &G, tw);
+    i32 nc = G.ncols;
+    f32 *cw = NEW(L->t, nc + 1, f32);
+    f32 avail = tw - G.hs * (f32)(nc + 1);
+    if (avail < 0) avail = 0;
+    f32 summin = 0, summax = 0;
+    for (i32 k = 0; k < nc; k++) { summin += G.colmin[k]; summax += G.colmax[k]; }
+    b32 fixedlayout = x->style->table_layout == GAL_TABLELAYOUT_FIXED && x->style->width.kind != GAL_L_AUTO;
+    if (fixedlayout) {
+        // widths from the columns and the first row; the rest share equally
+        f32 used = 0;
+        i32 nfree = 0;
+        for (i32 k = 0; k < nc; k++) cw[k] = -1;
+        for (i32 k = 0; k < nc; k++) if (G.colfix[k] >= 0 && !(G.colfix[k] == G.colmin[k] && 0)) cw[k] = G.colfix[k];
+        for (i32 q = 0; q < G.ncells; q++) {
+            gal_tcell *tc = &G.cells[q];
+            if (tc->row != 0 || tc->cs != 1) continue;
+            gal_box *y = &L->B[tc->box];
+            if (y->style->width.kind == GAL_L_LEN && !y->style->width.haspct) {
+                gal_edges_(y, tw);
+                cw[tc->col] = y->style->width.px + (y->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? gal_pbh_(y) : 0);
+            }
+        }
+        for (i32 k = 0; k < nc; k++) { if (cw[k] >= 0) used += cw[k]; else nfree++; }
+        f32 rest = avail - used;
+        for (i32 k = 0; k < nc; k++) if (cw[k] < 0) cw[k] = nfree ? (rest > 0 ? rest / (f32)nfree : 0) : 0;
+        if (!nfree && rest > 0 && nc) for (i32 k = 0; k < nc; k++) cw[k] += used > 0 ? rest * cw[k] / used : rest / (f32)nc;
+    } else if (avail >= summax) {
+        // extra space: to the columns without a fixed width first, in
+        // proportion to their max widths
+        f32 extra = avail - summax, sumauto = 0;
+        i32 nauto = 0;
+        for (i32 k = 0; k < nc; k++) if (G.colfix[k] < 0) { sumauto += G.colmax[k]; nauto++; }
+        for (i32 k = 0; k < nc; k++) {
+            cw[k] = G.colmax[k];
+            if (nauto) {
+                if (G.colfix[k] < 0) cw[k] += sumauto > 0 ? extra * G.colmax[k] / sumauto : extra / (f32)nauto;
+            } else cw[k] += summax > 0 ? extra * G.colmax[k] / summax : extra / (f32)(nc ? nc : 1);
+        }
+    } else if (avail > summin) {
+        f32 f = summax > summin ? (avail - summin) / (summax - summin) : 0;
+        for (i32 k = 0; k < nc; k++) cw[k] = G.colmin[k] + (G.colmax[k] - G.colmin[k]) * f;
+    } else {
+        for (i32 k = 0; k < nc; k++) cw[k] = G.colmin[k];
+    }
+    f32 *colx = NEW(L->t, nc + 2, f32);
+    f32 cl = x->border[3] + x->padding[3];
+    f32 px = cl + G.hs;
+    for (i32 k = 0; k < nc; k++) { colx[k] = px; px += cw[k] + G.hs; }
+    colx[nc] = px;
+    // captions on top (and bottom)
+    f32 y = x->border[0] + x->padding[0];
+    for (i32 cpos = 0; cpos < 1; cpos++) {
+        for (i32 cb = x->first; cb >= 0; cb = L->B[cb].next) {
+            gal_box *cap = &L->B[cb];
+            if (cap->style->display != GAL_DISPLAY_TABLE_CAPTION || cap->style->caption_side != GAL_CAPTIONSIDE_TOP) continue;
+            gal_edges_(cap, tw);
+            gal_blockwidth_(L, cb, tw, tw);
+            gal_lc cc;
+            gal_zero_(&cc, (iz)sizeof(cc));
+            cc.cbw = tw;
+            cc.cbh = -1;
+            gal_lbox_(L, cb, &cc);
+            cap = &L->B[cb];
+            cap->x = cl + cap->margin[3];
+            cap->y = y + cap->margin[0];
+            y = cap->y + cap->h + cap->margin[2];
+        }
+    }
+    f32 gridtop = y;
+    // rows: lay out the cells at their widths; row heights
+    i32 nr = G.nrows;
+    f32 *rh = NEW(L->t, nr + 1, f32), *rbase = NEW(L->t, nr + 1, f32);
+    for (i32 r = 0; r < nr; r++) {
+        gal_box *rb = &L->B[G.rows[r]];
+        f32 hs = gal_boxsize_(rb, &rb->style->height, -1, 0);
+        rh[r] = hs > 0 ? hs : 0;
+    }
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        f32 w = colx[tc->col + tc->cs] - G.hs - colx[tc->col];
+        gal_lsized_(L, tc->box, w, -1, tw, -1);
+        gal_box *cb = &L->B[tc->box];
+        f32 hspec = gal_boxsize_(cb, &cb->style->height, -1, 0);
+        if (hspec > cb->h) cb->h = hspec;
+        if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
+            f32 bl = cb->baseline >= 0 ? cb->baseline : cb->h - cb->border[2] - cb->padding[2];
+            if (bl > rbase[tc->row]) rbase[tc->row] = bl;
+        }
+    }
+    // baseline cells raise their row
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        gal_box *cb = &L->B[tc->box];
+        f32 need = cb->h;
+        if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
+            f32 bl = cb->baseline >= 0 ? cb->baseline : cb->h - cb->border[2] - cb->padding[2];
+            need = cb->h + (rbase[tc->row] - bl);
+        }
+        if (tc->rs == 1 && need > rh[tc->row]) rh[tc->row] = need;
+    }
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        if (tc->rs == 1) continue;
+        f32 have = G.vs * (f32)(tc->rs - 1);
+        for (i32 r = tc->row; r < tc->row + tc->rs; r++) have += rh[r];
+        f32 need = L->B[tc->box].h;
+        if (need > have) rh[tc->row + tc->rs - 1] += need - have;
+    }
+    // a table taller than its rows: extra height to the rows
+    f32 rowsum = G.vs * (f32)(nr + 1);
+    for (i32 r = 0; r < nr; r++) rowsum += rh[r];
+    if (!nr) rowsum = 0;
+    f32 hspec = gal_boxsize_(x, &x->style->height, c->cbh, 0);
+    if (hspec >= 0 && nr) {
+        f32 want = hspec - gal_pbv_(x) - (gridtop - x->border[0] - x->padding[0]);
+        if (want > rowsum) {
+            f32 extra = (want - rowsum) / (f32)nr;
+            for (i32 r = 0; r < nr; r++) rh[r] += extra;
+            rowsum = want;
+        }
+    }
+    f32 *rowy = NEW(L->t, nr + 2, f32);
+    f32 py = gridtop + G.vs;
+    for (i32 r = 0; r < nr; r++) { rowy[r] = py; py += rh[r] + G.vs; }
+    rowy[nr] = py;
+    // place cells; stretch them to their rows; vertical alignment
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        gal_box *cb = &L->B[tc->box];
+        f32 h = rowy[tc->row + tc->rs] - G.vs - rowy[tc->row];
+        f32 ch = cb->h;
+        f32 dy = 0;
+        switch (cb->style->vertical_align) {
+        case GAL_VALIGN_MIDDLE: dy = (h - ch) / 2; break;
+        case GAL_VALIGN_BOTTOM: dy = h - ch; break;
+        case GAL_VALIGN_BASELINE: case GAL_VALIGN_SUB: case GAL_VALIGN_SUPER: case GAL_VALIGN_LENGTH:
+        case GAL_VALIGN_TEXT_TOP: case GAL_VALIGN_TEXT_BOTTOM:
+            if (tc->rs == 1) {
+                f32 bl = cb->baseline >= 0 ? cb->baseline : cb->h - cb->border[2] - cb->padding[2];
+                dy = rbase[tc->row] - bl;
+            }
+            break;
+        }
+        if (dy < 0) dy = 0;
+        if (dy) gal_shiftcontent_(L, tc->box, dy);
+        cb->h = h;
+        // the cell's position: relative to its row (rows to their groups)
+        cb->x = colx[tc->col];
+        cb->y = rowy[tc->row];
+    }
+    // rows and row groups: they span the columns; cells are relative to
+    // the table, so give them the table as their reference
+    f32 rx = colx[0], rw = nc ? colx[nc] - G.hs - colx[0] : 0;
+    for (i32 r = 0; r < nr; r++) {
+        gal_box *rb = &L->B[G.rows[r]];
+        rb->x = rx; rb->y = rowy[r]; rb->w = rw; rb->h = rh[r];
+        L->X[G.rows[r]].relto = b;
+    }
+    for (i32 q = 0; q < G.ncells; q++) L->X[G.cells[q].box].relto = b;
+    for (i32 g = x->first; g >= 0; g = L->B[g].next) {
+        gal_box *gb = &L->B[g];
+        if (!gal_isrowgroup_(gb->style->display)) {
+            if (gb->style->display == GAL_DISPLAY_TABLE_COLUMN || gb->style->display == GAL_DISPLAY_TABLE_COLUMN_GROUP) {
+                gb->x = rx; gb->y = gridtop; gb->w = 0; gb->h = 0;
+            }
+            continue;
+        }
+        f32 y0 = GAL_INF, y1 = -GAL_INF;
+        for (i32 r = 0; r < nr; r++) {
+            if (L->B[G.rows[r]].parent != g) continue;
+            if (rowy[r] < y0) y0 = rowy[r];
+            if (rowy[r] + rh[r] > y1) y1 = rowy[r] + rh[r];
+        }
+        if (y0 > y1) { y0 = y1 = gridtop; }
+        gb->x = rx; gb->y = y0; gb->w = rw; gb->h = y1 - y0;
+        L->X[g].relto = b;
+    }
+    y = gridtop + rowsum;
+    // bottom captions
+    for (i32 cb = x->first; cb >= 0; cb = L->B[cb].next) {
+        gal_box *cap = &L->B[cb];
+        if (cap->style->display != GAL_DISPLAY_TABLE_CAPTION || cap->style->caption_side != GAL_CAPTIONSIDE_BOTTOM) continue;
+        gal_blockwidth_(L, cb, tw, tw);
+        gal_lc cc;
+        gal_zero_(&cc, (iz)sizeof(cc));
+        cc.cbw = tw;
+        cc.cbh = -1;
+        gal_lbox_(L, cb, &cc);
+        cap = &L->B[cb];
+        cap->x = cl + cap->margin[3];
+        cap->y = y + cap->margin[0];
+        y = cap->y + cap->h + cap->margin[2];
+    }
+    // the table's baseline: its first row's
+    if (nr) x->baseline = rowy[0] + rbase[0];
+    L->X[b].lastbase = x->baseline;
+    *contenth = y - (x->border[0] + x->padding[0]);
 }
 // ----------------------------------------------------------------------
 // The hosted layer: malloc, files, pthreads

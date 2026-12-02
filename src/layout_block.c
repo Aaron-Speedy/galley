@@ -1366,6 +1366,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 }
 
 static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 
 // The min-content and max-content border-box widths of a box. Memoized;
@@ -1387,6 +1388,9 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_flexintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_GRID) {
         gal_gridintrinsic_(L, b, &mn, &mx);
+    } else if (x->kind == GAL_BOX_TABLE) {
+        gal_tableintrinsic_(L, b, &mn, &mx);
+        mn -= pb; mx -= pb;   // (pb is added below)
     } else if (X->ifc) {
         gal_ifcintrinsic_(L, b, &mn, &mx);
     } else {
