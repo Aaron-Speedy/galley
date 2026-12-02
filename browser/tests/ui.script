@@ -42,7 +42,7 @@ wait
 move 100 100
 wheel -2
 shot ../.work/browser-tests/ui-scroll.png
-click 40 156
+click 40 113
 shot ../.work/browser-tests/ui-fragment.png
 open about:help
 wait

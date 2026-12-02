@@ -107,11 +107,22 @@ void pt_rect(gb_canvas *c, float x0, float y0, float x1, float y1, uint32_t argb
     if (!(argb >> 24) || x1 <= x0 || y1 <= y0) return;
     int ax, bx, ay, by;
     if (!span(x0, x1, c->cx0, c->cx1, &ax, &bx) || !span(y0, y1, c->cy0, c->cy1, &ay, &by)) return;
+    int opaque = (argb >> 24) == 255;
+    // the pixels fully inside: [ix0, ix1)
+    int ix0 = (int)ceilf(x0), ix1 = (int)floorf(x1);
+    if (ix0 < ax) ix0 = ax;
+    if (ix1 > bx) ix1 = bx;
     for (int y = ay; y < by; y++) {
         float cy = cover1(y, y0, y1);
         uint32_t *row = c->px + (ptrdiff_t)y * c->stride;
+        if (opaque && cy >= 1 && ix0 < ix1) {
+            for (int x = ax; x < ix0; x++) blend(row + x, argb, (int)(cover1(x, x0, x1) * 256 + .5f));
+            for (int x = ix0; x < ix1; x++) row[x] = argb;
+            for (int x = ix1 < ix0 ? ix0 : ix1; x < bx; x++) blend(row + x, argb, (int)(cover1(x, x0, x1) * 256 + .5f));
+            continue;
+        }
         for (int x = ax; x < bx; x++) {
-            float cv = cy * ((x > ax && x < bx - 1) ? 1 : cover1(x, x0, x1));
+            float cv = cy * ((x >= ix0 && x < ix1) ? 1 : cover1(x, x0, x1));
             blend(row + x, argb, (int)(cv * 256 + .5f));
         }
     }
@@ -201,6 +212,12 @@ void pt_rrect(gb_canvas *c, float x0, float y0, float x1, float y1, float const 
     for (int y = ay; y < by; y++) {
         uint32_t *row = c->px + (ptrdiff_t)y * c->stride;
         int plain = y >= y0 + top + 1 && y + 1 <= y1 - bot - 1;
+        if (plain) {   // a row clear of the corners: a plain span
+            gb_canvas row1 = *c;
+            row1.cy0 = y; row1.cy1 = y + 1;
+            pt_rect(&row1, x0, y0, x1, y1, argb);
+            continue;
+        }
         for (int x = ax; x < bx; x++) {
             float cv = plain ? cover1(x, x0, x1) * cover1(y, y0, y1) : rr_cover(x, y, x0, y0, x1, y1, r);
             if (cv > 0) blend(row + x, argb, (int)(cv * 256 + .5f));
@@ -843,6 +860,10 @@ static void paint_box_decor(P *P_, int32_t b, float op)
     float bb[4];
     box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
     gal_cstyle const *s = x->style;
+    if (!s->nbox_shadow) {   // off screen
+        gb_canvas const *c = P_->c;
+        if (bb[1] > (float)c->cy1 || bb[3] < (float)c->cy0 || bb[0] > (float)c->cx1 || bb[2] < (float)c->cx0) return;
+    }
     if (s->border_collapse == GAL_BORDERCOLLAPSE_COLLAPSE &&
         (s->display == GAL_DISPLAY_TABLE_CELL || s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE)) {
         // collapsed borders: Galley gives each cell half of every border;
@@ -920,6 +941,12 @@ static void paint_run(P *P_, int32_t r, float op)
     gal_cstyle const *s = x->style;
     if (!s || s->visibility != GAL_VISIBILITY_VISIBLE) return;
     if (!clip_for(P_, u->box)) return;
+    {   // off screen: nothing to shape or draw (shadows and markers reach a little further)
+        float m = (u->size * 2 + (s->ntext_shadow ? 60 : 0)) * P_->scale;
+        float X0 = ox_of(P_, u->box) + u->x * P_->scale, Y0 = oy_of(P_, u->box) + u->y * P_->scale;
+        if (Y0 - m > (float)P_->c->cy1 || Y0 + u->h * P_->scale + m < (float)P_->c->cy0 ||
+            X0 - m - u->size * 4 * P_->scale > (float)P_->c->cx1 || X0 + u->w * P_->scale + m < (float)P_->c->cx0) return;
+    }
     int ink = 0;   // tabs (Galley gives them their own runs) draw nothing
     for (ptrdiff_t i = 0; i < u->text.len && !ink; i++) ink = (uint8_t)u->text.data[i] >= 0x20;
     if (!ink) return;

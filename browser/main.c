@@ -175,6 +175,17 @@ static int dump(char const *url, int w, int h, int layout)
         fwrite(b, 1, (size_t)n, stdout);
         free(b);
     } else if (p->doc) {
+        gb_canvas c = {0};   // one paint of the first screen, for its time
+        c.w = w; c.h = h; c.stride = w;
+        c.px = gb_xalloc((ptrdiff_t)w * h * 4);
+        pt_noclip(&c);
+        gb_view v = {0};
+        v.w = w; v.h = h;
+        page_paint(p, &c, &v);
+        double cold = p->t.paint;
+        page_paint(p, &c, &v);   // again, with glyphs and SVGs cached: a scroll's cost
+        free(c.px);
+        printf("paint   %.2f ms (first %.2f ms)\n", p->t.paint, cold);
         printf("url     %s\nfetch   %.2f ms\nparse   %.2f ms\nstyle   %.2f ms\nlayout  %.2f ms\n"
                "nodes   %d\nboxes   %d\nruns    %d\nsheets  %d\nimages  %d\nheight  %.0f\n",
                p->url, p->t.fetch, p->t.parse, p->t.style, p->t.layout, p->doc->nnodes, p->doc->nboxes,

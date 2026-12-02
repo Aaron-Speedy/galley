@@ -37,7 +37,8 @@ The browser ships with Galley and shares its version (0.9.0 until Galley's
       window.
 - [x] Tests: `run_tests.sh`, with a selftest, page and UI references, and
       hostile pages, random bytes and network failures under ASan and
-      UBSan. 36 checks, all passing.
+      UBSan. 39 checks, all passing. Galley's 401 corpus pages also
+      render cleanly under ASan and UBSan.
 - [x] Docs: README.md (keys, palette, modes, design, limits),
       THIRD-PARTY.md, the help page, and the launcher's
       `galley-browser.docs.md`; the version is shown in the app.
