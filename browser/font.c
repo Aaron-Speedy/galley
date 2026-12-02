@@ -331,14 +331,14 @@ static void web_load(gal_str fam, int32_t const *web, int nweb, int canfetch)
 {
     if (!canfetch) return;
     pthread_mutex_lock(&F_webload);
-    int32_t ids[64]; char const *urls[64]; int n = 0;
+    char const *urls[64]; int n = 0;
     font_lock();
     for (int i = 0; i < nweb && n < 64; i++) {
         gb_webface *w = &F_web[web[i]];
         if (w->state || (ptrdiff_t)strlen(w->family) != fam.len || strncasecmp(w->family, fam.data, (size_t)fam.len)) continue;
         int dup = 0;
         for (int k = 0; k < n; k++) dup |= !strcmp(urls[k], w->url);
-        if (!dup) { ids[n] = web[i]; urls[n] = w->url; n++; }
+        if (!dup) urls[n++] = w->url;
     }
     font_unlock();
     if (n) {
