@@ -27,7 +27,8 @@ The first release. Everything below is new.
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
   user-agent style sheet. Painting values are computed as data
-  (backgrounds and gradients, shadows, outlines, decorations, radii).
+  (backgrounds and gradients, masks, shadows, outlines, decorations,
+  radii, cursor).
 
 ### Layout
 - Block formatting with margin collapsing; inline formatting (line
@@ -43,8 +44,8 @@ The first release. Everything below is new.
   fetching, diagnostics, unwinding. Deterministic defaults (Ahem
   metrics).
 - Workers (`gal_threads`, `gal_hostthreads`): parallel sheet compiling,
-  level-by-level style resolution and batched text measurement, with
-  results identical whatever the thread count.
+  level-by-level style resolution, text processing and batched text
+  measurement, with results identical whatever the thread count.
 - Extensions: pseudo-classes, UA styles, units, typed custom properties,
   custom functions, custom at-rules, custom display types with a layout
   callback, computed-value hooks.
