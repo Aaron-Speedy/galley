@@ -118,6 +118,9 @@ The first release. Everything below is new.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
+- Absolutely positioned boxes: a block-level static position goes beside
+  floats (and at the right in rtl); an inline containing block (a
+  relative `<span>`) is found again for every absolute child.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

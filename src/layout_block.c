@@ -1653,6 +1653,18 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 
 // Lay out the children of block container b (block children, or inline
 // content). Returns the content height; sets the box's bottom strut.
+// The static position of a block-level absolutely positioned child at
+// its sy: the start of the band beside floats there, as in Chromium (the
+// right end in rtl: gal_labs_ puts the box's right edge there).
+static void gal_absbeside_(gal_L *L, gal_lc const *c, i32 ch, f32 cl, f32 cw)
+{
+    gal_lb *A = &L->X[ch];
+    b32 rtl = L->B[L->B[ch].parent].style->direction == GAL_DIRECTION_RTL;
+    f32 l = c->bx + cl, r = c->bx + cl + cw;
+    if (c->bfc && c->bfc->n) gal_band_(c->bfc, c->by + A->sy, c->by + A->sy + 0.001f, l, r, &l, &r);
+    A->sx = (rtl ? r : l) - c->bx;
+}
+
 static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 {
     gal_box *x = &L->B[b];
@@ -1673,7 +1685,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 seen = 0;
     f32 cursor = top;
     gal_strut pend = {0, 0};
-    i32 pendfloats[64], npf = 0;
+    i32 pendfloats[64], npf = 0, pendabs[64], npa = 0;
     f32 lastbase = -1;
     f32 cbh = c->cbh;
     // the content box height, for percentages of children
@@ -1685,6 +1697,10 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             L->X[ch].sx = cl;
             L->X[ch].sy = cursor + gal_sres_(pend);
             L->X[ch].srel = b;
+            // its static position goes beside floats (once the waiting
+            // ones are placed)
+            if (npf && npa < 64) pendabs[npa++] = ch;
+            else gal_absbeside_(L, c, ch, cl, cw);
             continue;
         }
         if (y->flags & GAL_BF_FLOAT) {
@@ -1738,6 +1754,8 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             f->y = oy - c->by + f->margin[0];
         }
         npf = 0;
+        for (i32 q = 0; q < npa; q++) gal_absbeside_(L, c, pendabs[q], cl, cw);
+        npa = 0;
         // clearance
         b32 cleared = 0;
         if (y->style->clear != GAL_CLEAR_NONE) {
@@ -1831,6 +1849,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         f->x = ox - c->bx + f->margin[3];
         f->y = oy - c->by + f->margin[0];
     }
+    for (i32 q = 0; q < npa; q++) gal_absbeside_(L, c, pendabs[q], cl, cw);
     X->lastbase = lastbase;
     b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
     gal_len const *mnh = &x->style->min_height;

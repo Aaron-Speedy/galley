@@ -282,8 +282,19 @@ static void gal_labs_(gal_L *L, i32 b)
         if (y->kind == GAL_BOX_INLINE) {
             // an inline containing block: the box around its first and last
             // fragments (enough for the common single-line case)
-            if (y->nfrags > 0) {
-                gal_frag *f0 = &L->fr[y->frag], *f1 = &L->fr[y->frag + y->nfrags - 1];
+            // (fragments are counted per box only when layout finishes:
+            // find its first and last current ones)
+            i32 k0 = -1, k1 = -1;
+            for (i32 f = 0; f < L->nfr; f++) {
+                if (L->fr[f].box != cb) continue;
+                i32 l = L->fr[f].line;
+                gal_box const *o = l >= 0 ? &L->B[L->ln[l].box] : 0;
+                if (!o || l < o->line || l >= o->line + o->nlines) continue;
+                if (k0 < 0) k0 = f;
+                k1 = f;
+            }
+            if (k0 >= 0) {
+                gal_frag *f0 = &L->fr[k0], *f1 = &L->fr[k1];
                 cbx = f0->x + y->border[3];
                 cby = f0->y + y->border[0];
                 cbw = f1->x + f1->w - f0->x - y->border[3] - y->border[1];
@@ -338,7 +349,13 @@ static void gal_labs_(gal_L *L, i32 b)
         } else w = gal_clampw_(L, b, w, cbw);
     }
     f32 xx;
-    if (la && ra) xx = sx + x->margin[3];
+    if (la && ra) {
+        // block flow records an rtl static position as the right edge
+        i32 p = x->parent;
+        b32 rtlblock = p >= 0 && X->srel == p && L->B[p].kind == GAL_BOX_BLOCK && !L->X[p].ifc &&
+                       L->B[p].style->direction == GAL_DIRECTION_RTL;
+        xx = rtlblock ? sx - w - x->margin[1] : sx + x->margin[3];
+    }
     else if (la) xx = cbw - right - x->margin[1] - w;
     else if (ra || (!mla && !mra)) xx = left + x->margin[3];
     else {
