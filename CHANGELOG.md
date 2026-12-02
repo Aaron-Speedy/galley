@@ -173,6 +173,10 @@ The first release. Everything below is new.
   tracks keep their base under a min-content constraint, collapsed
   auto-fit tracks drop their gutters, rtl grids mirror their columns,
   and align-self: baseline lines up items in a row.
+- `min-width: min-content` (and the other content keywords in
+  min-width and max-width) count in a box's intrinsic sizes: an auto
+  grid column holding a `width:160px; min-width:min-content` box
+  (timeanddate.com's ad column) is as wide as its content.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
