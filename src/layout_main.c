@@ -178,6 +178,9 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        // a height min- or max-height changed keeps its last child's bottom
+        // margin from collapsing through it (and that margin is dropped)
+        if (cbottom && h != auto_h) cbottom = 0;
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
