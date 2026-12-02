@@ -5,6 +5,7 @@
 static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
+static void gal_tablecollapse_(gal_L *L, i32 b);
 static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 
 // Lay out box b: its width (unless the caller set it), its content, its
@@ -505,7 +506,10 @@ static void gal_prepare_(gal_L *L)
     for (i32 b = 0; b < n; b++) {
         gal_box *x = &L->B[b];
         if (x->kind == GAL_BOX_BLOCK || x->kind == GAL_BOX_FLEX || x->kind == GAL_BOX_GRID || x->kind == GAL_BOX_CUSTOM) gal_fixkids_(L, b);
-        else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) gal_tablefix_(L, b);
+        else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) {
+            gal_tablefix_(L, b);
+            gal_tablecollapse_(L, b);
+        }
     }
     for (i32 b = 0; b < L->nb; b++) {
         gal_box *x = &L->B[b];

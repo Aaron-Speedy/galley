@@ -18804,6 +18804,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
+static void gal_tablecollapse_(gal_L *L, i32 b);
 static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 
 // Lay out box b: its width (unless the caller set it), its content, its
@@ -19304,7 +19305,10 @@ static void gal_prepare_(gal_L *L)
     for (i32 b = 0; b < n; b++) {
         gal_box *x = &L->B[b];
         if (x->kind == GAL_BOX_BLOCK || x->kind == GAL_BOX_FLEX || x->kind == GAL_BOX_GRID || x->kind == GAL_BOX_CUSTOM) gal_fixkids_(L, b);
-        else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) gal_tablefix_(L, b);
+        else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) {
+            gal_tablefix_(L, b);
+            gal_tablecollapse_(L, b);
+        }
     }
     for (i32 b = 0; b < L->nb; b++) {
         gal_box *x = &L->B[b];
@@ -21135,6 +21139,23 @@ static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     *maxc = mx < mn ? mn : mx;
 }
 
+// The height a box's content needs: its lines and in-flow children, plus
+// its bottom padding and border (what the box would be with height auto).
+static f32 gal_contentextent_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    f32 bot = x->border[0] + x->padding[0];
+    for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
+        if (L->ln[l].box == b && L->ln[l].y + L->ln[l].h > bot) bot = L->ln[l].y + L->ln[l].h;
+    }
+    for (i32 c = x->first; c >= 0; c = L->B[c].next) {
+        gal_box *y = &L->B[c];
+        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & (GAL_BF_ABS | GAL_BF_INLINE)) || y->kind == GAL_BOX_MARKER) continue;
+        if (y->y + y->h + y->margin[2] > bot) bot = y->y + y->h + y->margin[2];
+    }
+    return bot + x->padding[2] + x->border[2];
+}
+
 // Move the content of a box down by dy (cell vertical alignment).
 static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
 {
@@ -21293,7 +21314,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_tcell *tc = &G.cells[q];
         gal_box *cb = &L->B[tc->box];
         f32 h = rowy[tc->row + tc->rs] - G.vs - rowy[tc->row];
-        f32 ch = cb->h;
+        f32 ch = gal_contentextent_(L, tc->box);
         f32 dy = 0;
         switch (cb->style->vertical_align) {
         case GAL_VALIGN_MIDDLE: dy = (h - ch) / 2; break;
@@ -21360,6 +21381,75 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     if (nr) x->baseline = rowy[0] + rbase[0];
     L->X[b].lastbase = x->baseline;
     *contenth = y - (x->border[0] + x->padding[0]);
+}
+
+// The collapsing border model, resolved once before layout: every edge
+// between cells (and the table's outer edges) takes the widest of the
+// borders meeting there (ties and styles are not ranked further); each
+// cell then has half of each of its edges, and the table half of its
+// outer ones. Cells and the table get adjusted copies of their styles.
+static void gal_tablecollapse_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    if (x->style->border_collapse != GAL_BORDERCOLLAPSE_COLLAPSE) return;
+    gal_tgrid G;
+    gal_tablegrid_(L, b, &G);
+    i32 nr = G.nrows, nc = G.ncols;
+    if (!nr || !nc || (iz)nr * nc > 1 << 22) return;
+    // edge widths: horizontal edges (nr+1) x nc, vertical edges nr x (nc+1)
+    f32 *he = NEW(L->t, (iz)(nr + 1) * nc, f32), *ve = NEW(L->t, (iz)nr * (nc + 1), f32);
+    gal_cstyle const *ts = x->style;
+    for (i32 k = 0; k < nc; k++) {
+        if (ts->border_width[0] > he[k]) he[k] = ts->border_width[0];
+        if (ts->border_width[2] > he[(iz)nr * nc + k]) he[(iz)nr * nc + k] = ts->border_width[2];
+    }
+    for (i32 r = 0; r < nr; r++) {
+        if (ts->border_width[3] > ve[(iz)r * (nc + 1)]) ve[(iz)r * (nc + 1)] = ts->border_width[3];
+        if (ts->border_width[1] > ve[(iz)r * (nc + 1) + nc]) ve[(iz)r * (nc + 1) + nc] = ts->border_width[1];
+    }
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        gal_cstyle const *s = L->B[tc->box].style;
+        for (i32 k = tc->col; k < tc->col + tc->cs && k < nc; k++) {
+            f32 *t0 = &he[(iz)tc->row * nc + k], *t1 = &he[(iz)(tc->row + tc->rs) * nc + k];
+            if (s->border_width[0] > *t0) *t0 = s->border_width[0];
+            if (s->border_width[2] > *t1) *t1 = s->border_width[2];
+        }
+        for (i32 r = tc->row; r < tc->row + tc->rs && r < nr; r++) {
+            f32 *l0 = &ve[(iz)r * (nc + 1) + tc->col], *l1 = &ve[(iz)r * (nc + 1) + tc->col + tc->cs];
+            if (s->border_width[3] > *l0) *l0 = s->border_width[3];
+            if (s->border_width[1] > *l1) *l1 = s->border_width[1];
+        }
+    }
+    for (i32 q = 0; q < G.ncells; q++) {
+        gal_tcell *tc = &G.cells[q];
+        gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+        *s = *L->B[tc->box].style;
+        f32 top = 0, bot = 0, left = 0, right = 0;
+        for (i32 k = tc->col; k < tc->col + tc->cs && k < nc; k++) {
+            f32 a = he[(iz)tc->row * nc + k], c = he[(iz)(tc->row + tc->rs) * nc + k];
+            if (a > top) top = a;
+            if (c > bot) bot = c;
+        }
+        for (i32 r = tc->row; r < tc->row + tc->rs && r < nr; r++) {
+            f32 a = ve[(iz)r * (nc + 1) + tc->col], c = ve[(iz)r * (nc + 1) + tc->col + tc->cs];
+            if (a > left) left = a;
+            if (c > right) right = c;
+        }
+        s->border_width[0] = top / 2; s->border_width[2] = bot / 2;
+        s->border_width[3] = left / 2; s->border_width[1] = right / 2;
+        L->B[tc->box].style = s;
+    }
+    // the table: half its outer edges (the first row's and column's)
+    gal_cstyle *t2 = NEW(L->t, 1, gal_cstyle);
+    *t2 = *ts;
+    t2->border_width[0] = he[0] / 2;
+    t2->border_width[2] = he[(iz)nr * nc] / 2;
+    t2->border_width[3] = ve[0] / 2;
+    t2->border_width[1] = ve[nc] / 2;
+    t2->padding[0].px = t2->padding[1].px = t2->padding[2].px = t2->padding[3].px = 0;
+    t2->padding[0].pct = t2->padding[1].pct = t2->padding[2].pct = t2->padding[3].pct = 0;
+    x->style = t2;
 }
 // ----------------------------------------------------------------------
 // The hosted layer: malloc, files, pthreads
