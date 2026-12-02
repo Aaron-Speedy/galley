@@ -16243,6 +16243,7 @@ typedef struct { f32 pos, neg; } gal_strut;
 // Layout scratch per box.
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
+    f32 cminc;               // min-content of the content alone (ignoring width)
     u8  hasintr;
     u8  ifc;                 // a block container with inline content
     u8  replaced;
@@ -18588,6 +18589,7 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             }
         }
     }
+    X->cminc = mn + pb;
     // a definite width is the intrinsic size
     gal_len const *w = &s->width;
     if (w->kind == GAL_L_LEN && !w->haspct) {
@@ -19053,6 +19055,38 @@ static void gal_reloffset_(gal_L *L, i32 b)
 // Make every position absolute (page coordinates), in tree order.
 static void gal_finish_(gal_L *L)
 {
+    // drop lines (and their runs and fragments) left by earlier layouts of
+    // boxes laid out again (flex and grid measure, then lay out)
+    {
+        i32 *map = NEW(L->t, L->nln + 1, i32), k = 0;
+        for (i32 l = 0; l < L->nln; l++) {
+            gal_box *o = &L->B[L->ln[l].box];
+            b32 keep = l >= o->line && l < o->line + o->nlines;
+            map[l] = keep ? k : -1;
+            if (keep) L->ln[k++] = L->ln[l];
+        }
+        for (i32 b = 0; b < L->nb; b++) {
+            gal_box *o = &L->B[b];
+            if (o->nlines > 0) o->line = map[o->line];
+        }
+        L->nln = k;
+        k = 0;
+        for (i32 r = 0; r < L->nrn; r++) {
+            i32 l = L->rn[r].line;
+            if (l < 0 || map[l] < 0) continue;
+            L->rn[k] = L->rn[r];
+            L->rn[k++].line = map[l];
+        }
+        L->nrn = k;
+        k = 0;
+        for (i32 f = 0; f < L->nfr; f++) {
+            i32 l = L->fr[f].line;
+            if (l < 0 || map[l] < 0) continue;
+            L->fr[k] = L->fr[f];
+            L->fr[k++].line = map[l];
+        }
+        L->nfr = k;
+    }
     // fragments per inline box, runs per text box
     for (i32 f = 0; f < L->nfr; f++) {
         gal_box *y = &L->B[L->fr[f].box];
@@ -19732,7 +19766,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 a, cc;
                 gal_intrinsic_(L, f->box, &a, &cc);
-                content = a;
+                content = L->X[f->box].cminc;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);

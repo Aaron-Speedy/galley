@@ -162,7 +162,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (row) {
                 f32 a, cc;
                 gal_intrinsic_(L, f->box, &a, &cc);
-                content = a;
+                content = L->X[f->box].cminc;
                 if (L->X[f->box].replaced) {
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);

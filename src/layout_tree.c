@@ -25,6 +25,7 @@ typedef struct { f32 pos, neg; } gal_strut;
 // Layout scratch per box.
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
+    f32 cminc;               // min-content of the content alone (ignoring width)
     u8  hasintr;
     u8  ifc;                 // a block container with inline content
     u8  replaced;
