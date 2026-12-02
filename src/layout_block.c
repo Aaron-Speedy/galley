@@ -1731,6 +1731,25 @@ static void gal_absbeside_(gal_L *L, gal_lc const *c, i32 ch, f32 cl, f32 cw)
     A->sx = (rtl ? r : l) - c->bx;
 }
 
+// A fieldset's rendered legend: its first in-flow child, when that is a
+// <legend> (-1: none).
+static i32 gal_fieldsetlegend_(gal_L *L, i32 b)
+{
+    gal_box const *x = &L->B[b];
+    if (x->flags & GAL_BF_ANON) return -1;
+    gal_node const *n = &L->d->nodes[x->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML || n->name != GAL_A_fieldset) return -1;
+    for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
+        gal_box const *y = &L->B[ch];
+        if (y->kind == GAL_BOX_MARKER || (y->flags & GAL_BF_ABS)) continue;
+        gal_node const *m = &L->d->nodes[y->node];
+        if ((y->flags & (GAL_BF_ANON | GAL_BF_FLOAT)) || m->type != GAL_ELEMENT || m->ns != GAL_NS_HTML ||
+            m->name != GAL_A_legend || y->kind != GAL_BOX_BLOCK) return -1;
+        return ch;
+    }
+    return -1;
+}
+
 static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 {
     gal_box *x = &L->B[b];
@@ -1750,6 +1769,27 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 collapsetop = !bfc && !x->border[0] && !x->padding[0];
     b32 seen = 0;
     f32 cursor = top;
+    // a fieldset's first legend sits in its top border, shrink-to-fit at
+    // the start of the padding box; the content goes below it
+    i32 legend = gal_fieldsetlegend_(L, b);
+    if (legend >= 0) {
+        gal_box *y = &L->B[legend];
+        gal_shrinkwidth_(L, legend, cw, cw);
+        y = &L->B[legend];
+        gal_lc lc;
+        gal_zero_(&lc, (iz)sizeof(lc));
+        lc.cbw = cw;
+        lc.cbh = -1;
+        lc.bfc = c->bfc;
+        y->x = cl + y->margin[3];
+        gal_lbox_(L, legend, &lc);
+        y = &L->B[legend];
+        f32 mh = y->margin[0] + y->h + y->margin[2];
+        f32 bt = x->border[0];
+        y->y = (mh > bt ? 0 : (bt - mh) / 2) + y->margin[0];
+        if (mh > bt) cursor += mh - bt;
+        collapsetop = 0;
+    }
     gal_strut pend = {0, 0};
     i32 pendfloats[64], npf = 0, pendabs[64], npa = 0;
     f32 lastbase = -1;
@@ -1758,7 +1798,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     f32 ccbh = gal_childcbh_(L, b, cbh);
     for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
         gal_box *y = &L->B[ch];
-        if (y->kind == GAL_BOX_MARKER) continue;
+        if (y->kind == GAL_BOX_MARKER || ch == legend) continue;
         if (y->flags & GAL_BF_ABS) {
             L->X[ch].sx = cl;
             L->X[ch].sy = cursor + gal_sres_(pend);

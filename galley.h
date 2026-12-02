@@ -18025,6 +18025,15 @@ static char const *const gal_uacss_[] = {
     "select { background-color: Field; color: FieldText }\n"
     "textarea { background-color: Field; color: FieldText }\n"
     "input[type=checkbox i], input[type=radio i] { margin: 3px 3px 3px 4px; padding: 0; border: 0 }\n"
+    "input[type=radio i] { margin: 3px 3px 0 5px }\n"
+    "input[type=range i] { margin: 2px; padding: 0; border: 0; background-color: transparent }\n"
+    "input[type=color i] { width: 50px; height: 27px; padding: 1px 2px; border: 1px solid ButtonBorder;"
+    " background-color: ButtonFace }\n"
+    "input[type=file i] { padding: 0; border: 0; background-color: transparent }\n"
+    "select:is([multiple], [size]):not([size='0'], [size='1']) { vertical-align: text-bottom }\n"
+    // Chromium sizes these by their border box
+    "button, input:is([type=submit i], [type=reset i], [type=button i], [type=search i], [type=checkbox i],"
+    " [type=radio i], [type=color i], [type=range i], [type=file i]), select { box-sizing: border-box }\n"
     "select { border: 1px solid }\n"
     "textarea { padding: 2px; border: 1px solid }\n"
     "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
@@ -21735,8 +21744,13 @@ static void gal_replacedsize_(gal_L *L, i32 b)
         else if (a == GAL_A_meter) { w = 80; h = 16; }
         else if (a == GAL_A_progress) { w = 160; h = 16; }
         else if (a == GAL_A_select) {
-            // the widest option's text, and room for the arrow
+            // the widest option's text, and room for the arrow (a list box:
+            // the option's padding, no arrow)
+            i32 size = gal_posattr_(d, node, GAL_A_size, 0);
+            b32 multi = gal_attr_get(d, node, GAL_A_multiple).data != 0;
+            b32 listbox = multi || size > 1;
             f32 mx = 0;
+            i32 nopt = 0;
             for (i32 o = d->nodes[node].first; o; o = d->nodes[o].next) {
                 gal_node const *on = &d->nodes[o];
                 if (on->type != GAL_ELEMENT) continue;
@@ -21746,15 +21760,35 @@ static void gal_replacedsize_(gal_L *L, i32 b)
                     if (d->nodes[q].type != GAL_ELEMENT || d->nodes[q].name != GAL_A_option) { if (q == hi) break; continue; }
                     f32 tw = gal_ctltextw_(L, x, gal_ctltext_(L, q, GAL_A_label));
                     if (tw > mx) mx = tw;
+                    nopt++;
                     if (q == hi) break;
                 }
             }
             w = (f32)gal_ceil_(mx) + 20;
             h = lh + 2;
             L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
+            if (listbox) {
+                // rows of options (padding 0 2px 1px, at least 1.2em high);
+                // 4 rows when multiple without a size (Chromium)
+                (void)nopt;
+                i32 rows = size > 1 ? size : 4;
+                f32 rowh = lh > 1.2f * fs ? lh : 1.2f * fs;
+                w = mx + 4;
+                h = (rowh + 1) * (f32)rows;
+                L->X[b].ctlbase = -1;
+            }
         } else {
             gal_str ty = gal_attr_get(d, node, GAL_A_type);
             if (gal_strieq_(ty, S("checkbox")) || gal_strieq_(ty, S("radio"))) { w = 13; h = 13; L->X[b].ctlbase = -2; }
+            // (Chromium's sizes; baselines as measured with Ahem)
+            else if (gal_strieq_(ty, S("range"))) { w = 129; h = 16; L->X[b].ctlbase = -2; }
+            else if (gal_strieq_(ty, S("color"))) { w = 44; h = 23; L->X[b].ctlbase = -3; }
+            else if (gal_strieq_(ty, S("file"))) {
+                // a button and its label: 34 average characters wide
+                w = (f32)gal_ceil_((fm.zero > 0 ? fm.zero : avg) * 34);
+                h = lh + 7;
+                L->X[b].ctlbase = fm.ascent + fm.linegap / 2 + 0.5f;
+            }
             else if (gal_strieq_(ty, S("submit")) || gal_strieq_(ty, S("reset")) || gal_strieq_(ty, S("button"))) {
                 // a push button: its value (or the default label)
                 gal_str v = gal_attr_get(d, node, GAL_A_value);
@@ -21770,6 +21804,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
                 L->X[b].ctlbase = fm.ascent + fm.linegap / 2;
             }
         }
+        ratio = 0;   // (no natural ratio: a set width leaves the height alone)
     } else if (a == GAL_A_audio) {
         w = 300; h = 54;
     } else {
@@ -24393,6 +24428,25 @@ static void gal_absbeside_(gal_L *L, gal_lc const *c, i32 ch, f32 cl, f32 cw)
     A->sx = (rtl ? r : l) - c->bx;
 }
 
+// A fieldset's rendered legend: its first in-flow child, when that is a
+// <legend> (-1: none).
+static i32 gal_fieldsetlegend_(gal_L *L, i32 b)
+{
+    gal_box const *x = &L->B[b];
+    if (x->flags & GAL_BF_ANON) return -1;
+    gal_node const *n = &L->d->nodes[x->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML || n->name != GAL_A_fieldset) return -1;
+    for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
+        gal_box const *y = &L->B[ch];
+        if (y->kind == GAL_BOX_MARKER || (y->flags & GAL_BF_ABS)) continue;
+        gal_node const *m = &L->d->nodes[y->node];
+        if ((y->flags & (GAL_BF_ANON | GAL_BF_FLOAT)) || m->type != GAL_ELEMENT || m->ns != GAL_NS_HTML ||
+            m->name != GAL_A_legend || y->kind != GAL_BOX_BLOCK) return -1;
+        return ch;
+    }
+    return -1;
+}
+
 static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
 {
     gal_box *x = &L->B[b];
@@ -24412,6 +24466,27 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 collapsetop = !bfc && !x->border[0] && !x->padding[0];
     b32 seen = 0;
     f32 cursor = top;
+    // a fieldset's first legend sits in its top border, shrink-to-fit at
+    // the start of the padding box; the content goes below it
+    i32 legend = gal_fieldsetlegend_(L, b);
+    if (legend >= 0) {
+        gal_box *y = &L->B[legend];
+        gal_shrinkwidth_(L, legend, cw, cw);
+        y = &L->B[legend];
+        gal_lc lc;
+        gal_zero_(&lc, (iz)sizeof(lc));
+        lc.cbw = cw;
+        lc.cbh = -1;
+        lc.bfc = c->bfc;
+        y->x = cl + y->margin[3];
+        gal_lbox_(L, legend, &lc);
+        y = &L->B[legend];
+        f32 mh = y->margin[0] + y->h + y->margin[2];
+        f32 bt = x->border[0];
+        y->y = (mh > bt ? 0 : (bt - mh) / 2) + y->margin[0];
+        if (mh > bt) cursor += mh - bt;
+        collapsetop = 0;
+    }
     gal_strut pend = {0, 0};
     i32 pendfloats[64], npf = 0, pendabs[64], npa = 0;
     f32 lastbase = -1;
@@ -24420,7 +24495,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     f32 ccbh = gal_childcbh_(L, b, cbh);
     for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
         gal_box *y = &L->B[ch];
-        if (y->kind == GAL_BOX_MARKER) continue;
+        if (y->kind == GAL_BOX_MARKER || ch == legend) continue;
         if (y->flags & GAL_BF_ABS) {
             L->X[ch].sx = cl;
             L->X[ch].sy = cursor + gal_sres_(pend);
@@ -25131,6 +25206,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         x->h = h;
         x->baseline = -1;
         if (X->ctlbase == -2) x->baseline = h;
+        else if (X->ctlbase == -3) x->baseline = h - 6;   // (a color well: its swatch's bottom)
         else if (X->ctlbase >= 0) {
             // a form control's text baseline, its line centred in the content box
             f32 ch = h - gal_pbv_(x);
