@@ -51,10 +51,10 @@ static void rowlayout(void *ctx, gal_lctx *L, int32_t box, float availw, float a
 {
     (void)ctx; (void)availh;
     float x = 0, hh = 0;
-    for (int32_t c = gal_child_first(L, box); c >= 0; c = gal_child_next(L, c)) {
+    for (int32_t c = gal_lctx_first(L, box); c >= 0; c = gal_lctx_next(L, c)) {
         float cw, ch;
-        gal_layout_child(L, c, availw / 2, -1, &cw, &ch);
-        gal_place_child(L, c, x, 0);
+        gal_lctx_layout(L, c, availw / 2, -1, &cw, &ch);
+        gal_lctx_place(L, c, x, 0);
         x += cw;
         if (ch > hh) hh = ch;
     }

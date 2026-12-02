@@ -47,7 +47,26 @@ line, with the source offsets and the text as rendered). Queries:
 (computed values as CSS), `gal_dump_layout`.
 
 The comment at the top of `galley.h` describes the design; each section
-of the header documents its part of the API.
+of the header documents its part of the API. GUIDE.md explains the host
+callbacks, threads, extensions, limits and the security stance;
+CHANGELOG.md lists changes.
+
+## Compatibility
+
+Galley follows semantic versioning (`GALLEY_VERSION_MAJOR`, `_MINOR`,
+`_PATCH`). From 1.0.0 on, within a major version:
+
+- every public function, type, enum value and macro keeps its name,
+  meaning and signature; new ones may be added;
+- public structs (`gal_box`, `gal_cstyle`, `gal_host` and the rest) may
+  gain fields at their end; existing fields keep their names, types and
+  meaning, so code that reads fields and zero-initializes the structs it
+  fills keeps working (recompile against a new header);
+- results may change where they get closer to the specifications and to
+  browsers (layout positions, which properties are supported);
+- limits (the `GAL_MAX_` macros) may be raised, never lowered;
+- names ending in `_` and everything in the implementation section are
+  internal and may change at any time.
 
 ## The core and the host
 
@@ -97,7 +116,7 @@ a table in the context:
 - `gal_ext_function`: `--name(args)` functions substituted like `var()`.
 - `gal_ext_atrule`: custom at-rules, given their tokens.
 - `gal_ext_display`: `display: --name` with a layout callback, which
-  lays out children through `gal_layout_child` and `gal_place_child`.
+  lays out children through `gal_lctx_layout` and `gal_lctx_place`.
 - `gal_ext_computed`: a hook to observe or change computed values.
 
 ## Limits

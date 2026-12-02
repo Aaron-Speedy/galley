@@ -21,8 +21,10 @@ static char dump[1 << 16];
 int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
 {
     gal_str in = {(char const *)data, (ptrdiff_t)size};
+    static gal_arena ca;
+    static gal_ctx *cx;
+    if (!cx) { ca = gal_newarena(1 << 20); cx = gal_new(&ca, 0); }
     gal_arena a = gal_newarena(1 << 16);
-    gal_ctx *cx = gal_new(&a, 0);
     gal_ctoks *ts = gal_css_tokenize(cx, &a, in, size & 1);
     if (!ts) abort();
     for (int what = GAL_CP_STYLESHEET; what <= GAL_CP_DECL; what++) {

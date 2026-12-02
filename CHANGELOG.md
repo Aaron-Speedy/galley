@@ -1,0 +1,50 @@
+# Changelog
+
+All notable changes to Galley. Versions follow semantic versioning: see
+"Compatibility" in README.md.
+
+## Unreleased (towards 1.0.0)
+
+The first release. Everything below is new.
+
+### HTML
+- The WHATWG tokenizer and tree construction: every state and insertion
+  mode, error recovery (implicit tags, the adoption agency, foster
+  parenting, active formatting elements), templates, foreign content
+  (SVG, MathML), fragments, quirks modes, the scripting flag.
+- `gal_parse`, `gal_parse_ex`, `gal_dump_tree`, `gal_attr_get`,
+  `gal_doctype_public`/`_system`, `gal_html_tokens`.
+
+### CSS
+- Syntax Level 3: tokenizer and parser entry points (`gal_css_tokenize`,
+  `gal_css_parse`, `gal_css_anb`).
+- Selectors Level 4 with `:is`, `:where`, `:not`, `:has`, `nth-*` with
+  `of S`, attribute operators and flags, form and structural states.
+- The cascade: origins, `!important`, cascade layers, `revert`, style
+  attributes, presentational hints, CSS Nesting, `@media` (levels 3 and
+  4, ranges), `@supports`, `@import`, `<link>`, `@property`.
+- Values and Units 4 (`calc()` and every math function, with type
+  checking), Color 4 and 5, custom properties and `var()`.
+- About 140 longhands and 45 shorthands; computed values with the HTML
+  user-agent style sheet. Painting values are computed as data
+  (backgrounds and gradients, shadows, outlines, decorations, radii).
+
+### Layout
+- Block formatting with margin collapsing; inline formatting (line
+  breaking through the host, white space, alignment, vertical-align);
+  floats and clear; relative, absolute and fixed positioning; flexbox;
+  grid; tables (automatic and fixed layout, collapsing borders);
+  replaced elements; list markers, counters and generated content.
+- Output as flat arrays of boxes, line boxes, inline fragments and text
+  runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
+
+### Host, threads, extensions
+- `gal_host`: measurement, metrics, fonts, line breaking, images,
+  fetching, diagnostics, unwinding. Deterministic defaults (Ahem
+  metrics).
+- Workers (`gal_threads`, `gal_hostthreads`): parallel sheet compiling,
+  level-by-level style resolution and batched text measurement, with
+  results identical whatever the thread count.
+- Extensions: pseudo-classes, UA styles, units, typed custom properties,
+  custom functions, custom at-rules, custom display types with a layout
+  callback, computed-value hooks.

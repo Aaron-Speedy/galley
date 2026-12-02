@@ -1,0 +1,14 @@
+block 53 209
+flex 51 280
+float 37 168
+generated 13 62
+grid 41 244
+inline 50 194
+position 36 155
+table 11 86
+ua 12 62
+wpt/css2 5 53
+wpt/flexbox 5 482
+wpt/grid 22 1433
+wpt/sizing 1 199
+total 337 3627

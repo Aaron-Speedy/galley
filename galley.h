@@ -1535,30 +1535,30 @@ int32_t gal_hit(gal_doc *, float x, float y);
 // length needed (the text is cut at cap).
 ptrdiff_t gal_dump_layout(gal_doc *, char *buf, ptrdiff_t cap);
 
-// For custom display types (gal_ext_display): lay out a child box of the
-// custom container with the given available inline size (and definite
-// block size, or a negative number), returning its margin box size;
-// then place it with gal_place_child at a position relative to the
-// container's content box.
+// Custom display types. "display: <name>" (an identifier registered with
+// gal_ext_display; names like --masonry keep clear of future CSS) lays a
+// box's children out with the registered function. The box is block-level
+// and establishes a formatting context. Box numbers here are the layout's
+// own: use them only inside the callback, through the gal_lctx_ functions.
 typedef struct gal_lctx gal_lctx;
-void gal_layout_child(gal_lctx *, int32_t box, float availw, float availh, float *w, float *h);
-void gal_place_child(gal_lctx *, int32_t box, float x, float y);
-// The children of a box during layout (-1 at the end), and a box's style.
-int32_t gal_child_first(gal_lctx *, int32_t box);
-int32_t gal_child_next(gal_lctx *, int32_t box);
-gal_cstyle const *gal_lbox_style(gal_lctx *, int32_t box);
 
-// A custom display type's layout: lay out the children of box within the
-// available inline size and store the content size in *w and *h. availh
-// is the definite block size, or a negative number when it is not known.
-// Children are the box's children in doc->boxes.
+// The callback: lay out the children of box within the available inline
+// size availw (availh: the definite block size, or negative when it is
+// not known) and store the content box size in *w and *h.
 typedef void (*gal_layoutfn)(void *ctx, gal_lctx *, int32_t box,
                              float availw, float availh, float *w, float *h);
-
-// A custom display type: "display: <name>" (an identifier; names like
-// --masonry keep clear of future CSS) lays the box's children out with
-// fn. The box is block-level and establishes a formatting context.
 int32_t gal_ext_display(gal_ctx *, gal_str name, gal_layoutfn fn, void *ctx);
+
+// Walk a box's children (-1 after the last), and read a box's style.
+int32_t gal_lctx_first(gal_lctx *, int32_t box);
+int32_t gal_lctx_next(gal_lctx *, int32_t child);
+gal_cstyle const *gal_lctx_style(gal_lctx *, int32_t box);
+// Lay out a child for an available inline size (and a definite block
+// size, or negative), returning its margin box size in *w and *h; then
+// place it at (x, y), its margin box relative to the container's content
+// box.
+void gal_lctx_layout(gal_lctx *, int32_t child, float availw, float availh, float *w, float *h);
+void gal_lctx_place(gal_lctx *, int32_t child, float x, float y);
 #ifdef GALLEY_HOSTED
 // A growable arena backed by malloc, with blocks of at least blocksize.
 // Free it with gal_freechain.
@@ -21299,7 +21299,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
 
 // ---- custom display types ----
 
-void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
+void gal_lctx_layout(gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
 {
     if (!L || box < 0 || box >= L->nb) return;
     gal_lc c;
@@ -21312,7 +21312,7 @@ void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, floa
     if (h) *h = x->margin[0] + x->h + x->margin[2];
 }
 
-int32_t gal_child_first(gal_lctx *L, int32_t box)
+int32_t gal_lctx_first(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return -1;
     i32 c = L->B[box].first;
@@ -21320,7 +21320,7 @@ int32_t gal_child_first(gal_lctx *L, int32_t box)
     return c;
 }
 
-int32_t gal_child_next(gal_lctx *L, int32_t box)
+int32_t gal_lctx_next(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return -1;
     i32 c = L->B[box].next;
@@ -21328,13 +21328,13 @@ int32_t gal_child_next(gal_lctx *L, int32_t box)
     return c;
 }
 
-gal_cstyle const *gal_lbox_style(gal_lctx *L, int32_t box)
+gal_cstyle const *gal_lctx_style(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return 0;
     return L->B[box].style;
 }
 
-void gal_place_child(gal_lctx *L, int32_t box, float x, float y)
+void gal_lctx_place(gal_lctx *L, int32_t box, float x, float y)
 {
     if (!L || box < 0 || box >= L->nb) return;
     gal_box *b = &L->B[box], *p = b->parent >= 0 ? &L->B[b->parent] : 0;

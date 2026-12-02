@@ -41,12 +41,25 @@ static int32_t fetch(void *ctx, gal_str base, gal_str url, gal_arena *a, gal_str
 
 static char dump[1 << 16];
 
+// One context for the process (contexts are read-only once made); each
+// input gets fresh documents in fresh arenas.
+static gal_ctx *context(void)
+{
+    static gal_arena ca;
+    static gal_ctx *cx;
+    if (!cx) {
+        gal_host h;
+        memset(&h, 0, sizeof h);
+        h.fetch = fetch;
+        ca = gal_newarena(1 << 20);
+        cx = gal_new(&ca, &h);
+    }
+    return cx;
+}
+
 static int run(gal_arena *a, gal_str in, int mediabyte, int *failed)
 {
-    gal_host h;
-    memset(&h, 0, sizeof h);
-    h.fetch = fetch;
-    gal_ctx *cx = gal_new(a, &h);
+    gal_ctx *cx = context();
     if (!cx) { *failed = 1; return 0; }
     gal_doc *d = gal_parse(cx, a, in);
     if (!d) { *failed = 1; return 0; }

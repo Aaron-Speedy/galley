@@ -830,7 +830,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
 
 // ---- custom display types ----
 
-void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
+void gal_lctx_layout(gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
 {
     if (!L || box < 0 || box >= L->nb) return;
     gal_lc c;
@@ -843,7 +843,7 @@ void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, floa
     if (h) *h = x->margin[0] + x->h + x->margin[2];
 }
 
-int32_t gal_child_first(gal_lctx *L, int32_t box)
+int32_t gal_lctx_first(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return -1;
     i32 c = L->B[box].first;
@@ -851,7 +851,7 @@ int32_t gal_child_first(gal_lctx *L, int32_t box)
     return c;
 }
 
-int32_t gal_child_next(gal_lctx *L, int32_t box)
+int32_t gal_lctx_next(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return -1;
     i32 c = L->B[box].next;
@@ -859,13 +859,13 @@ int32_t gal_child_next(gal_lctx *L, int32_t box)
     return c;
 }
 
-gal_cstyle const *gal_lbox_style(gal_lctx *L, int32_t box)
+gal_cstyle const *gal_lctx_style(gal_lctx *L, int32_t box)
 {
     if (!L || box < 0 || box >= L->nb) return 0;
     return L->B[box].style;
 }
 
-void gal_place_child(gal_lctx *L, int32_t box, float x, float y)
+void gal_lctx_place(gal_lctx *L, int32_t box, float x, float y)
 {
     if (!L || box < 0 || box >= L->nb) return;
     gal_box *b = &L->B[box], *p = b->parent >= 0 ? &L->B[b->parent] : 0;
