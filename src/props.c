@@ -1012,7 +1012,9 @@ static b32 gal_ptracks_(gal_vp *p, b32 autotracks, gal_sval *out)
                 if (!gal_vpeek_(&q)) break;
                 gal_strack tr;
                 if (!gal_ptracksize_(&q, 0, &tr)) return 0;
-                if (autorep && tr.max.kind == GAL_V_KW && tr.max.kw == GAL_L_FR) return 0;
+                // auto repeats need fixed sizes: a fixed minimum or maximum
+                if (autorep && !(tr.min.kind == GAL_V_LEN || tr.min.kind == GAL_V_CALC ||
+                                 tr.max.kind == GAL_V_LEN || tr.max.kind == GAL_V_CALC)) return 0;
                 if (T->n >= GAL_MAX_TRACKS) return 0;
                 *PUSH(p->t, T->t, T->n, cap) = tr;
             }

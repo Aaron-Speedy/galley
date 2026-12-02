@@ -15,6 +15,7 @@ typedef struct {
     u8 flex;              // max is fr
     f32 fr;
     u8 autostretch;       // max is auto (stretched by normal alignment)
+    u8 pad0;              // collapsed (auto-fit): gaps around it collapse too
 } gal_gtrack;
 
 // A line name's numbers in one axis: the explicit lines with that name
@@ -203,7 +204,16 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
         i32 sp = rows ? it[q].r1 - it[q].r0 : it[q].c1 - it[q].c0;
         if (sp > maxspan) maxspan = sp;
     }
+    f32 *b0 = NEW(L->t, nt + 1, f32), *l0 = NEW(L->t, nt + 1, f32);
     for (i32 span = 1; span <= maxspan && span <= GAL_MAX_TRACKS; span++) {
+        // items of one span size see the sizes from before the group, and
+        // each track takes the largest increase planned for it
+        b32 anyspan = 0;
+        for (i32 q = 0; q < ni && !anyspan; q++) anyspan = (rows ? it[q].r1 - it[q].r0 : it[q].c1 - it[q].c0) == span;
+        if (!anyspan) continue;
+        for (i32 k = 0; k < nt; k++) { b0[k] = tr[k].base; l0[k] = tr[k].limit; }
+        f32 *pb = NEW(L->t, nt + 1, f32), *pl = NEW(L->t, nt + 1, f32);
+        for (i32 k = 0; k < nt; k++) { pb[k] = b0[k]; pl[k] = l0[k]; }
         for (i32 q = 0; q < ni; q++) {
             gal_gitem *g = &it[q];
             i32 a = rows ? g->r0 : g->c0, e = rows ? g->r1 : g->c1;
@@ -234,6 +244,9 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
                 have += tr[k].base;
                 if (tr[k].min.kind != GAL_L_LEN) nint++;
             }
+            for (i32 k = a; k < e; k++) { tr[k].base = b0[k]; tr[k].limit = l0[k]; }
+            have = 0;
+            for (i32 k = a; k < e; k++) have += tr[k].base;
             if (needmin > have && nint) {
                 f32 each = (needmin - have) / (f32)nint;
                 for (i32 k = a; k < e; k++) if (tr[k].min.kind != GAL_L_LEN) tr[k].base += each;
@@ -254,13 +267,18 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
                     f32 cur = t->limit >= 0 ? t->limit : 0;
                     f32 v = (t->max.kind == GAL_L_MIN_CONTENT ? (needmin > lim ? cur + (needmin - lim) / (f32)nimax : cur) : cur + each);
                     if (t->max.kind == GAL_L_FIT_CONTENT && t->max.hasarg) {
-                        f32 cap = gal_lenpx_(&t->max, avail);
+                        f32 cap = gal_len_resolve(&t->max, avail > 0 ? avail : 0, 0);
                         if (v > cap) v = cap;
                     }
                     t->limit = v;
                 }
             }
+            for (i32 k = a; k < e; k++) {
+                if (tr[k].base > pb[k]) pb[k] = tr[k].base;
+                if (tr[k].limit > pl[k]) pl[k] = tr[k].limit;
+            }
         }
+        for (i32 k = 0; k < nt; k++) { tr[k].base = pb[k]; tr[k].limit = pl[k]; }
     }
     for (i32 k = 0; k < nt; k++) {
         gal_gtrack *t = &tr[k];
@@ -456,22 +474,24 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     for (i32 pass = 0; pass < 3; pass++) {
         for (i32 q = 0; q < n; q++) {
             b32 majauto = colflow ? ca[q] : ra[q], minauto = colflow ? ra[q] : ca[q];
+            // 0: both definite; 1: locked to a major track (row, for row
+            // flow); 2: auto major (the cursor), definite or auto minor
             if (pass == 0) {
                 if (majauto || minauto) continue;
-                // mark occupied
             } else if (pass == 1) {
-                if (!(majauto && !minauto)) continue;
+                if (!(!majauto && minauto)) continue;
             } else {
-                if (!minauto) continue;
+                if (!majauto) continue;
             }
             i32 *m0, *m1, *n0, *n1;
             gal_gitem *g = &it[q];
             if (colflow) { m0 = &g->c0; m1 = &g->c1; n0 = &g->r0; n1 = &g->r1; }
             else { m0 = &g->r0; m1 = &g->r1; n0 = &g->c0; n1 = &g->c1; }
-            if (pass == 1) {
+            if (pass == 2 && !minauto) {
                 // the minor axis is definite: find the first major position
                 i32 a = colflow ? rs[q] - minr : cs[q] - minc, e = colflow ? re[q] - minr : ce[q] - minc;
                 i32 span = colflow ? cspan[q] : rspan[q];
+                if (!dense && a < cur_minor) cur_major++;
                 i32 start = dense ? 0 : cur_major;
                 i32 p = start;
                 for (; p + span <= cap; p++) {
@@ -482,8 +502,8 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
                 }
                 if (p + span > cap) p = cap - span;
                 *m0 = p; *m1 = p + span; *n0 = a; *n1 = e;
-                if (!dense) cur_major = p;
-            } else if (pass == 2) {
+                if (!dense) { cur_major = p; cur_minor = e; }
+            } else if (pass == 1 || pass == 2) {
                 i32 mspan = colflow ? cspan[q] : rspan[q], nspan = colflow ? rspan[q] : cspan[q];
                 b32 majdef = !majauto;
                 if (nspan > fixed) nspan = fixed;
@@ -556,6 +576,23 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
             if (ac->n) t = ac->t[ai]; else { gal_zero_(&t, (iz)sizeof(t)); t.min.kind = t.max.kind = GAL_L_AUTO; }
         }
         C[k].min = t.min; C[k].max = t.max;
+    }
+    // auto-fit: repeated tracks with no item collapse to nothing
+    for (i32 ax = 0; ax < 2; ax++) {
+        gal_tracks const *T = ax ? &s->grid_template_rows : &s->grid_template_columns;
+        if (T->rep < 0 || T->autorep != 2) continue;
+        i32 reps = ax ? rrep : crep, off = ax ? roff : coff, nt = ax ? nrows : ncols;
+        gal_gtrack *TT = ax ? R : C;
+        i32 r0 = T->rep + off, r1 = r0 + reps * T->nrep;
+        for (i32 k = r0; k < r1 && k < nt; k++) {
+            b32 used = 0;
+            for (i32 q = 0; q < n && !used; q++) used = ax ? (it[q].r0 <= k && k < it[q].r1) : (it[q].c0 <= k && k < it[q].c1);
+            if (used) continue;
+            gal_zero_(&TT[k].min, (iz)sizeof(gal_len));
+            gal_zero_(&TT[k].max, (iz)sizeof(gal_len));
+            TT[k].min.kind = TT[k].max.kind = GAL_L_LEN;
+            TT[k].pad0 = 1;   // collapsed: no gaps around it
+        }
     }
     G->it = it; G->ni = n;
     G->rows = R; G->nr = nrows;
