@@ -221,7 +221,8 @@ static void after_layout(gb_page *p)
         gal_cstyle const *s = x->style;
         int32_t par = x->parent;
         float *c = p->clip[b];
-        int isfixed = s && x->kind != GAL_BOX_TEXT && !(x->flags & GAL_BF_ANON) && s->position == GAL_POSITION_FIXED;
+        int own = x->kind != GAL_BOX_TEXT && x->kind != GAL_BOX_MARKER && (!(x->flags & GAL_BF_ANON) || x->pseudo);
+        int isfixed = s && own && s->position == GAL_POSITION_FIXED;
         p->fixed[b] = (uint8_t)(isfixed || (par >= 0 && p->fixed[par]));
         c[0] = c[1] = -1e30f; c[2] = c[3] = 1e30f;
         // the box whose clip applies: the parent, or for absolutely
@@ -232,7 +233,7 @@ static void after_layout(gb_page *p)
             else
                 while (q >= 0) {
                     gal_box const *y = &d->boxes[q];
-                    if (y->kind != GAL_BOX_TEXT && !(y->flags & GAL_BF_ANON) && y->style && y->style->position != GAL_POSITION_STATIC) break;
+                    if (y->kind != GAL_BOX_TEXT && (!(y->flags & GAL_BF_ANON) || y->pseudo) && y->style && y->style->position != GAL_POSITION_STATIC) break;
                     q = y->parent;
                 }
         }
@@ -371,6 +372,13 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
             for (int32_t k = 0; k < s->nbackground_image; k++)
                 if (s->background_image[k].kind == GAL_IMAGE_URL && s->background_image[k].url.len) {
                     char *t = cstr(s->background_image[k].url);
+                    char *abs = url_resolve(p->base, t);
+                    free(t);
+                    if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
+                }
+            for (int32_t k = 0; k < s->nmask_image; k++)
+                if (s->mask_image[k].kind == GAL_IMAGE_URL && s->mask_image[k].url.len) {
+                    char *t = cstr(s->mask_image[k].url);
                     char *abs = url_resolve(p->base, t);
                     free(t);
                     if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);

@@ -27,6 +27,10 @@
 #pragma GCC diagnostic pop
 #endif
 
+// Mask painting: images and gradients are drawn as white with their
+// alpha, so the canvas ends up holding the mask's alpha in every channel.
+static int alpha_mode;
+
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static float minf(float a, float b) { return a < b ? a : b; }
 static float maxf(float a, float b) { return a > b ? a : b; }
@@ -57,6 +61,7 @@ static inline void blend(uint32_t *d, uint32_t c, int cov)
 // Blend a premultiplied ARGB pixel scaled by alpha (0..256).
 static inline void blend_pm(uint32_t *d, uint32_t s, int alpha)
 {
+    if (alpha_mode) { uint32_t a = s >> 24; s = a << 24 | a << 16 | a << 8 | a; }
     uint32_t sa = (s >> 24) * (uint32_t)alpha >> 8;
     if (!sa) return;
     uint32_t sr = (s >> 16 & 255) * (uint32_t)alpha >> 8, sg = (s >> 8 & 255) * (uint32_t)alpha >> 8, sb = (s & 255) * (uint32_t)alpha >> 8;
@@ -481,7 +486,8 @@ static int clip_for(P *P_, int32_t b)
 
 static int is_element_box(gal_box const *x)
 {
-    return x->kind != GAL_BOX_TEXT && !(x->flags & GAL_BF_ANON) && x->style;
+    // generated boxes (::before, ::after) are anonymous but have their own style
+    return x->kind != GAL_BOX_TEXT && x->kind != GAL_BOX_MARKER && (!(x->flags & GAL_BF_ANON) || x->pseudo) && x->style;
 }
 
 static void radii_of(gal_cstyle const *s, float w, float h, float scale, float r[4][2])
@@ -544,6 +550,7 @@ static uint32_t grad_at(gstop const *s, int n, float t, int repeating, float opa
     }
     float al = c[3] * opacity;
     if (al <= 0) return 0;
+    if (alpha_mode) return pt_color((gal_color){1, 1, 1, al}, 1);
     gal_color g = {c[0] / c[3], c[1] / c[3], c[2] / c[3], al};
     return pt_color(g, 1);
 }
@@ -1158,6 +1165,7 @@ static int makes_context(P *P_, gal_box const *x)
     gal_cstyle const *s = x->style;
     if (s->position != GAL_POSITION_STATIC) return 1;
     if (s->opacity < 1) return 1;
+    if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
     if (!s->z_auto && x->parent >= 0) {
         int pk = P_->d->boxes[x->parent].kind;
         if (pk == GAL_BOX_FLEX || pk == GAL_BOX_GRID) return 1;
@@ -1230,7 +1238,68 @@ static void paint_outlines(P *P_, items const *l, float op)
 }
 
 // Paint box b as a stacking context (or an atomic pseudo-context).
+static void paint_context_(P *P_, int32_t b, float op, int depth);
+
+// A box with mask layers: save what is under it, paint it and its
+// descendants, then mix the painting with the saved backdrop by the mask's
+// alpha (src-over is linear, so this equals compositing a masked group).
 static void paint_context(P *P_, int32_t b, float op, int depth)
+{
+    gal_box const *x = &P_->d->boxes[b];
+    gal_cstyle const *s = x->style;
+    int masked = is_element_box(x) && (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE));
+    if (!masked) { paint_context_(P_, b, op, depth); return; }
+    if (!clip_for(P_, b)) return;
+    gb_canvas *c = P_->c;
+    float bb[4];
+    box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
+    int x0 = (int)floorf(maxf(bb[0], (float)c->cx0)), y0 = (int)floorf(maxf(bb[1], (float)c->cy0));
+    int x1 = (int)ceilf(minf(bb[2], (float)c->cx1)), y1 = (int)ceilf(minf(bb[3], (float)c->cy1));
+    if (x1 <= x0 || y1 <= y0) return;
+    int w = x1 - x0, h = y1 - y0;
+    uint32_t *back = malloc((size_t)w * h * 4), *mask = malloc((size_t)w * h * 4);
+    if (!back || !mask) { free(back); free(mask); paint_context_(P_, b, op, depth); return; }
+    for (int y = 0; y < h; y++) memcpy(back + (ptrdiff_t)y * w, c->px + (ptrdiff_t)(y0 + y) * c->stride + x0, (size_t)w * 4);
+    paint_context_(P_, b, op, depth);
+    // the mask's alpha: its layers painted like backgrounds, white on black
+    for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) mask[i] = 0xff000000u;
+    gb_canvas mc = {mask - ((ptrdiff_t)y0 * w + x0), x1, y1, w, x0, y0, x1, y1};
+    gal_cstyle ms = *s;
+    ms.background_color = (gal_color){0, 0, 0, 0};
+    ms.background_image = s->mask_image; ms.nbackground_image = s->nmask_image;
+    ms.background_position = s->mask_position; ms.nbackground_position = s->nmask_position;
+    ms.background_size = s->mask_size; ms.nbackground_size = s->nmask_size;
+    ms.background_repeat = s->mask_repeat; ms.nbackground_repeat = s->nmask_repeat;
+    ms.background_origin = s->mask_origin; ms.nbackground_origin = s->nmask_origin;
+    ms.background_clip = s->mask_clip; ms.nbackground_clip = s->nmask_clip;
+    ms.nbackground_attachment = 0;
+    float bw[4], pd[4], r[4][2] = {{0}};
+    for (int i = 0; i < 4; i++) { bw[i] = x->border[i] * P_->scale; pd[i] = x->padding[i]; }
+    P mp = *P_;
+    mp.c = &mc;
+    mp.vx0 = x0; mp.vy0 = y0; mp.vx1 = x1; mp.vy1 = y1;
+    int32_t savedcanvas = P_->p->canvasbox;
+    P_->p->canvasbox = -1;
+    alpha_mode = 1;
+    paint_bg_layers(&mp, b, &ms, bb, bw, pd, r, 1, 0);
+    alpha_mode = 0;
+    P_->p->canvasbox = savedcanvas;
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = c->px + (ptrdiff_t)(y0 + y) * c->stride + x0, *bk = back + (ptrdiff_t)y * w, *mk = mask + (ptrdiff_t)y * w;
+        for (int i = 0; i < w; i++) {
+            uint32_t a = mk[i] & 255, p = row[i], q = bk[i], o = 0xff000000u;
+            for (int sh = 0; sh < 24; sh += 8) {
+                int pv = (int)(p >> sh & 255), qv = (int)(q >> sh & 255);
+                o |= (uint32_t)(qv + ((pv - qv) * (int)a + 127) / 255) << sh;
+            }
+            row[i] = o;
+        }
+    }
+    free(back);
+    free(mask);
+}
+
+static void paint_context_(P *P_, int32_t b, float op, int depth)
 {
     gal_doc *d = P_->d;
     gal_box const *x = &d->boxes[b];
