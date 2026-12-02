@@ -24364,6 +24364,10 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     f32 w = x->w;
     gal_lbox2_(L, b, c);
     x = &L->B[b];
+    // a measure lays the subtree out again: the real layout kept in slot 1
+    // no longer describes it (a flex item measured at its line's width
+    // kept its children placed for that width)
+    if (!slot) L->X[b].lc[1].valid = 0;
     k = &L->X[b].lc[slot];
     k->valid = 1;
     k->w = w;
@@ -26094,6 +26098,19 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         lstart[nl] = n;
         if (!n) { lstart[0] = 0; nl = 0; }
     }
+    // a column with an indefinite height: its main size is its content's
+    // (the longest line of hypothetical sizes) clamped by min-height and
+    // max-height, and the items flex into that (9.2 step 4 with 9.3)
+    f32 colspace = -1;
+    if (!row && mainsize < 0) {
+        f32 longest = 0;
+        for (i32 l = 0; l < nl; l++) {
+            f32 u = maingap * (f32)(lstart[l + 1] - lstart[l] - 1);
+            for (i32 k = lstart[l]; k < lstart[l + 1]; k++) u += it[k].hypo + it[k].mstart + it[k].mend;
+            if (u > longest) longest = u;
+        }
+        colspace = gal_clamph_(x, longest + gal_pbv_(x), c->cbh) - gal_pbv_(x);
+    }
     // resolve flexible lengths, per line (9.7)
     f32 usedmain = 0;
     for (i32 l = 0; l < nl; l++) {
@@ -26101,7 +26118,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 sumhypo = 0;
         for (i32 k = a; k < e; k++) sumhypo += it[k].hypo + it[k].mstart + it[k].mend;
         sumhypo += maingap * (f32)(e - a - 1);
-        f32 space = mainsize >= 0 ? mainsize : (avail < GAL_INF ? -1 : -1);
+        f32 space = mainsize >= 0 ? mainsize : colspace;
         b32 grow;
         if (space < 0) {
             // indefinite: items take their hypothetical sizes

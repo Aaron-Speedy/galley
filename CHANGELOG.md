@@ -123,6 +123,11 @@ The first release. Everything below is new.
   and paragraphs in cells) and forms get a bottom margin.
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
+- A column flex container whose height is auto but clamped by
+  min-height or max-height flexes its items into that height (the
+  Tailwind `flex flex-col min-h-screen` > `flex-1` hero).
+- A box measured and then laid out again from the layout cache keeps
+  its children placed for its real size (centred flex buttons drifted).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
