@@ -383,6 +383,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         i32 ac = s->align_content & 0x1f;
         if (ac == GAL_ALIGN_NORMAL) ac = GAL_ALIGN_STRETCH;
         if (!wrap) ac = GAL_ALIGN_FLEX_START, freec = csz - sumcross;
+        // lines are laid out from cross-start, mirrored below for
+        // wrap-reverse; start and end are physical, so swap them first
+        if (wraprev && ac == GAL_ALIGN_START) ac = GAL_ALIGN_FLEX_END;
+        else if (wraprev && ac == GAL_ALIGN_END) ac = GAL_ALIGN_FLEX_START;
         if (ac == GAL_ALIGN_STRETCH && freec > 0 && nl) {
             for (i32 l = 0; l < nl; l++) lcross[l] += freec / (f32)nl;
             freec = 0;
@@ -465,7 +469,9 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             } else {
                 i32 al = f->align;
                 if (wraprev) {
-                    if (al == GAL_ALIGN_FLEX_START) al = GAL_ALIGN_FLEX_END;
+                    // flex-start (and stretch falling back to it) is the
+                    // line's physical end under wrap-reverse
+                    if (al == GAL_ALIGN_FLEX_START || al == GAL_ALIGN_STRETCH || al == GAL_ALIGN_NORMAL) al = GAL_ALIGN_FLEX_END;
                     else if (al == GAL_ALIGN_FLEX_END) al = GAL_ALIGN_FLEX_START;
                 }
                 switch (al) {
