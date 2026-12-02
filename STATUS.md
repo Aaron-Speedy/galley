@@ -1,5 +1,61 @@
 # Galley status
 
+## The 1.0 checklist
+
+Galley is tagged `v1.0.0` only when every item is done. Progress:
+
+### Scope
+- [x] HTML: the WHATWG tokenizer and tree construction, complete.
+- [x] CSS: syntax, Selectors 4, the cascade (layers, nesting, @media,
+      @supports, @import, @property), values and units, colors.
+- [x] Layout: block, inline, floats, positioning, flexbox, grid, tables,
+      replaced elements, lists and generated content.
+- [x] Painting values as data for renderers (backgrounds, gradients,
+      shadows, outlines, decorations, radii, cursor).
+- [x] Out of scope for 1.0, stated in README and GUIDE: transforms,
+      multi-column layout, vertical writing modes, bidi reordering,
+      @container/@scope, sticky positioning (laid out as at scroll 0).
+- [x] No stubs, TODOs or demo-only paths in shipped code.
+
+### API
+- [x] Version macros (`GALLEY_VERSION_MAJOR` and the rest).
+- [x] A written compatibility promise (README, "Compatibility").
+- [x] API reviewed for naming and consistency (gal_parse_color's dark
+      parameter, the gal_lctx_ functions, internal flags removed).
+- [ ] Freeze: set the version to 1.0.0 when the rest is done.
+
+### Documentation
+- [x] Header reference: every public function and type commented.
+- [x] README with a quick start; GUIDE.md (host callbacks, threads,
+      extensions, limits, security stance); CHANGELOG.md.
+
+### Release engineering
+- [x] One runner (`tests/run.sh`): gcc, clang and avcc at -O0 and -O2
+      with -Wall -Wextra -pedantic -Werror as C99; clang ASan+UBSan;
+      TSan; the header from C++; the layout floor; fuzz replay; the
+      browser's tests.
+- [ ] The full matrix green in one run.
+- [ ] Fuzz corpora checked in (`fuzz/corpus/`), after the long runs on
+      core-customs; every finding fixed.
+- [x] Performance recorded: `bench/perf.sh` appends to
+      `bench/history.tsv`.
+
+### Quality
+- [x] Focused Chromium corpus: block, inline, float, table 100%;
+      flex, grid, position 97-98%; misses explained below.
+- [ ] WPT pages: grid (35% of pages), flexbox (38%), sizing (14%) are
+      known gaps; fix the general ones, list the rest.
+
+### The browser (browser/, same repository and version)
+- [ ] Builds and runs its headless tests from `tests/run.sh`.
+- [ ] Merged into master at a milestone.
+- [ ] Real-page mismatches it finds triaged as Galley issues.
+
+### License
+- [x] The Unlicense (LICENSE), notice in galley.h, THIRD-PARTY.md for
+      vendored material.
+
+
 galley.h: about 22,000 lines of C99, generated from `src/` by
 `tools/build.sh`. `tests/run.sh` builds every test program with gcc and
 with clang ASan+UBSan and runs them.
@@ -111,10 +167,9 @@ so far.
   horizontal-tb, and bidi reordering are not implemented. Logical
   properties map to physical ones for horizontal-tb ltr.
 - @container, @scope and @starting-style rules never apply.
-- CSS Nesting: nested rules inside style rules are parsed but ignored.
 - text-transform maps ASCII and Latin-1 only.
-- Presentational hints (HTML attributes such as width= on images,
-  align=, bgcolor=) are only partly applied (image sizes).
+- Presentational hints cover the common attributes (sizes, table
+  spacing and padding, align, bgcolor, font, hr, list types).
 
 ## Next
 

@@ -21959,7 +21959,7 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
 }
 
 // The number of auto-repeated tracks for an available size.
-static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap)
+static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap, f32 minsize)
 {
     if (T->rep < 0 || !T->autorep) return 1;
     f32 fixed = 0, rep = 0;
@@ -21975,8 +21975,15 @@ static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap)
         if (q >= T->rep && q < T->rep + T->nrep) rep += v + gap;
         else fixed += v + gap;
     }
-    if (avail < 0 || rep <= 0) return 1;
-    i32 n = (i32)((avail - fixed + gap) / rep);
+    if (rep <= 0) return 1;
+    i32 n;
+    if (avail >= 0) n = (i32)((avail - fixed + gap) / rep + 0.0001f);
+    else if (minsize > 0) {
+        // the fewest repetitions that fill the minimum size
+        f32 need = (minsize - fixed + gap) / rep;
+        n = (i32)need;
+        if ((f32)n < need - 0.0001f) n++;
+    } else return 1;
     if (n < 1) n = 1;
     if (n > GAL_MAX_TRACKS / (T->nrep ? T->nrep : 1)) n = GAL_MAX_TRACKS / (T->nrep ? T->nrep : 1);
     return n;
@@ -22226,9 +22233,21 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
     gal_doc *d = L->d;
-    // explicit tracks
-    i32 crep = gal_autorepeat_(&s->grid_template_columns, availw, colgap);
-    i32 rrep = gal_autorepeat_(&s->grid_template_rows, availh, rowgap);
+    // explicit tracks; an indefinite size repeats into the max size, or
+    // fills the min size
+    f32 minw = -1, minh = -1;
+    if (availw < 0) {
+        f32 mx = gal_boxsize_(x, &s->max_width, -1, 1), mn = gal_boxsize_(x, &s->min_width, -1, 1);
+        if (mx >= 0) availw = mx - gal_pbh_(x);
+        else if (mn >= 0) minw = mn - gal_pbh_(x);
+    }
+    if (availh < 0) {
+        f32 mx = gal_boxsize_(x, &s->max_height, -1, 0), mn = gal_boxsize_(x, &s->min_height, -1, 0);
+        if (mx >= 0) availh = mx - gal_pbv_(x);
+        else if (mn >= 0) minh = mn - gal_pbv_(x);
+    }
+    i32 crep = gal_autorepeat_(&s->grid_template_columns, availw, colgap, minw);
+    i32 rrep = gal_autorepeat_(&s->grid_template_rows, availh, rowgap, minh);
     gal_track *ec = NEW(L->t, GAL_MAX_TRACKS + 1, gal_track), *er = NEW(L->t, GAL_MAX_TRACKS + 1, gal_track);
     i32 nec = gal_gridexpand_(&s->grid_template_columns, crep, ec, GAL_MAX_TRACKS);
     i32 ner = gal_gridexpand_(&s->grid_template_rows, rrep, er, GAL_MAX_TRACKS);
@@ -22459,6 +22478,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     gal_cstyle const *s = x->style;
     f32 cw = x->w - gal_pbh_(x);
     f32 hdef = L->X[b].hset ? x->h : gal_boxsize_(x, &s->height, c->cbh, 0);
+    if (hdef >= 0 && !L->X[b].hset) hdef = gal_clamph_(x, hdef, c->cbh);
     f32 ch = hdef >= 0 ? hdef - gal_pbv_(x) : -1;
     f32 colgap = s->column_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->column_gap, cw);
     f32 rowgap = s->row_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->row_gap, ch >= 0 ? ch : 0);
