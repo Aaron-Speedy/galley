@@ -804,13 +804,4 @@ static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     *maxc = mx;
 }
 
-static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
-{
-    gal_flexintrinsic_(L, b, minc, maxc);
-}
 
-static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
-{
-    b32 cb;
-    *contenth = gal_lflow_(L, b, c, &cb);
-}
