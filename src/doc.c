@@ -51,6 +51,8 @@ static i32 gal_atoms_add_(gal_t *t, gal_atoms *A, gal_str s, u32 h)
     return a;
 }
 
+static b32 gal_compileua_(gal_ctx *cx);
+
 struct gal_ctx {
     gal_host    host;
     gal_arena  *arena;
@@ -68,6 +70,8 @@ struct gal_docx {
     i32       nodecap, attrcap;
     i32       nfreed;
     gal_t     t;            // the calling thread's work state
+    struct gal_sstate_ *style;          // style state (gal_style)
+    struct gal_extrasheet *extra;       // sheets from gal_add_sheet
 };
 
 static void gal_ctxinit_(void *arg)
@@ -94,6 +98,7 @@ gal_ctx *gal_new(gal_arena *a, gal_host const *h)
     t.cx = cx;
     t.arena = a;
     if (!gal_run_(&t, &cx->host, gal_ctxinit_, &t)) return 0;
+    if (!gal_compileua_(cx)) return 0;
     return cx;
 }
 

@@ -1,0 +1,1694 @@
+// ----------------------------------------------------------------------
+// Style: sheets, the cascade, computing every element
+// ----------------------------------------------------------------------
+
+// The user-agent style sheet (HTML's rendering section, with the values
+// Chromium uses where they differ). Physical properties throughout, as
+// the logical ones map to them for horizontal-tb, ltr.
+static char const gal_uacss_[] =
+    "html, address, blockquote, body, center, dialog, div, figure, figcaption, footer, form,"
+    " header, hr, legend, listing, main, p, plaintext, pre, search, xmp, article, aside,"
+    " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
+    " details, summary, fieldset, optgroup, frameset, frame { display: block }\n"
+    "area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,"
+    " style, template, title { display: none }\n"
+    "[hidden]:not([hidden=until-found i]):not(embed) { display: none }\n"
+    "embed[hidden] { display: inline; height: 0; width: 0 }\n"
+    "input[type=hidden i] { display: none !important }\n"
+    "body { margin: 8px }\n"
+    "p, blockquote, figure, listing, plaintext, pre, xmp, dl, dir, menu, ol, ul"
+    " { margin-top: 1em; margin-bottom: 1em }\n"
+    "blockquote, figure { margin-left: 40px; margin-right: 40px }\n"
+    "li { display: list-item; text-align: match-parent }\n"
+    ":is(dir, dl, menu, ol, ul) :is(dir, dl, menu, ol, ul) { margin-top: 0; margin-bottom: 0 }\n"
+    "dd { margin-left: 40px }\n"
+    "dir, menu, ol, ul { padding-left: 40px }\n"
+    "ol { list-style-type: decimal }\n"
+    "dir, menu, ul { list-style-type: disc }\n"
+    ":is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: circle }\n"
+    ":is(dir, menu, ol, ul) :is(dir, menu, ol, ul) :is(dir, menu, ul) { list-style-type: square }\n"
+    "table { display: table; box-sizing: border-box; border-spacing: 2px;"
+    " border-collapse: separate; text-indent: initial; border-color: gray }\n"
+    "caption { display: table-caption; text-align: center }\n"
+    "colgroup { display: table-column-group } col { display: table-column }\n"
+    "thead { display: table-header-group; vertical-align: middle; border-color: inherit }\n"
+    "tbody { display: table-row-group; vertical-align: middle; border-color: inherit }\n"
+    "tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit }\n"
+    "tr { display: table-row; vertical-align: inherit; border-color: inherit }\n"
+    "td, th { display: table-cell; vertical-align: inherit; padding: 1px }\n"
+    "th { font-weight: bold; text-align: -webkit-center }\n"
+    "h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; font-weight: bold }\n"
+    "h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; font-weight: bold }\n"
+    "h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }\n"
+    "h4 { font-size: 1em; margin-top: 1.33em; margin-bottom: 1.33em; font-weight: bold }\n"
+    "h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: bold }\n"
+    "h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold }\n"
+    "hr { color: gray; border-style: inset; border-width: 1px; margin: 0.5em auto; overflow: hidden }\n"
+    "pre, listing, xmp, plaintext { font-family: monospace; white-space: pre }\n"
+    "textarea { white-space: pre-wrap }\n"
+    "b, strong { font-weight: bolder }\n"
+    "i, cite, em, var, dfn, address { font-style: italic }\n"
+    "code, kbd, samp, tt { font-family: monospace }\n"
+    "big { font-size: larger } small { font-size: smaller }\n"
+    "sub { vertical-align: sub; font-size: smaller }\n"
+    "sup { vertical-align: super; font-size: smaller }\n"
+    "center { text-align: -webkit-center }\n"
+    "a:any-link { color: #0000ee }\n"
+    "mark { background-color: yellow; color: black }\n"
+    "ruby { display: ruby } rt { display: ruby-text }\n"
+    "q::before { content: open-quote } q::after { content: close-quote }\n"
+    "iframe { border: 2px inset }\n"
+    "video { object-fit: contain }\n"
+    "fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em;"
+    " border: 2px groove ThreeDFace; min-width: min-content }\n"
+    "legend { padding-left: 2px; padding-right: 2px }\n"
+    "details > summary:first-of-type { display: list-item; list-style: disclosure-closed inside }\n"
+    "details[open] > summary:first-of-type { list-style-type: disclosure-open }\n"
+    "dialog:not([open]) { display: none }\n"
+    "dialog { position: absolute; left: 0; right: 0; width: fit-content; height: fit-content;"
+    " margin: auto; border: solid; padding: 1em; background-color: Canvas; color: CanvasText }\n"
+    "input, select, button, textarea, meter, progress { display: inline-block }\n"
+    "button { padding: 1px 6px; border: 2px outset ButtonBorder; text-align: center }\n"
+    "input { padding: 1px 2px; border: 2px inset }\n"
+    "select { border: 1px solid }\n"
+    "textarea { padding: 2px; border: 1px solid }\n"
+    "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
+    "img, video, canvas, iframe, embed, object, svg { overflow: clip }\n"
+    "slot { display: contents }\n"
+    "::marker { unicode-bidi: isolate; white-space: pre; text-transform: none }\n";
+
+// A condition on rules (@media, @supports and the like), evaluated per
+// gal_style call; conditions nest through parent.
+enum { GAL_COND_MEDIA, GAL_COND_FIXED };
+typedef struct {
+    i32 parent;
+    u8  kind;
+    u8  value;           // GAL_COND_FIXED: the result
+    gal_ctoks const *ts;
+    i32 beg, end;        // the media query list
+} gal_cond;
+
+// A cascade layer: a tree of names, in order of first appearance.
+typedef struct {
+    i32 parent;
+    gal_str name;        // last component (empty: anonymous)
+    i32 rank;            // computed: lower ranks lose (for normal declarations)
+} gal_layer;
+
+typedef struct {
+    gal_sels const *S;
+    i32 list;
+    gal_decl *d; i32 nd;
+    i32 cond;
+    i32 layer;
+    u8  origin;
+    u8  hasimp, hasnorm;
+    u8  pad;
+    gal_str src;         // sheet URL (diagnostics)
+} gal_rule;
+
+// Rules compiled from a set of sheets: the context's UA sheet, or a
+// document's sheets.
+typedef struct gal_ruleset_ {
+    gal_sels   S;
+    gal_rule  *r;  i32 nr, cr;
+    gal_cond  *c;  i32 nc, cc;
+    gal_layer *l;  i32 nl, cl;
+} gal_ruleset;
+
+// A style sheet of a document, before compiling.
+typedef struct {
+    gal_str css, url;
+    gal_str media;       // a media attribute (<style media>, <link media>), or null
+    u8 origin;
+    i32 depth;           // @import depth
+    i32 cond;            // condition the import was under
+    i32 layer;           // layer the import was put in
+} gal_sheetsrc;
+
+// ---- media queries ----
+
+typedef struct {
+    gal_media const *m;
+    gal_ctoks const *ts;
+    i32 depth;
+} gal_mq;
+
+// A value in a media feature: a length (px), a number, a ratio, a
+// resolution (dppx) or an identifier. Returns its kind: 1 number/length,
+// 2 ident, 0 invalid. Advances *i.
+static i32 gal_mqval_(gal_mq *q, i32 *i, i32 end, f64 *v, gal_str *id)
+{
+    gal_ctok const *T = q->ts->t;
+    while (*i < end && T[*i].type == GAL_T_WS) (*i)++;
+    if (*i >= end) return 0;
+    gal_ctok const *k = &T[*i];
+    if (k->type == GAL_T_IDENT) { *id = k->s; (*i)++; return 2; }
+    if (k->type == GAL_T_NUMBER) {
+        *v = k->num;
+        (*i)++;
+        // a ratio: n / m
+        i32 j = *i;
+        while (j < end && T[j].type == GAL_T_WS) j++;
+        if (j < end && gal_vdelim_(&T[j], '/')) {
+            j++;
+            while (j < end && T[j].type == GAL_T_WS) j++;
+            if (j < end && T[j].type == GAL_T_NUMBER) {
+                *v = T[j].num ? *v / T[j].num : 0;
+                *i = j + 1;
+            }
+        }
+        return 1;
+    }
+    if (k->type == GAL_T_DIMENSION) {
+        i32 u = gal_unitfind_(k->s);
+        if (u < 0) return 0;
+        f64 x = k->num;
+        if (gal_units_[u].type == GAL_TY_LENGTH) {
+            f64 fs = q->m->font_size > 0 ? q->m->font_size : 16;
+            if (u == GAL_U_EM || u == GAL_U_REM) x *= fs;
+            else if (u == GAL_U_EX || u == GAL_U_CH) x *= fs * 0.5;
+            else if (gal_units_[u].rel == GAL_REL_VW) x *= q->m->width / 100;
+            else if (gal_units_[u].rel == GAL_REL_VH) x *= q->m->height / 100;
+            else x = gal_tocanon_(x, u, 0);
+        } else x = gal_tocanon_(x, u, 0);
+        *v = x;
+        (*i)++;
+        return 1;
+    }
+    return 0;
+}
+
+// Evaluate a feature's value against a comparison: op 0 '=', 1 '<', 2
+// '<=', 3 '>', 4 '>='.
+static b32 gal_mqcmp_(f64 a, i32 op, f64 b)
+{
+    f64 eps = 1e-9;
+    switch (op) {
+    case 0: return a > b - eps && a < b + eps;
+    case 1: return a < b - eps;
+    case 2: return a <= b + eps;
+    case 3: return a > b + eps;
+    case 4: return a >= b - eps;
+    }
+    return 0;
+}
+
+// The numeric value of a feature (and whether it is one).
+static b32 gal_mqfeature_(gal_mq *q, gal_str name, f64 *v, gal_str *idv, b32 *isid)
+{
+    gal_media const *m = q->m;
+    *isid = 0;
+    if (gal_strieq_(name, S("width")) || gal_strieq_(name, S("device-width"))) { *v = m->width; return 1; }
+    if (gal_strieq_(name, S("height")) || gal_strieq_(name, S("device-height"))) { *v = m->height; return 1; }
+    if (gal_strieq_(name, S("aspect-ratio")) || gal_strieq_(name, S("device-aspect-ratio"))) { *v = m->height ? m->width / m->height : 0; return 1; }
+    if (gal_strieq_(name, S("resolution"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
+    if (gal_strieq_(name, S("-webkit-device-pixel-ratio"))) { *v = m->dpr > 0 ? m->dpr : 1; return 1; }
+    if (gal_strieq_(name, S("color"))) { *v = m->color; return 1; }
+    if (gal_strieq_(name, S("monochrome"))) { *v = m->color ? 0 : 1; return 1; }
+    if (gal_strieq_(name, S("color-index")) || gal_strieq_(name, S("grid"))) { *v = 0; return 1; }
+    *isid = 1;
+    if (gal_strieq_(name, S("orientation"))) { *idv = m->height >= m->width ? S("portrait") : S("landscape"); return 1; }
+    if (gal_strieq_(name, S("prefers-color-scheme"))) { *idv = m->dark ? S("dark") : S("light"); return 1; }
+    if (gal_strieq_(name, S("prefers-reduced-motion"))) { *idv = m->reduced_motion ? S("reduce") : S("no-preference"); return 1; }
+    if (gal_strieq_(name, S("hover")) || gal_strieq_(name, S("any-hover"))) { *idv = m->hover ? S("hover") : S("none"); return 1; }
+    if (gal_strieq_(name, S("pointer")) || gal_strieq_(name, S("any-pointer"))) {
+        *idv = m->pointer == 2 ? S("fine") : m->pointer == 1 ? S("coarse") : S("none");
+        return 1;
+    }
+    if (gal_strieq_(name, S("scripting"))) { *idv = S("none"); return 1; }
+    if (gal_strieq_(name, S("update"))) { *idv = m->type == GAL_MEDIA_PRINT ? S("none") : S("fast"); return 1; }
+    if (gal_strieq_(name, S("display-mode"))) { *idv = S("browser"); return 1; }
+    if (gal_strieq_(name, S("forced-colors")) || gal_strieq_(name, S("inverted-colors"))) { *idv = S("none"); return 1; }
+    if (gal_strieq_(name, S("prefers-contrast")) || gal_strieq_(name, S("prefers-reduced-transparency")) ||
+        gal_strieq_(name, S("prefers-reduced-data"))) { *idv = S("no-preference"); return 1; }
+    if (gal_strieq_(name, S("dynamic-range")) || gal_strieq_(name, S("video-dynamic-range"))) { *idv = S("standard"); return 1; }
+    if (gal_strieq_(name, S("color-gamut"))) { *idv = S("srgb"); return 1; }
+    if (gal_strieq_(name, S("overflow-block"))) { *idv = m->type == GAL_MEDIA_PRINT ? S("paged") : S("scroll"); return 1; }
+    if (gal_strieq_(name, S("overflow-inline"))) { *idv = S("scroll"); return 1; }
+    return 0;
+}
+
+// A comparison operator token at *i: returns its op (see gal_mqcmp_), -1.
+static i32 gal_mqop_(gal_ctok const *T, i32 *i, i32 end)
+{
+    while (*i < end && T[*i].type == GAL_T_WS) (*i)++;
+    if (*i >= end || T[*i].type != GAL_T_DELIM) return -1;
+    char c = T[*i].s.data[0];
+    if (c != '<' && c != '>' && c != '=') return -1;
+    (*i)++;
+    if (c == '=') return 0;
+    if (*i < end && gal_vdelim_(&T[*i], '=')) { (*i)++; return c == '<' ? 2 : 4; }
+    return c == '<' ? 1 : 3;
+}
+
+static i32 gal_mqflip_(i32 op) { return op == 1 ? 3 : op == 2 ? 4 : op == 3 ? 1 : op == 4 ? 2 : 0; }
+
+// One feature in parens: [beg, end) is the inside. 1 true, 0 false
+// (unknown features are false).
+static b32 gal_mqparen_(gal_mq *q, i32 beg, i32 end)
+{
+    gal_ctok const *T = q->ts->t;
+    i32 i = beg;
+    while (i < end && T[i].type == GAL_T_WS) i++;
+    if (i >= end) return 0;
+    // (feature), (feature: value), (min-/max-feature: value)
+    if (T[i].type == GAL_T_IDENT) {
+        i32 j = i + 1;
+        while (j < end && T[j].type == GAL_T_WS) j++;
+        if (j >= end || T[j].type == GAL_T_COLON) {
+            gal_str name = T[i].s;
+            i32 mm = 0;
+            if (name.len > 4 && gal_strieq_((gal_str){name.data, 4}, S("min-"))) { mm = 4; name.data += 4; name.len -= 4; }
+            else if (name.len > 4 && gal_strieq_((gal_str){name.data, 4}, S("max-"))) { mm = 2; name.data += 4; name.len -= 4; }
+            f64 fv;
+            gal_str fid = {0, 0};
+            b32 isid;
+            if (!gal_mqfeature_(q, name, &fv, &fid, &isid)) return 0;
+            if (j >= end) {   // boolean context
+                if (mm) return 0;
+                if (isid) return !gal_strieq_(fid, S("none")) && !gal_strieq_(fid, S("no-preference"));
+                return fv != 0;
+            }
+            j++;
+            f64 v;
+            gal_str id = {0, 0};
+            i32 k = gal_mqval_(q, &j, end, &v, &id);
+            while (j < end && T[j].type == GAL_T_WS) j++;
+            if (!k || j < end) return 0;
+            if (isid) return k == 2 && !mm && gal_strieq_(fid, id);
+            if (k != 1) return 0;
+            return gal_mqcmp_(fv, mm == 4 ? 4 : mm == 2 ? 2 : 0, v);
+        }
+    }
+    // range forms: (feature op value), (value op feature), (v op feature op v)
+    {
+        i32 j = i;
+        f64 a = 0, b = 0;
+        gal_str ida = {0, 0}, idb = {0, 0};
+        i32 ka = gal_mqval_(q, &j, end, &a, &ida);
+        i32 op1 = gal_mqop_(T, &j, end);
+        if (!ka || op1 < 0) return 0;
+        i32 kb = gal_mqval_(q, &j, end, &b, &idb);
+        if (!kb) return 0;
+        f64 fv;
+        gal_str fid;
+        b32 isid;
+        while (j < end && T[j].type == GAL_T_WS) j++;
+        if (j >= end) {
+            if (ka == 2 && kb == 1) {
+                if (!gal_mqfeature_(q, ida, &fv, &fid, &isid) || isid) return 0;
+                return gal_mqcmp_(fv, op1, b);
+            }
+            if (ka == 1 && kb == 2) {
+                if (!gal_mqfeature_(q, idb, &fv, &fid, &isid) || isid) return 0;
+                return gal_mqcmp_(fv, gal_mqflip_(op1), a);
+            }
+            return 0;
+        }
+        i32 op2 = gal_mqop_(T, &j, end);
+        f64 c;
+        gal_str idc;
+        i32 kc = gal_mqval_(q, &j, end, &c, &idc);
+        while (j < end && T[j].type == GAL_T_WS) j++;
+        if (op2 < 0 || kc != 1 || ka != 1 || kb != 2 || j < end) return 0;
+        if (!gal_mqfeature_(q, idb, &fv, &fid, &isid) || isid) return 0;
+        return gal_mqcmp_(a, op1, fv) && gal_mqcmp_(fv, op2, c);
+    }
+}
+
+// A condition: [not] (x) [and|or (x)]*, with nesting; [beg, end).
+static b32 gal_mqcond_(gal_mq *q, i32 beg, i32 end, b32 *ok)
+{
+    gal_ctok const *T = q->ts->t;
+    if (++q->depth > GAL_MAX_CSS_DEPTH) { *ok = 0; return 0; }
+    i32 i = beg;
+    while (i < end && T[i].type == GAL_T_WS) i++;
+    b32 neg = 0;
+    if (i < end && gal_vident_(&T[i], "not")) { neg = 1; i++; }
+    b32 result = 0, first = 1;
+    i32 mode = 0;   // 1 and, 2 or
+    for (;;) {
+        while (i < end && T[i].type == GAL_T_WS) i++;
+        if (i >= end) break;
+        if (!first) {
+            i32 m = gal_vident_(&T[i], "and") ? 1 : gal_vident_(&T[i], "or") ? 2 : 0;
+            if (!m || (mode && m != mode)) { *ok = 0; break; }
+            mode = m;
+            i++;
+            while (i < end && T[i].type == GAL_T_WS) i++;
+            if (i >= end) { *ok = 0; break; }
+        }
+        b32 v;
+        if (T[i].type == GAL_T_LPAREN) {
+            i32 close = T[i].match < end ? T[i].match : end;
+            // a nested condition, or a feature
+            i32 j = i + 1;
+            while (j < close && T[j].type == GAL_T_WS) j++;
+            if (j < close && (T[j].type == GAL_T_LPAREN || gal_vident_(&T[j], "not"))) v = gal_mqcond_(q, i + 1, close, ok);
+            else v = gal_mqparen_(q, i + 1, close);
+            i = close + 1;
+        } else if (T[i].type == GAL_T_FUNCTION) {
+            v = 0;   // general enclosed: false
+            i = (T[i].match < end ? T[i].match : end) + 1;
+        } else { *ok = 0; break; }
+        if (first) result = v;
+        else if (mode == 1) result = result && v;
+        else result = result || v;
+        first = 0;
+        if (neg) { neg = 0; result = !result; if (i < end) { /* not applies to one term */ } }
+    }
+    q->depth--;
+    return result;
+}
+
+// A media query list [beg, end). Empty lists are true.
+static b32 gal_mqlist_(gal_mq *q, i32 beg, i32 end)
+{
+    gal_ctok const *T = q->ts->t;
+    i32 i = beg;
+    while (i < end && T[i].type == GAL_T_WS) i++;
+    if (i >= end) return 1;
+    for (;;) {
+        i32 j = i;
+        while (j < end && T[j].type != GAL_T_COMMA) j = gal_cnext_(q->ts, j, end);
+        // one query [i, j)
+        b32 ok = 1, v = 0;
+        i32 k = i;
+        while (k < j && T[k].type == GAL_T_WS) k++;
+        b32 neg = 0;
+        if (k < j && T[k].type == GAL_T_IDENT && !gal_vident_(&T[k], "not") ? 0 : 0) {}
+        // [not|only]? type [and cond]?
+        i32 k2 = k;
+        if (k2 < j && (gal_vident_(&T[k2], "not") || gal_vident_(&T[k2], "only"))) {
+            i32 k3 = k2 + 1;
+            while (k3 < j && T[k3].type == GAL_T_WS) k3++;
+            if (k3 < j && T[k3].type == GAL_T_IDENT) { neg = gal_vident_(&T[k2], "not"); k2 = k3; }
+        }
+        if (k2 < j && T[k2].type == GAL_T_IDENT && !gal_vident_(&T[k2], "not")) {
+            gal_str ty = T[k2].s;
+            b32 tv = gal_strieq_(ty, S("all")) ||
+                     (gal_strieq_(ty, S("screen")) && q->m->type == GAL_MEDIA_SCREEN) ||
+                     (gal_strieq_(ty, S("print")) && q->m->type == GAL_MEDIA_PRINT);
+            if (gal_strieq_(ty, S("and")) || gal_strieq_(ty, S("or")) || gal_strieq_(ty, S("only"))) ok = 0;
+            k2++;
+            while (k2 < j && T[k2].type == GAL_T_WS) k2++;
+            v = tv;
+            if (k2 < j) {
+                if (!gal_vident_(&T[k2], "and")) ok = 0;
+                else {
+                    b32 c = gal_mqcond_(q, k2 + 1, j, &ok);
+                    v = v && c;
+                }
+            }
+            if (neg) v = !v;
+        } else {
+            v = gal_mqcond_(q, k, j, &ok);
+        }
+        if (ok && v) return 1;
+        if (j >= end) break;
+        i = j + 1;
+    }
+    return 0;
+}
+
+// ---- @supports ----
+
+static b32 gal_supports_(gal_t *t, gal_ctx *cx, gal_doc *d, gal_ctoks const *ts, i32 beg, i32 end, i32 depth)
+{
+    gal_ctok const *T = ts->t;
+    if (depth > GAL_MAX_CSS_DEPTH) return 0;
+    i32 i = beg;
+    while (i < end && T[i].type == GAL_T_WS) i++;
+    b32 neg = 0;
+    if (i < end && gal_vident_(&T[i], "not")) { neg = 1; i++; }
+    b32 result = 0, first = 1;
+    i32 mode = 0;
+    for (;;) {
+        while (i < end && T[i].type == GAL_T_WS) i++;
+        if (i >= end) break;
+        if (!first) {
+            i32 m = gal_vident_(&T[i], "and") ? 1 : gal_vident_(&T[i], "or") ? 2 : 0;
+            if (!m || (mode && m != mode)) return 0;
+            mode = m;
+            i++;
+            while (i < end && T[i].type == GAL_T_WS) i++;
+        }
+        if (i >= end) return 0;
+        b32 v = 0;
+        if (T[i].type == GAL_T_LPAREN) {
+            i32 close = T[i].match < end ? T[i].match : end;
+            i32 j = i + 1;
+            while (j < close && T[j].type == GAL_T_WS) j++;
+            if (j < close && (T[j].type == GAL_T_LPAREN || gal_vident_(&T[j], "not"))) {
+                v = gal_supports_(t, cx, d, ts, i + 1, close, depth + 1);
+            } else {
+                // a declaration: does it parse?
+                gal_cssnode *nodes;
+                gal_cpar p;
+                gal_zero_(&p, (iz)sizeof(p));
+                p.t = t;
+                p.ts = ts;
+                gal_cparse_(&p, i + 1, close, GAL_CP_DECL);
+                nodes = p.v;
+                if (p.n == 1 && nodes[0].kind == GAL_CN_DECL) {
+                    gal_declv o = {0, 0, 0};
+                    v = gal_parsedecl_(t, cx, ts, &nodes[0], &o);
+                }
+            }
+            i = close + 1;
+        } else if (T[i].type == GAL_T_FUNCTION) {
+            i32 close = T[i].match < end ? T[i].match : end;
+            if (gal_strieq_(T[i].s, S("selector"))) {
+                gal_sels S;
+                gal_zero_(&S, (iz)sizeof(S));
+                gal_spar sp;
+                gal_zero_(&sp, (iz)sizeof(sp));
+                sp.t = t;
+                sp.cx = cx;
+                sp.d = d;
+                sp.ts = ts;
+                sp.S = &S;
+                v = gal_sellist_(&sp, i + 1, close, 0, 0) >= 0;
+            }
+            i = close + 1;
+        } else return 0;
+        if (neg) { v = !v; neg = 0; }
+        if (first) result = v;
+        else if (mode == 1) result = result && v;
+        else result = result || v;
+        first = 0;
+    }
+    return result;
+}
+
+// ---- compiling sheets into rules ----
+
+typedef struct {
+    gal_t *t;
+    gal_ctx *cx;
+    gal_doc *d;          // null for the context's UA sheet
+    gal_ruleset *R;
+    gal_sheetsrc *src; i32 nsrc, csrc;   // sheets still to load (imports)
+    i32 nsheets;
+    gal_media const *m;
+} gal_comp;
+
+// The layer named by tokens (a.b.c) under parent; made if new.
+static i32 gal_layerget_(gal_comp *C, i32 parent, gal_ctoks const *ts, i32 beg, i32 end)
+{
+    gal_ruleset *R = C->R;
+    if (!R->nl) {
+        gal_layer *root = PUSH(C->t, R->l, R->nl, R->cl);
+        root->parent = -1;
+    }
+    i32 cur = parent;
+    i32 i = beg;
+    for (;;) {
+        while (i < end && ts->t[i].type == GAL_T_WS) i++;
+        if (i >= end || ts->t[i].type != GAL_T_IDENT) return cur;
+        gal_str name = ts->t[i].s;
+        i32 found = -1;
+        for (i32 q = 1; q < R->nl && found < 0; q++) {
+            if (R->l[q].parent == cur && R->l[q].name.len && gal_streq_(R->l[q].name, name)) found = q;
+        }
+        if (found < 0) {
+            gal_layer *l = PUSH(C->t, R->l, R->nl, R->cl);
+            l->parent = cur;
+            l->name = name;
+            found = R->nl - 1;
+        }
+        cur = found;
+        i++;
+        if (i < end && gal_vdelim_(&ts->t[i], '.')) i++;
+        else return cur;
+    }
+}
+
+static i32 gal_condnew_(gal_comp *C, i32 parent, i32 kind, b32 value, gal_ctoks const *ts, i32 beg, i32 end)
+{
+    gal_cond *c = PUSH(C->t, C->R->c, C->R->nc, C->R->cc);
+    c->parent = parent;
+    c->kind = (u8)kind;
+    c->value = (u8)value;
+    c->ts = ts;
+    c->beg = beg;
+    c->end = end;
+    return C->R->nc - 1;
+}
+
+// A style rule: selectors from the prelude, declarations from the block.
+static void gal_comprule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n, i32 cond, i32 layer,
+                          u8 origin, gal_str url)
+{
+    gal_spar sp;
+    gal_zero_(&sp, (iz)sizeof(sp));
+    sp.t = C->t;
+    sp.cx = C->cx;
+    sp.d = C->d;
+    sp.ts = ts;
+    sp.S = &C->R->S;
+    i32 list = gal_sellist_(&sp, n->pre, n->pre + n->npre, 0, 0);
+    if (list < 0) {
+        gal_diag_(C->t, GAL_D_SELECTOR, gal_tokstext_(ts, n->pre, n->pre + n->npre), url, ts->t[n->pre].pos);
+        return;
+    }
+    gal_cpar p;
+    gal_zero_(&p, (iz)sizeof(p));
+    p.t = C->t;
+    p.ts = ts;
+    gal_cparse_(&p, n->blk, n->blk + n->nblk, GAL_CP_BLOCK);
+    gal_declv o = {0, 0, 0};
+    for (i32 q = 0; q < p.n; q++) {
+        if (p.v[q].kind != GAL_CN_DECL) continue;   // nested rules are not supported yet
+        if (!gal_parsedecl_(C->t, C->cx, ts, &p.v[q], &o)) {
+            gal_diag_(C->t, GAL_D_DECL, p.v[q].name, url, ts->t[p.v[q].pre > 0 ? p.v[q].pre - 1 : 0].pos);
+        }
+    }
+    if (!o.n) return;
+    gal_rule *r = PUSH(C->t, C->R->r, C->R->nr, C->R->cr);
+    r->S = &C->R->S;
+    r->list = list;
+    r->d = o.v;
+    r->nd = o.n;
+    r->cond = cond;
+    r->layer = layer;
+    r->origin = origin;
+    r->src = url;
+    for (i32 q = 0; q < o.n; q++) { if (o.v[q].imp) r->hasimp = 1; else r->hasnorm = 1; }
+}
+
+static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n);
+
+// Walk a sheet's rules with an explicit stack of nested blocks.
+typedef struct { gal_cssnode *v; i32 n, i; i32 cond, layer; } gal_cframe;
+
+static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
+{
+    gal_t *t = C->t;
+    gal_ctoks *ts = gal_ctokenize_(t, src->css, 0);
+    i32 cond0 = src->cond;
+    if (src->media.data) {
+        gal_ctoks *mts = gal_ctokenize_(t, src->media, 0);
+        cond0 = gal_condnew_(C, cond0, GAL_COND_MEDIA, 0, mts, 0, mts->n - 1);
+    }
+    gal_cpar p;
+    gal_zero_(&p, (iz)sizeof(p));
+    p.t = t;
+    p.ts = ts;
+    gal_cparse_(&p, 0, ts->n - 1, GAL_CP_STYLESHEET);
+    gal_cframe stack[GAL_MAX_CSS_DEPTH];
+    i32 sp = 0;
+    stack[0].v = p.v; stack[0].n = p.n; stack[0].i = 0;
+    stack[0].cond = cond0; stack[0].layer = src->layer;
+    b32 importsok = 1;
+    while (sp >= 0) {
+        gal_cframe *f = &stack[sp];
+        if (f->i >= f->n) { sp--; continue; }
+        gal_cssnode *n = &f->v[f->i++];
+        if (n->kind == GAL_CN_QUALIFIED) {
+            importsok = 0;
+            gal_comprule_(C, ts, n, f->cond, f->layer, src->origin, src->url);
+            continue;
+        }
+        if (n->kind != GAL_CN_AT) continue;
+        gal_str name = n->name;
+        i32 pb = n->pre, pe = n->pre + n->npre;
+        b32 nest = 0;
+        i32 cond = f->cond, layer = f->layer;
+        if (gal_strieq_(name, S("import"))) {
+            if (!importsok || n->hasblock || !C->d) continue;
+            // url or string, then layer, supports(), media
+            i32 i = pb;
+            while (i < pe && ts->t[i].type == GAL_T_WS) i++;
+            gal_str url = {0, 0};
+            if (i < pe && (ts->t[i].type == GAL_T_STRING || ts->t[i].type == GAL_T_URL)) url = ts->t[i].s;
+            else if (i < pe && gal_isfn_(&ts->t[i], S("url"))) {
+                i32 j = i + 1;
+                while (j < ts->t[i].match && ts->t[j].type == GAL_T_WS) j++;
+                if (j < ts->t[i].match && ts->t[j].type == GAL_T_STRING) url = ts->t[j].s;
+                i = ts->t[i].match;
+            } else continue;
+            i++;
+            while (i < pe && ts->t[i].type == GAL_T_WS) i++;
+            i32 ilayer = layer;
+            if (i < pe && gal_vident_(&ts->t[i], "layer")) {
+                gal_layer *anon;
+                if (!C->R->nl) gal_layerget_(C, 0, ts, 0, 0);
+                anon = PUSH(t, C->R->l, C->R->nl, C->R->cl);
+                anon->parent = layer;
+                ilayer = C->R->nl - 1;
+                i++;
+            } else if (i < pe && gal_isfn_(&ts->t[i], S("layer"))) {
+                if (!C->R->nl) gal_layerget_(C, 0, ts, 0, 0);
+                ilayer = gal_layerget_(C, layer, ts, i + 1, ts->t[i].match);
+                i = ts->t[i].match + 1;
+            }
+            while (i < pe && ts->t[i].type == GAL_T_WS) i++;
+            i32 icond = cond;
+            if (i < pe && gal_isfn_(&ts->t[i], S("supports"))) {
+                b32 ok = gal_supports_(t, C->cx, C->d, ts, i + 1, ts->t[i].match, 0);
+                icond = gal_condnew_(C, icond, GAL_COND_FIXED, ok, 0, 0, 0);
+                i = ts->t[i].match + 1;
+            }
+            if (i < pe) icond = gal_condnew_(C, icond, GAL_COND_MEDIA, 0, ts, i, pe);
+            if (src->depth + 1 > GAL_MAX_IMPORT_DEPTH || C->nsheets >= GAL_MAX_SHEETS) {
+                gal_limit_(t, S("@import depth or sheet count"));
+                continue;
+            }
+            gal_str body;
+            gal_host const *h = &C->cx->host;
+            if (!h->fetch || !h->fetch(h->ctx, src->url, url, C->d->arena, &body)) {
+                gal_diag_(t, GAL_D_LOAD, url, src->url, ts->t[pb].pos);
+                continue;
+            }
+            C->nsheets++;
+            gal_sheetsrc in;
+            gal_zero_(&in, (iz)sizeof(in));
+            in.css = body;
+            in.url = url;
+            in.origin = src->origin;
+            in.depth = src->depth + 1;
+            in.cond = icond;
+            in.layer = ilayer;
+            // imported rules come before the rest of this sheet: compile now
+            gal_compsheet_(C, &in);
+            continue;
+        }
+        if (gal_strieq_(name, S("charset")) || gal_strieq_(name, S("namespace"))) continue;
+        if (gal_strieq_(name, S("layer"))) {
+            if (!C->R->nl) gal_layerget_(C, 0, ts, 0, 0);
+            if (!n->hasblock) {
+                // statement: declare each name in order
+                i32 i = pb;
+                for (;;) {
+                    i32 j = i;
+                    while (j < pe && ts->t[j].type != GAL_T_COMMA) j++;
+                    gal_layerget_(C, layer, ts, i, j);
+                    if (j >= pe) break;
+                    i = j + 1;
+                }
+                continue;
+            }
+            i32 i = pb;
+            while (i < pe && ts->t[i].type == GAL_T_WS) i++;
+            if (i < pe) layer = gal_layerget_(C, layer, ts, pb, pe);
+            else {
+                gal_layer *anon = PUSH(t, C->R->l, C->R->nl, C->R->cl);
+                anon->parent = layer;
+                layer = C->R->nl - 1;
+            }
+            nest = 1;
+        } else if (gal_strieq_(name, S("media"))) {
+            importsok = 0;
+            if (!n->hasblock) continue;
+            cond = gal_condnew_(C, cond, GAL_COND_MEDIA, 0, ts, pb, pe);
+            nest = 1;
+        } else if (gal_strieq_(name, S("supports"))) {
+            importsok = 0;
+            if (!n->hasblock) continue;
+            b32 ok = gal_supports_(t, C->cx, C->d, ts, pb, pe, 0);
+            cond = gal_condnew_(C, cond, GAL_COND_FIXED, ok, 0, 0, 0);
+            nest = 1;
+        } else if (gal_strieq_(name, S("container")) || gal_strieq_(name, S("scope")) ||
+                   gal_strieq_(name, S("starting-style"))) {
+            // container queries need layout; @scope and @starting-style
+            // are not supported: their rules never apply
+            importsok = 0;
+            continue;
+        } else {
+            importsok = 0;
+            gal_ext_atrule_(C, ts, n);
+            continue;
+        }
+        if (nest) {
+            importsok = 0;
+            if (sp + 1 >= GAL_MAX_CSS_DEPTH) { gal_limit_(t, S("CSS nesting depth")); continue; }
+            gal_cpar q;
+            gal_zero_(&q, (iz)sizeof(q));
+            q.t = t;
+            q.ts = ts;
+            gal_cparse_(&q, n->blk, n->blk + n->nblk, GAL_CP_RULES);
+            sp++;
+            stack[sp].v = q.v; stack[sp].n = q.n; stack[sp].i = 0;
+            stack[sp].cond = cond; stack[sp].layer = layer;
+        }
+    }
+}
+
+// Layer ranks: a post-order walk of the layer tree, so sublayers come
+// before their parent's own rules and the unlayered root ranks highest.
+static void gal_layerranks_(gal_t *t, gal_ruleset *R)
+{
+    if (!R->nl) {
+        gal_layer *root = PUSH(t, R->l, R->nl, R->cl);
+        root->parent = -1;
+    }
+    i32 n = R->nl, rank = 0;
+    // children lists in order of creation
+    i32 *first = NEW(t, n, i32), *next = NEW(t, n, i32), *last = NEW(t, n, i32);
+    for (i32 q = 0; q < n; q++) first[q] = next[q] = last[q] = -1;
+    for (i32 q = 1; q < n; q++) {
+        i32 p = R->l[q].parent;
+        if (p < 0) p = 0;
+        if (last[p] < 0) first[p] = q; else next[last[p]] = q;
+        last[p] = q;
+    }
+    // iterative post-order
+    i32 *stack = NEW(t, n + 1, i32), *it = NEW(t, n, i32);
+    i32 sp = 0;
+    stack[0] = 0;
+    for (i32 q = 0; q < n; q++) it[q] = first[q];
+    while (sp >= 0) {
+        i32 x = stack[sp];
+        if (it[x] >= 0) {
+            i32 c = it[x];
+            it[x] = next[c];
+            stack[++sp] = c;
+            continue;
+        }
+        R->l[x].rank = rank++;
+        sp--;
+    }
+}
+
+static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n);
+
+// ---- the cascade ----
+
+// Rule entries in the index: one per complex selector.
+typedef struct {
+    i32 rule;
+    i32 complex;    // in the rule's sels
+    u32 spec;
+} gal_rentry;
+
+typedef struct {
+    gal_rentry *e; i32 ne;
+    // CSR buckets by atom: ids, classes, names; and the rest
+    i32 *idb, *clb, *tgb;   // offsets (natoms + 1)
+    gal_rentry *ide, *cle, *tge, *uni;
+    i32 nuni;
+    i32 natoms;
+} gal_rindex;
+
+// The rules of a style computation: UA rules then the document's, with
+// their conditions evaluated for the media.
+typedef struct {
+    gal_rule *r; i32 nr;
+    u8 *active;
+    i32 *layerrank; i32 maxrank;   // per rule
+    gal_rindex ix;
+} gal_rules;
+
+static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const *m, u8 *memo)
+{
+    // memo: 0 unknown, 1 false, 2 true; conditions are evaluated parent
+    // first by index order (parents always have lower indices)
+    (void)t;
+    if (c < 0) return 1;
+    if (memo[c]) return memo[c] == 2;
+    gal_cond const *k = &R->c[c];
+    b32 v = k->parent >= 0 ? gal_condeval_(t, R, k->parent, m, memo) : 1;
+    if (v) {
+        if (k->kind == GAL_COND_FIXED) v = k->value;
+        else {
+            gal_mq q;
+            q.m = m;
+            q.ts = k->ts;
+            q.depth = 0;
+            v = gal_mqlist_(&q, k->beg, k->end);
+        }
+    }
+    memo[c] = (u8)(v ? 2 : 1);
+    return v;
+}
+
+// The rightmost compound's bucket key: 0 id, 1 class, 2 name, 3 none.
+static i32 gal_rkey_(gal_sels const *S, gal_complex const *c, gal_atom *key)
+{
+    i32 best = 3;
+    for (i32 q = 0; q < c->n; q++) {
+        gal_simple const *s = &S->s[c->first + q];
+        if (s->kind == GAL_SS_COMB) break;
+        if (s->kind == GAL_SS_ID && s->name) { *key = s->name; return 0; }
+        if (s->kind == GAL_SS_CLASS && s->name && best > 1) { *key = s->name; best = 1; }
+        if (s->kind == GAL_SS_TYPE && s->lname && s->lname == s->name && !s->ns && best > 2) { *key = s->lname; best = 2; }
+    }
+    return best;
+}
+
+static void gal_buildindex_(gal_t *t, gal_doc *d, gal_rules *RS)
+{
+    gal_rindex *X = &RS->ix;
+    i32 natoms = d->x->atoms.base + d->x->atoms.n + 1;
+    X->natoms = natoms;
+    X->idb = NEW(t, natoms + 1, i32);
+    X->clb = NEW(t, natoms + 1, i32);
+    X->tgb = NEW(t, natoms + 1, i32);
+    // count
+    i32 nid = 0, ncl = 0, ntg = 0, nun = 0;
+    for (i32 pass = 0; pass < 2; pass++) {
+        if (pass) {
+            // offsets
+            i32 a = 0, b = 0, c = 0;
+            for (i32 q = 0; q <= natoms; q++) {
+                i32 x = X->idb[q]; X->idb[q] = a; a += x;
+                x = X->clb[q]; X->clb[q] = b; b += x;
+                x = X->tgb[q]; X->tgb[q] = c; c += x;
+            }
+            X->ide = NEW(t, nid + 1, gal_rentry);
+            X->cle = NEW(t, ncl + 1, gal_rentry);
+            X->tge = NEW(t, ntg + 1, gal_rentry);
+            X->uni = NEW(t, nun + 1, gal_rentry);
+        }
+        for (i32 r = 0; r < RS->nr; r++) {
+            if (!RS->active[r]) continue;
+            gal_rule const *R = &RS->r[r];
+            gal_sellist L = R->S->lists[R->list];
+            for (i32 k = 0; k < L.n; k++) {
+                gal_complex const *c = &R->S->c[L.first + k];
+                gal_atom key = 0;
+                i32 kind = gal_rkey_(R->S, c, &key);
+                if (key >= natoms) kind = 3;
+                gal_rentry e = {r, L.first + k, c->spec};
+                if (!pass) {
+                    if (kind == 0) { X->idb[key]++; nid++; }
+                    else if (kind == 1) { X->clb[key]++; ncl++; }
+                    else if (kind == 2) { X->tgb[key]++; ntg++; }
+                    else nun++;
+                } else {
+                    if (kind == 0) X->ide[X->idb[key]++] = e;
+                    else if (kind == 1) X->cle[X->clb[key]++] = e;
+                    else if (kind == 2) X->tge[X->tgb[key]++] = e;
+                    else X->uni[X->nuni++] = e;
+                }
+            }
+        }
+    }
+    // the fill pass advanced each offset to its bucket's end: shift back
+    for (i32 q = natoms; q > 0; q--) { X->idb[q] = X->idb[q-1]; X->clb[q] = X->clb[q-1]; X->tgb[q] = X->tgb[q-1]; }
+    X->idb[0] = X->clb[0] = X->tgb[0] = 0;
+}
+
+// A matched rule for an element: its cascade key and the rule.
+typedef struct { u64 key; i32 rule; u8 imp; u8 pseudo; } gal_match;
+
+// The cascade key: origin and importance level, layer, style attribute,
+// specificity, and order.
+static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32 styleattr)
+{
+    gal_rule const *R = &RS->r[rule];
+    u64 level;
+    if (!imp) level = R->origin;                       // 0 UA, 1 user, 2 author
+    else level = 5 - R->origin;                        // 3 author!, 4 user!, 5 UA!
+    u64 lr = (u64)RS->layerrank[rule];
+    if (imp) lr = (u64)RS->maxrank - lr;
+    if (lr > 0xfff) lr = 0xfff;
+    u32 a = spec >> 20, b = spec >> 10 & 1023, c = spec & 1023;
+    if (a > 255) a = 255;
+    if (b > 255) b = 255;
+    if (c > 255) c = 255;
+    u64 sp = (u64)a << 16 | (u64)b << 8 | c;
+    u64 order = (u64)rule & 0xffffff;
+    return level << 61 | lr << 49 | (u64)(styleattr ? 1 : 0) << 48 | sp << 24 | order;
+}
+
+// Sort matches by key (stable merge sort into scratch).
+static void gal_sortmatches_(gal_match *v, i32 n, gal_match *tmp)
+{
+    for (i32 w = 1; w < n; w *= 2) {
+        for (i32 lo = 0; lo < n; lo += 2 * w) {
+            i32 mid = lo + w < n ? lo + w : n, hi = lo + 2 * w < n ? lo + 2 * w : n;
+            i32 a = lo, b = mid, k = lo;
+            while (a < mid && b < hi) tmp[k++] = v[b].key < v[a].key ? v[b++] : v[a++];
+            while (a < mid) tmp[k++] = v[a++];
+            while (b < hi) tmp[k++] = v[b++];
+        }
+        for (i32 q = 0; q < n; q++) v[q] = tmp[q];
+    }
+}
+
+// ---- per-document style state ----
+
+typedef struct gal_sstate_ {
+    gal_ruleset **sets; i32 nsets;   // UA first, then the document's sheets
+    i32 *setfirst;                    // first rule of each set in the merged list
+    gal_rules RS;
+    gal_einfo *E;
+    gal_decl **sattr; i32 *nsattr;    // style attribute declarations by element
+    gal_cstyle init;
+    gal_cstyle const **pseudo;        // nelems * GAL_PSEUDO_COUNT
+    gal_customs const **customs;      // by element (also in the style)
+    gal_media media;
+    b32 dark;
+} gal_sstate;
+
+// Scratch for one worker.
+typedef struct {
+    gal_t t;
+    gal_arena arena;
+    gal_match *m, *tmp; i32 cm;
+    gal_decl const *win[GAL_P_COUNT];
+    gal_decl const *prev[GAL_P_COUNT];
+    u8 wlev[GAL_P_COUNT];
+    gal_decl const **cust; i32 ncust, ccust;
+    b32 failed;
+} gal_wstate;
+
+typedef struct {
+    gal_doc *d;
+    gal_sstate *st;
+    gal_wstate *w; i32 nw;
+    i32 *order;       // elements by level
+    i32 *levelstart;  // levels: order[levelstart[l] .. levelstart[l+1])
+    i32 level;        // the level being run
+    gal_media const *m;
+} gal_sjob;
+
+#define GAL_STYLE_CHUNK 64
+
+static gal_cstyle const *gal_parentstyle_(gal_doc *d, gal_sstate *st, i32 e)
+{
+    i32 p = st->E[e].parent;
+    return p >= 0 ? &d->styles[p] : &st->init;
+}
+
+// Collect winners from sorted matches of one pseudo kind (0: the
+// element). Style attribute declarations are added at their place.
+static void gal_cascade_(gal_wstate *W, gal_rules const *RS, gal_match const *m, i32 n, i32 pseudo,
+                         gal_decl const *sa, i32 nsa)
+{
+    for (i32 q = 0; q < GAL_P_COUNT; q++) { W->win[q] = 0; W->prev[q] = 0; W->wlev[q] = 0; }
+    W->ncust = 0;
+    for (i32 k = 0; k < n; k++) {
+        if (m[k].pseudo != pseudo) continue;
+        gal_decl const *dv;
+        i32 nd;
+        u8 origin;
+        if (m[k].rule < 0) { dv = sa; nd = nsa; origin = GAL_ORIGIN_AUTHOR; }
+        else { dv = RS->r[m[k].rule].d; nd = RS->r[m[k].rule].nd; origin = RS->r[m[k].rule].origin; }
+        for (i32 q = 0; q < nd; q++) {
+            gal_decl const *dl = &dv[q];
+            if (dl->imp != m[k].imp) continue;
+            if (dl->prop == GAL_P_CUSTOM) {
+                gal_raw const *r = (gal_raw const *)dl->v.p;
+                i32 f = -1;
+                for (i32 c = 0; c < W->ncust && f < 0; c++) {
+                    if (gal_streq_(((gal_raw const *)W->cust[c]->v.p)->name, r->name)) f = c;
+                }
+                if (f < 0) *PUSH(&W->t, W->cust, W->ncust, W->ccust) = dl;
+                else W->cust[f] = dl;
+                continue;
+            }
+            i32 p = dl->prop;
+            u8 lev = (u8)(origin + 1);
+            if (W->win[p] && W->wlev[p] < lev) W->prev[p] = W->win[p];
+            else if (!W->win[p]) W->prev[p] = 0;
+            W->win[p] = dl;
+            W->wlev[p] = lev;
+        }
+    }
+}
+
+static void gal_sortstr_(gal_str *names, gal_str *vals, i32 n)
+{
+    for (i32 i = 1; i < n; i++) {
+        gal_str a = names[i], b = vals[i];
+        i32 j = i;
+        for (; j > 0; j--) {
+            gal_str x = names[j-1];
+            i32 cmp = 0;
+            iz k = 0;
+            for (; !cmp && k < x.len && k < a.len; k++) cmp = (i32)(u8)x.data[k] - (i32)(u8)a.data[k];
+            if (!cmp) cmp = (i32)(x.len - a.len);
+            if (cmp <= 0) break;
+            names[j] = names[j-1];
+            vals[j] = vals[j-1];
+        }
+        names[j] = a;
+        vals[j] = b;
+    }
+}
+
+// Compute a style from the winners in W into s.
+static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_cstyle const *parent,
+                            b32 root, i32 parentdisplay, b32 pseudo)
+{
+    gal_doc *d = J->d;
+    gal_sstate *st = J->st;
+    gal_cc c;
+    gal_zero_(&c, (iz)sizeof(c));
+    c.t = &W->t;
+    c.d = d;
+    c.m = J->m;
+    c.s = s;
+    c.parent = parent;
+    c.init = &st->init;
+    c.root = root ? 0 : &d->styles[d->nodes[d->elems[0]].elem];
+    c.dark = st->dark;
+    *s = st->init;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) if (gal_props_[p].inherited) gal_copyprop_(s, parent, p);
+    s->font = parent->font;
+    s->lang = parent->lang;
+    // custom properties
+    gal_customs const *inh = parent->customs;
+    gal_cvars V;
+    gal_zero_(&V, (iz)sizeof(V));
+    if (W->ncust) {
+        i32 n = W->ncust;
+        V.n = n;
+        V.names = NEW(&W->t, n, gal_str);
+        V.decl = (gal_decl const **)NEW(&W->t, n, gal_decl *);
+        V.out = NEW(&W->t, n, gal_str);
+        V.state = NEW(&W->t, n, u8);
+        for (i32 q = 0; q < n; q++) { V.decl[q] = W->cust[q]; V.names[q] = ((gal_raw const *)W->cust[q]->v.p)->name; }
+        for (i32 q = 0; q < n; q++) { gal_str tmp; gal_varresolve_(&c, &V, inh, V.names[q], &tmp, 0); }
+        // merge: inherited ones not overridden, plus the valid own ones
+        i32 ni = inh ? inh->n : 0, cnt = 0;
+        gal_str *names = NEW(&W->t, ni + n, gal_str), *vals = NEW(&W->t, ni + n, gal_str);
+        for (i32 q = 0; q < ni; q++) {
+            b32 over = 0;
+            for (i32 r = 0; r < n && !over; r++) over = gal_streq_(V.names[r], inh->names[q]);
+            if (!over) { names[cnt] = inh->names[q]; vals[cnt] = inh->values[q]; cnt++; }
+        }
+        for (i32 r = 0; r < n; r++) {
+            if (V.state[r] != 2) continue;
+            if (V.decl[r]->wide == GAL_W_INITIAL) continue;
+            names[cnt] = V.names[r];
+            vals[cnt] = V.out[r];
+            cnt++;
+        }
+        gal_sortstr_(names, vals, cnt);
+        gal_customs *cs = NEW(&W->t, 1, gal_customs);
+        cs->n = cnt;
+        cs->names = names;
+        cs->values = vals;
+        s->customs = cs;
+    } else {
+        s->customs = inh;
+    }
+    // order: color, fonts, line-height, then the rest
+    static i32 const first[] = {
+        GAL_P_COLOR, GAL_P_FONT_SIZE, GAL_P_FONT_FAMILY, GAL_P_FONT_WEIGHT, GAL_P_FONT_STYLE,
+        GAL_P_FONT_STRETCH, GAL_P_LINE_HEIGHT,
+    };
+    u8 done[GAL_P_COUNT];
+    for (i32 q = 0; q < GAL_P_COUNT; q++) done[q] = 0;
+    for (i32 k = 0; k < countof(first); k++) {
+        i32 p = first[k];
+        if (p == GAL_P_LINE_HEIGHT) {
+            // the font handle before line-height (lh, ex and ch need it)
+            gal_cstyle const *pa = parent;
+            b32 same = !root && pa->font_family == s->font_family && pa->nfont_family == s->nfont_family &&
+                       pa->font_weight == s->font_weight && pa->font_style == s->font_style &&
+                       pa->font_stretch == s->font_stretch;
+            if (!same && d->cx->host.font) {
+                gal_fontreq fr;
+                fr.families = s->font_family;
+                fr.nfamilies = s->nfont_family;
+                fr.weight = s->font_weight;
+                fr.style = s->font_style;
+                fr.stretch = s->font_stretch;
+                s->font = d->cx->host.font(d->cx->host.ctx, &fr);
+            }
+            c.have = 0;
+        }
+        if (W->win[p]) gal_ccdecl_(&c, &V, inh, W->win[p], W->prev[p]);
+        done[p] = 1;
+    }
+    for (i32 p = 0; p < GAL_P_COUNT; p++) {
+        if (done[p] || !W->win[p]) continue;
+        gal_ccdecl_(&c, &V, inh, W->win[p], W->prev[p]);
+    }
+    // the lang attribute
+    if (!pseudo) {
+        gal_str l = gal_attr_get(d, d->elems[e], GAL_A_lang);
+        if (l.data) s->lang = l;
+    }
+    gal_fixup_(&c, root, parentdisplay, pseudo);
+}
+
+// Style one element: match, cascade, compute; and its pseudo-elements.
+static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
+{
+    gal_doc *d = J->d;
+    gal_sstate *st = J->st;
+    gal_rules const *RS = &st->RS;
+    gal_rindex const *X = &RS->ix;
+    gal_einfo const *ei = &st->E[e];
+    gal_node const *nd = &d->nodes[d->elems[e]];
+    gal_mctx mc;
+    gal_zero_(&mc, (iz)sizeof(mc));
+    mc.d = d;
+    mc.E = st->E;
+    mc.scope = -1;
+    i32 nm = 0;
+    u32 pseudos = 0;
+    // candidate buckets
+    gal_rentry const *bk[4 + 64];
+    i32 bn[4 + 64], nb = 0;
+    if (ei->id > 0 && ei->id < X->natoms) { bk[nb] = X->ide + X->idb[ei->id]; bn[nb++] = X->idb[ei->id + 1] - X->idb[ei->id]; }
+    for (i32 q = 0; q < ei->ncls && nb < 64; q++) {
+        gal_atom a = ei->cls[q];
+        b32 dup = 0;
+        for (i32 r = 0; r < q && !dup; r++) dup = ei->cls[r] == a;
+        if (dup || a <= 0 || a >= X->natoms) continue;
+        bk[nb] = X->cle + X->clb[a];
+        bn[nb++] = X->clb[a + 1] - X->clb[a];
+    }
+    if (nd->name > 0 && nd->name < X->natoms) { bk[nb] = X->tge + X->tgb[nd->name]; bn[nb++] = X->tgb[nd->name + 1] - X->tgb[nd->name]; }
+    bk[nb] = X->uni;
+    bn[nb++] = X->nuni;
+    for (i32 b = 0; b < nb; b++) {
+        for (i32 k = 0; k < bn[b]; k++) {
+            gal_rentry const *en = &bk[b][k];
+            gal_rule const *R = &RS->r[en->rule];
+            gal_complex const *cx = &R->S->c[en->complex];
+            if (cx->pseudo == GAL_PSEUDO_COUNT) continue;   // pseudo-elements galley does not make
+            if (!gal_bloomok_(cx, ei)) continue;
+            mc.S = R->S;
+            if (!gal_complexmatch_(&mc, cx, e)) continue;
+            for (i32 imp = 0; imp < 2; imp++) {
+                if (imp ? !R->hasimp : !R->hasnorm) continue;
+                if (nm + 2 > W->cm) {
+                    i32 nc = W->cm ? W->cm * 2 : 64;
+                    gal_match *a = NEWRAW(&W->t, nc, gal_match), *b2 = NEWRAW(&W->t, nc, gal_match);
+                    gal_cpy_(a, W->m, (iz)nm * (iz)sizeof(gal_match));
+                    W->m = a;
+                    W->tmp = b2;
+                    W->cm = nc;
+                }
+                gal_match *mt = &W->m[nm++];
+                mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0);
+                mt->rule = en->rule;
+                mt->imp = (u8)imp;
+                mt->pseudo = cx->pseudo;
+                pseudos |= 1u << cx->pseudo;
+            }
+        }
+    }
+    // the style attribute: author, above every selector
+    gal_decl const *sa = st->sattr ? st->sattr[e] : 0;
+    i32 nsa = st->nsattr ? st->nsattr[e] : 0;
+    if (nsa) {
+        for (i32 imp = 0; imp < 2; imp++) {
+            if (nm + 2 > W->cm) {
+                i32 nc = W->cm ? W->cm * 2 : 64;
+                gal_match *a = NEWRAW(&W->t, nc, gal_match), *b2 = NEWRAW(&W->t, nc, gal_match);
+                gal_cpy_(a, W->m, (iz)nm * (iz)sizeof(gal_match));
+                W->m = a;
+                W->tmp = b2;
+                W->cm = nc;
+            }
+            gal_match *mt = &W->m[nm++];
+            u64 level = imp ? 3 : 2;
+            u64 lr = imp ? 0 : (u64)RS->maxrank;
+            mt->key = level << 61 | (lr > 0xfff ? 0xfff : lr) << 49 | (u64)1 << 48;
+            mt->rule = -1;
+            mt->imp = (u8)imp;
+            mt->pseudo = 0;
+        }
+    }
+    gal_sortmatches_(W->m, nm, W->tmp);
+    // the element
+    gal_cascade_(W, RS, W->m, nm, 0, sa, nsa);
+    gal_cstyle *s = &d->styles[e];
+    gal_cstyle const *parent = gal_parentstyle_(d, st, e);
+    b32 root = ei->parent < 0;
+    i32 pdisp = root ? GAL_DISPLAY_BLOCK : parent->display;
+    gal_computeone_(J, W, e, s, parent, root, pdisp, 0);
+    // pseudo-elements: ::before and ::after with content, ::marker on
+    // list items, ::placeholder when styled
+    b32 listitem = s->display == GAL_DISPLAY_LIST_ITEM || s->display == GAL_DISPLAY_INLINE_LIST_ITEM;
+    for (i32 pk = GAL_PSEUDO_BEFORE; pk < GAL_PSEUDO_COUNT; pk++) {
+        b32 want = (pseudos >> pk & 1) || (pk == GAL_PSEUDO_MARKER && listitem);
+        if (!want || s->display == GAL_DISPLAY_NONE) continue;
+        if (pk == GAL_PSEUDO_MARKER && !listitem) continue;
+        gal_cascade_(W, RS, W->m, nm, pk, 0, 0);
+        gal_cstyle *ps = NEW(&W->t, 1, gal_cstyle);
+        gal_computeone_(J, W, e, ps, s, 0, s->display, 1);
+        if (pk == GAL_PSEUDO_BEFORE || pk == GAL_PSEUDO_AFTER) {
+            if (ps->content_kind != GAL_CONTENT_LIST || ps->display == GAL_DISPLAY_NONE) continue;
+            if (pk == GAL_PSEUDO_BEFORE) s->has_before = 1; else s->has_after = 1;
+        }
+        if (pk == GAL_PSEUDO_MARKER) s->has_marker = 1;
+        st->pseudo[(iz)e * GAL_PSEUDO_COUNT + pk] = ps;
+    }
+}
+
+typedef struct { gal_sjob *J; i32 i, w; } gal_sjobarg;
+
+static void gal_stylechunk_(void *arg)
+{
+    gal_sjobarg *a = (gal_sjobarg *)arg;
+    gal_sjob *J = a->J;
+    gal_wstate *W = &J->w[a->w];
+    i32 l = J->level;
+    i32 b = J->levelstart[l] + a->i * GAL_STYLE_CHUNK, e = J->levelstart[l + 1];
+    if (b + GAL_STYLE_CHUNK < e) e = b + GAL_STYLE_CHUNK;
+    for (i32 k = b; k < e; k++) {
+        gal_mark mk = gal_save(W->t.arena);
+        (void)mk;
+        gal_styleelem_(J, W, J->order[k]);
+    }
+}
+
+static void gal_stylejob_(void *arg, i32 i, i32 w)
+{
+    gal_sjob *J = (gal_sjob *)arg;
+    gal_wstate *W = &J->w[w];
+    if (W->failed) return;
+    gal_sjobarg a = {J, i, w};
+    if (!gal_run_(&W->t, &J->d->cx->host, gal_stylechunk_, &a)) W->failed = 1;
+}
+
+// ---- sheets of a document ----
+
+typedef struct {
+    gal_comp C;
+    gal_sheetsrc src;
+    gal_ruleset *out;
+    gal_t t;
+    gal_arena arena;
+    b32 failed;
+} gal_sheetjob;
+
+typedef struct { gal_doc *d; gal_sheetjob *jobs; gal_t *main; b32 workers; } gal_sheetrun;
+
+static void gal_sheetcompile_(void *arg)
+{
+    gal_sheetjob *j = (gal_sheetjob *)arg;
+    j->C.t = &j->t;
+    j->out = NEW(&j->t, 1, gal_ruleset);
+    j->C.R = j->out;
+    gal_compsheet_(&j->C, &j->src);
+}
+
+static void gal_sheetjob_(void *arg, i32 i, i32 w)
+{
+    gal_sheetrun *r = (gal_sheetrun *)arg;
+    gal_sheetjob *j = &r->jobs[i];
+    (void)w;
+    if (!gal_run_(&j->t, &r->d->cx->host, gal_sheetcompile_, j)) j->failed = 1;
+}
+
+// The text of an element's text children (for <style>).
+static gal_str gal_textof_(gal_t *t, gal_doc *d, i32 node)
+{
+    gal_node *N = d->nodes;
+    i32 c = N[node].first;
+    if (c && N[c].type == GAL_TEXT && !N[c].next) return N[c].text;
+    gal_buf b = {0, 0, 0};
+    for (; c; c = N[c].next) if (N[c].type == GAL_TEXT) gal_bputs_(t, &b, N[c].text);
+    gal_str r = {b.data ? b.data : "", b.len};
+    return r;
+}
+
+static b32 gal_relstylesheet_(gal_str rel)
+{
+    for (iz i = 0; i < rel.len;) {
+        while (i < rel.len && gal_isspace_((u8)rel.data[i])) i++;
+        iz j = i;
+        while (j < rel.len && !gal_isspace_((u8)rel.data[j])) j++;
+        gal_str w = {rel.data + i, j - i};
+        if (gal_strieq_(w, S("stylesheet"))) return 1;
+        i = j;
+    }
+    return 0;
+}
+
+// Host-added sheets (gal_add_sheet), kept on the document.
+typedef struct gal_extrasheet { gal_str css, url; u8 origin; struct gal_extrasheet *next; } gal_extrasheet;
+
+// ---- context: the UA sheet ----
+
+typedef struct { gal_t *t; gal_ctx *cx; } gal_uajob;
+
+static void gal_compileua_job_(void *arg)
+{
+    gal_uajob *j = (gal_uajob *)arg;
+    gal_ctx *cx = j->cx;
+    struct gal_ctxx *X = gal_ctxx_(cx);
+    if (!X) gal_oom_(j->t);
+    gal_comp C;
+    gal_zero_(&C, (iz)sizeof(C));
+    C.t = j->t;
+    C.cx = cx;
+    C.R = NEW(j->t, 1, gal_ruleset);
+    gal_sheetsrc src;
+    gal_zero_(&src, (iz)sizeof(src));
+    src.css.data = gal_uacss_;
+    src.css.len = (iz)sizeof(gal_uacss_) - 1;
+    src.url = S("galley:ua");
+    src.origin = GAL_ORIGIN_UA;
+    src.cond = -1;
+    gal_compsheet_(&C, &src);
+    if (X->uacss.len) {
+        src.css.data = X->uacss.data;
+        src.css.len = X->uacss.len;
+        src.url = S("galley:ua-ext");
+        gal_compsheet_(&C, &src);
+    }
+    X->ua = C.R;
+}
+
+// (Re)compile the context's UA rules: at gal_new and after each
+// gal_ext_uastyle, before any document exists.
+static b32 gal_compileua_(gal_ctx *cx)
+{
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = cx;
+    t.arena = cx->arena;
+    gal_uajob j = {&t, cx};
+    return gal_run_(&t, &cx->host, gal_compileua_job_, &j);
+}
+
+// Custom at-rules: the extension's callback sees the prelude and block.
+static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n)
+{
+    struct gal_ctxx *X = C->cx->x;
+    if (!X) return;
+    for (i32 q = 0; q < X->natrule; q++) {
+        if (!gal_strieq_(X->atrule[q].name, n->name)) continue;
+        if (!C->d) return;   // not in the UA sheet
+        X->atrule[q].fn(X->atrule[q].ctx, C->d, ts, n->pre, n->pre + n->npre,
+                        n->hasblock ? n->blk : -1, n->hasblock ? n->blk + n->nblk : -1);
+        return;
+    }
+}
+
+// ---- gal_style ----
+
+typedef struct {
+    gal_t *t;
+    gal_doc *d;
+    gal_media const *m;
+} gal_stylearg;
+
+static void gal_mergelayers_(gal_t *t, gal_sstate *st)
+{
+    gal_ruleset G;
+    gal_zero_(&G, (iz)sizeof(G));
+    gal_layer *root = PUSH(t, G.l, G.nl, G.cl);
+    root->parent = -1;
+    i32 **maps = NEW(t, st->nsets, i32 *);
+    for (i32 s = 0; s < st->nsets; s++) {
+        gal_ruleset *R = st->sets[s];
+        i32 nl = R->nl ? R->nl : 1;
+        maps[s] = NEW(t, nl, i32);
+        for (i32 q = 1; q < R->nl; q++) {
+            i32 gp = R->l[q].parent >= 0 ? maps[s][R->l[q].parent] : 0;
+            gal_str nm = R->l[q].name;
+            i32 found = -1;
+            if (nm.len) {
+                for (i32 g = 1; g < G.nl && found < 0; g++) {
+                    if (G.l[g].parent == gp && G.l[g].name.len && gal_streq_(G.l[g].name, nm)) found = g;
+                }
+            }
+            if (found < 0) {
+                gal_layer *l = PUSH(t, G.l, G.nl, G.cl);
+                l->parent = gp;
+                l->name = nm;
+                found = G.nl - 1;
+            }
+            maps[s][q] = found;
+        }
+    }
+    gal_layerranks_(t, &G);
+    st->RS.maxrank = G.l[0].rank;
+    for (i32 s = 0; s < st->nsets; s++) {
+        gal_ruleset *R = st->sets[s];
+        for (i32 q = 0; q < R->nr; q++) {
+            i32 lay = R->r[q].layer;
+            i32 g = lay > 0 && lay < R->nl ? maps[s][lay] : 0;
+            st->RS.layerrank[st->setfirst[s] + q] = G.l[g].rank;
+        }
+    }
+}
+
+static void gal_style_job_(void *arg)
+{
+    gal_stylearg *A = (gal_stylearg *)arg;
+    gal_t *t = A->t;
+    gal_doc *d = A->d;
+    gal_ctx *cx = d->cx;
+    gal_sstate *st = NEW(t, 1, gal_sstate);
+    st->media = *A->m;
+    if (st->media.dpr <= 0) st->media.dpr = 1;
+    gal_media const *m = &st->media;
+    st->dark = m->dark;
+    d->x->style = st;
+    // element facts (interns ids and classes before selectors look them up)
+    st->E = NEW(t, d->nelems + 1, gal_einfo);
+    gal_einfo_(t, d, st->E);
+
+    // sheet sources: host sheets (user, then author), then the document's
+    gal_sheetsrc *srcs = 0;
+    i32 ns = 0, cs = 0;
+    for (i32 origin = GAL_ORIGIN_USER; origin <= GAL_ORIGIN_AUTHOR; origin++) {
+        for (gal_extrasheet *x = d->x->extra; x; x = x->next) {
+            if (x->origin != origin) continue;
+            gal_sheetsrc *s = PUSH(t, srcs, ns, cs);
+            s->css = x->css; s->url = x->url; s->origin = (u8)origin; s->cond = -1;
+        }
+    }
+    gal_node *N = d->nodes;
+    for (i32 e = 0; e < d->nelems; e++) {
+        i32 node = d->elems[e];
+        gal_node *n = &N[node];
+        if (n->ns != GAL_NS_HTML && !(n->ns == GAL_NS_SVG && n->name == GAL_A_style)) continue;
+        gal_str css = {0, 0}, url = d->url, media = {0, 0};
+        if (n->name == GAL_A_style) {
+            css = gal_textof_(t, d, node);
+            media = gal_attr_get(d, node, GAL_A_media);
+        } else if (n->name == GAL_A_link && n->ns == GAL_NS_HTML) {
+            gal_str rel = gal_attr_get(d, node, GAL_A_rel), href = gal_attr_get(d, node, GAL_A_href);
+            if (!gal_relstylesheet_(rel) || !href.data || gal_attr_get(d, node, GAL_A_disabled).data) continue;
+            if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
+            gal_host const *h = &cx->host;
+            if (!h->fetch || !h->fetch(h->ctx, d->url, href, d->arena, &css)) {
+                gal_diag_(t, GAL_D_LOAD, href, d->url, -1);
+                continue;
+            }
+            url = href;
+            media = gal_attr_get(d, node, GAL_A_media);
+        } else continue;
+        if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
+        gal_sheetsrc *s = PUSH(t, srcs, ns, cs);
+        s->css = css; s->url = url; s->origin = GAL_ORIGIN_AUTHOR; s->cond = -1;
+        s->layer = 0;
+        s->media = media;   // the media attribute: a condition made when compiling
+    }
+    // style attributes
+    st->sattr = NEW(t, d->nelems + 1, gal_decl *);
+    st->nsattr = NEW(t, d->nelems + 1, i32);
+    for (i32 e = 0; e < d->nelems; e++) {
+        i32 node = d->elems[e];
+        gal_str sv = gal_attr_get(d, node, GAL_A_style);
+        if (!sv.data || !sv.len || d->nodes[node].ns == GAL_NS_MATHML) continue;
+        gal_ctoks *ts = gal_ctokenize_(t, sv, 0);
+        gal_cpar p;
+        gal_zero_(&p, (iz)sizeof(p));
+        p.t = t;
+        p.ts = ts;
+        gal_cparse_(&p, 0, ts->n - 1, GAL_CP_DECLS);
+        gal_declv o = {0, 0, 0};
+        for (i32 q = 0; q < p.n; q++) {
+            if (p.v[q].kind != GAL_CN_DECL) continue;
+            if (!gal_parsedecl_(t, cx, ts, &p.v[q], &o)) gal_diag_(t, GAL_D_DECL, p.v[q].name, S("style attribute"), -1);
+        }
+        st->sattr[e] = o.v;
+        st->nsattr[e] = o.n;
+    }
+
+    // compile the sheets, one job each
+    gal_sheetjob *jobs = NEW(t, ns + 1, gal_sheetjob);
+    b32 par = cx->workers.run && d->arena->grow && ns > 1;
+    for (i32 q = 0; q < ns; q++) {
+        gal_sheetjob *j = &jobs[q];
+        j->src = srcs[q];
+        j->C.cx = cx;
+        j->C.d = d;
+        j->C.m = m;
+        j->C.nsheets = ns;
+        j->t.cx = cx;
+        j->t.doc = d;
+        j->t.worker = par ? 1 : 0;
+        if (par) {
+            j->arena.grow = d->arena->grow;
+            j->arena.drop = d->arena->drop;
+            j->arena.ctx = d->arena->ctx;
+            j->t.arena = &j->arena;
+        } else {
+            j->t.arena = t->arena;
+        }
+    }
+    gal_sheetrun run = {d, jobs, t, par};
+    if (par) cx->workers.run(cx->workers.ctx, ns, gal_sheetjob_, &run);
+    else for (i32 q = 0; q < ns; q++) gal_sheetjob_(&run, q, 0);
+    for (i32 q = 0; q < ns; q++) {
+        if (par) gal_splice_(d->arena, &jobs[q].arena);
+        if (jobs[q].failed) gal_oom_(t);
+    }
+
+    // merge: UA rules, then each sheet's
+    st->nsets = ns + 1;
+    st->sets = NEW(t, ns + 1, gal_ruleset *);
+    st->setfirst = NEW(t, ns + 2, i32);
+    st->sets[0] = cx->x->ua;
+    for (i32 q = 0; q < ns; q++) st->sets[q + 1] = jobs[q].out;
+    i32 nr = 0;
+    for (i32 s = 0; s < st->nsets; s++) { st->setfirst[s] = nr; nr += st->sets[s]->nr; }
+    st->setfirst[st->nsets] = nr;
+    if (nr >= (1 << 24)) gal_oom_(t);
+    st->RS.r = NEW(t, nr + 1, gal_rule);
+    st->RS.nr = nr;
+    st->RS.active = NEW(t, nr + 1, u8);
+    st->RS.layerrank = NEW(t, nr + 1, i32);
+    for (i32 s = 0; s < st->nsets; s++) {
+        gal_ruleset *R = st->sets[s];
+        u8 *memo = NEW(t, R->nc + 1, u8);
+        for (i32 q = 0; q < R->nr; q++) {
+            st->RS.r[st->setfirst[s] + q] = R->r[q];
+            st->RS.active[st->setfirst[s] + q] = (u8)gal_condeval_(t, R, R->r[q].cond, m, memo);
+        }
+    }
+    gal_mergelayers_(t, st);
+    gal_buildindex_(t, d, &st->RS);
+
+    // initial style, then levels
+    gal_initstyle_(&st->init, m);
+    d->styles = NEW(t, d->nelems + 1, gal_cstyle);
+    st->pseudo = (gal_cstyle const **)NEW(t, (iz)(d->nelems + 1) * GAL_PSEUDO_COUNT, gal_cstyle *);
+    i32 *depth = NEW(t, d->nelems + 1, i32);
+    i32 maxd = 0;
+    for (i32 e = 0; e < d->nelems; e++) {
+        i32 p = st->E[e].parent;
+        depth[e] = p >= 0 ? depth[p] + 1 : 0;
+        if (depth[e] > maxd) maxd = depth[e];
+    }
+    i32 *ls = NEW(t, maxd + 3, i32), *order = NEW(t, d->nelems + 1, i32);
+    for (i32 e = 0; e < d->nelems; e++) ls[depth[e] + 1]++;
+    for (i32 l = 1; l <= maxd + 2; l++) ls[l] += ls[l - 1];
+    i32 *fill = NEW(t, maxd + 2, i32);
+    for (i32 e = 0; e < d->nelems; e++) order[ls[depth[e]] + fill[depth[e]]++] = e;
+
+    gal_sjob J;
+    gal_zero_(&J, (iz)sizeof(J));
+    J.d = d;
+    J.st = st;
+    J.m = m;
+    J.order = order;
+    J.levelstart = ls;
+    b32 threads = cx->workers.run && d->arena->grow;
+    J.nw = threads ? cx->workers.nworkers : 1;
+    J.w = NEW(t, J.nw, gal_wstate);
+    for (i32 w = 0; w < J.nw; w++) {
+        gal_wstate *W = &J.w[w];
+        W->t.cx = cx;
+        W->t.doc = d;
+        W->t.worker = threads ? 1 + w : 0;
+        if (threads) {
+            W->arena.grow = d->arena->grow;
+            W->arena.drop = d->arena->drop;
+            W->arena.ctx = d->arena->ctx;
+            W->t.arena = &W->arena;
+        } else W->t.arena = t->arena;
+    }
+    for (i32 l = 0; l <= maxd; l++) {
+        J.level = l;
+        i32 cnt = ls[l + 1] - ls[l];
+        i32 nj = (cnt + GAL_STYLE_CHUNK - 1) / GAL_STYLE_CHUNK;
+        if (threads && nj > 1) cx->workers.run(cx->workers.ctx, nj, gal_stylejob_, &J);
+        else for (i32 q = 0; q < nj; q++) gal_stylejob_(&J, q, 0);
+        for (i32 w = 0; w < J.nw; w++) if (J.w[w].failed) goto done;
+    }
+done:
+    for (i32 w = 0; w < J.nw; w++) {
+        if (threads) gal_splice_(d->arena, &J.w[w].arena);
+        if (J.w[w].failed) gal_oom_(t);
+    }
+}
+
+int32_t gal_style(gal_doc *d, gal_media const *m)
+{
+    if (!d || d->failed || !m) return 0;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = d->cx;
+    t.arena = d->arena;
+    t.doc = d;
+    gal_stylearg a = {&t, d, m};
+    if (!gal_run_(&t, &d->cx->host, gal_style_job_, &a)) {
+        d->failed = 1;
+        d->styles = 0;
+        gal_diag_(&t, GAL_D_OOM, S("gal_style"), S(""), -1);
+        return 0;
+    }
+    return 1;
+}
+
+typedef struct { gal_t *t; gal_doc *d; gal_str css, url; i32 origin; } gal_addsheetarg;
+
+static void gal_addsheet_job_(void *arg)
+{
+    gal_addsheetarg *a = (gal_addsheetarg *)arg;
+    gal_extrasheet *x = NEW(a->t, 1, gal_extrasheet);
+    x->css = a->css;
+    x->url = a->url;
+    x->origin = (u8)a->origin;
+    gal_extrasheet **p = &a->d->x->extra;
+    while (*p) p = &(*p)->next;
+    *p = x;
+}
+
+int32_t gal_add_sheet(gal_doc *d, gal_str css, gal_str url, int32_t origin)
+{
+    if (!d || d->failed || origin < GAL_ORIGIN_USER || origin > GAL_ORIGIN_AUTHOR) return 0;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = d->cx;
+    t.arena = d->arena;
+    gal_addsheetarg a = {&t, d, css, url, origin};
+    return gal_run_(&t, &d->cx->host, gal_addsheet_job_, &a);
+}
+
+gal_cstyle const *gal_style_of(gal_doc *d, int32_t node)
+{
+    if (!d || !d->styles || node <= 0 || node >= d->nnodes || d->nodes[node].type != GAL_ELEMENT) return 0;
+    return &d->styles[d->nodes[node].elem];
+}
+
+gal_cstyle const *gal_pseudo_style(gal_doc *d, int32_t node, int32_t pseudo)
+{
+    if (!gal_style_of(d, node) || pseudo <= 0 || pseudo >= GAL_PSEUDO_COUNT) return 0;
+    gal_sstate *st = d->x->style;
+    return st->pseudo[(iz)d->nodes[node].elem * GAL_PSEUDO_COUNT + pseudo];
+}
+
+gal_str gal_custom_get(gal_doc *d, int32_t node, gal_str name)
+{
+    gal_str none = {0, 0};
+    gal_cstyle const *s = gal_style_of(d, node);
+    if (!s) return none;
+    b32 f;
+    gal_str v = gal_customlookup_(s->customs, name, &f);
+    return f ? v : none;
+}
+
+gal_media gal_screen(float width, float height)
+{
+    gal_media m;
+    gal_zero_(&m, (iz)sizeof(m));
+    m.width = width;
+    m.height = height;
+    m.dpr = 1;
+    m.type = GAL_MEDIA_SCREEN;
+    m.hover = 1;
+    m.pointer = 2;
+    m.color = 8;
+    m.font_size = 16;
+    return m;
+}

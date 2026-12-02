@@ -413,6 +413,7 @@ static void gal_cemit_(gal_vp *p, i32 op, i32 unit, i32 arity, f64 v)
 
 static b32 gal_isfuncname_math_(gal_str s);
 static void gal_csum_(gal_vp *p);
+static i32 gal_unitfind2_(gal_ctx *cx, gal_str s);
 
 // Parse the comma-separated arguments of a function whose opening token
 // is at p->i - 1 (its contents [p->i, close)). Returns the count, -1 bad.
@@ -450,7 +451,7 @@ static void gal_cvalue_(gal_vp *p)
         return;
     }
     if (k->type == GAL_T_DIMENSION) {
-        i32 u = gal_unitfind_(k->s);
+        i32 u = gal_unitfind2_(p->cx, k->s);
         if (u < 0 || u == GAL_U_PCT) { p->bad = 1; return; }
         gal_cemit_(p, GAL_C_LEAF, u, 0, k->num);
         p->i++;

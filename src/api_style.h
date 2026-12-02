@@ -375,3 +375,36 @@ ptrdiff_t gal_dump_style(gal_doc *, int32_t node, int32_t all, char *buf, ptrdif
 // written to serial (cut at cap) and its length stored in *nserial.
 int32_t gal_parse_color(gal_ctx *, gal_str css, gal_color *out,
                         char *serial, ptrdiff_t cap, ptrdiff_t *nserial);
+
+// ----------------------------------------------------------------------
+// Extensions
+// ----------------------------------------------------------------------
+
+// Extensions are registered on a context before any document uses it
+// (registration fails, returning -1, once the context is sealed). Each
+// registry is a table in the context; there are no global registries.
+// Callbacks may be called from worker threads (see gal_threads).
+
+// A custom pseudo-class, :name or :name(argument). match returns whether
+// the element node matches; arg is the argument's source text (empty for
+// the plain form). Returns the pseudo-class's index.
+typedef int32_t (*gal_pcfn)(void *ctx, gal_doc *, int32_t node, gal_str arg);
+int32_t gal_ext_pseudoclass(gal_ctx *, gal_str name, gal_pcfn match, void *ctx);
+
+// User-agent style for new elements, or any UA rules: CSS text added to
+// the context's user-agent sheet (after the built-in one). Element names
+// it uses become known names.
+int32_t gal_ext_uastyle(gal_ctx *, gal_str css);
+
+// A custom unit: 1<name> is px + em * font-size + vw * 1vw + vh * 1vh
+// (for example "rpx" as vw = 100/750). Names must not be built-in units.
+int32_t gal_ext_unit(gal_ctx *, gal_str name, float px, float em, float vw, float vh);
+
+// A custom at-rule, @name prelude { block } or @name prelude;. fn sees
+// the tokens of the prelude [pbeg, pend) and of the block's contents
+// [bbeg, bend) (both -1 without a block), once per occurrence in the
+// document's sheets, in order, when gal_style runs. Use gal_css_parse on
+// the block for its declarations or rules.
+typedef void (*gal_atrulefn)(void *ctx, gal_doc *, gal_ctoks const *,
+                             int32_t pbeg, int32_t pend, int32_t bbeg, int32_t bend);
+int32_t gal_ext_atrule(gal_ctx *, gal_str name, gal_atrulefn fn, void *ctx);
