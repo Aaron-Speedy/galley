@@ -74,6 +74,9 @@ The first release. Everything below is new.
 - Form controls sized as Chromium sizes them (text fields from the
   font's average character width, buttons and selects from their text),
   with their text baselines.
+- Min-content widths keep a `white-space: nowrap` inline's words
+  together inside a wrapping block (flex nav items no longer shrink
+  under their text, whitehouse.gov).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 

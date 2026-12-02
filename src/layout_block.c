@@ -1398,6 +1398,9 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_iitem *it = gal_iat_(L, b, k);
         if (it->kind == GAL_II_TEXT) {
             gal_lb *TX = &L->X[it->box];
+            // a space under nowrap is no break opportunity (a nowrap
+            // inline in a wrapping block keeps its words together)
+            b32 twrap = L->B[it->box].style->text_wrap != GAL_TEXTWRAP_NOWRAP;
             for (i32 p = 0; p < TX->npc; p++) {
                 gal_piece *pc = &L->pc[TX->pc + p];
                 if (pc->kind == GAL_PK_BREAK) {
@@ -1407,7 +1410,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
                     started = 0;
                     continue;
                 }
-                if (pc->kind == GAL_PK_SPACE && pc->hang) {
+                if (pc->kind == GAL_PK_SPACE && pc->hang && twrap) {
                     if (word > mn) mn = word;
                     word = 0;
                     if (started) line += pc->w;
