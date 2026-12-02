@@ -70,12 +70,23 @@ MEASURE_JS = r"""
   const fontOk = !hasAhem ? null : Math.abs(pr.width - 40) < 0.01 && Math.abs(pr.height - 10) < 0.01;
   probe.remove();
 
+  // Content of a closed <details> (all but its first <summary>) is not
+  // rendered (content-visibility: hidden), but geometry queries force a
+  // layout of it: treat it as having no boxes.
+  const hidden = (nd) => {
+    for (let e = nd; e; e = e.parentNode) {
+      const d = e.parentElement;
+      if (d && d.localName === 'details' && !d.hasAttribute('open') &&
+          !(e.nodeType === 1 && e.localName === 'summary' && d.querySelector(':scope > summary') === e)) return true;
+    }
+    return false;
+  };
   const els = Array.from(document.querySelectorAll('*'));
   const index = new Map();
   els.forEach((e, i) => index.set(e, i));
   const elements = els.map((e, i) => {
     const o = {i: i, tag: e.localName};
-    const rects = e.getClientRects();
+    const rects = hidden(e) ? [] : e.getClientRects();
     if (rects.length === 0) {
       o.box = null;
     } else {
@@ -111,7 +122,7 @@ MEASURE_JS = r"""
   const range = document.createRange();
   for (let n = tw.nextNode(); n; n = tw.nextNode()) {
     const p = n.parentElement;
-    if (!p || !index.has(p)) continue;
+    if (!p || !index.has(p) || hidden(n)) continue;
     range.selectNodeContents(n);
     const rs = Array.from(range.getClientRects());
     if (!rs.length) continue;
