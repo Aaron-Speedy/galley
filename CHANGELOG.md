@@ -160,6 +160,9 @@ The first release. Everything below is new.
   ends after the clamp's last line; that line's last run is cut to fit
   an ellipsis and flagged (`gal_run.ellipsis`). A vertical
   `-webkit-box` without a clamp is a flex column.
+- Text runs and inline fragments are grouped by box: text after an
+  inline-block on the same line is no longer lost to the inline-block's
+  own runs (slashdot story titles).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

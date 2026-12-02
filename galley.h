@@ -24795,7 +24795,24 @@ static void gal_finish_(gal_L *L)
         }
         L->nfr = k;
     }
-    // fragments per inline box, runs per text box
+    // fragments per inline box, runs per text box. An inline-block's
+    // content is laid out while its line is built, so its runs land
+    // between those of the text around it: group them by box (stable,
+    // keeping line order) so each box's are contiguous
+    if (L->nrn > 1 || L->nfr > 1) {
+        i32 *cnt = NEW(L->t, L->nb + 1, i32);
+        gal_run *rt = NEW(L->t, L->nrn + 1, gal_run);
+        for (i32 r = 0; r < L->nrn; r++) cnt[L->rn[r].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 r = 0; r < L->nrn; r++) rt[cnt[L->rn[r].box]++] = L->rn[r];
+        for (i32 r = 0; r < L->nrn; r++) L->rn[r] = rt[r];
+        for (i32 b = 0; b <= L->nb; b++) cnt[b] = 0;
+        gal_frag *ft = NEW(L->t, L->nfr + 1, gal_frag);
+        for (i32 f = 0; f < L->nfr; f++) cnt[L->fr[f].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 f = 0; f < L->nfr; f++) ft[cnt[L->fr[f].box]++] = L->fr[f];
+        for (i32 f = 0; f < L->nfr; f++) L->fr[f] = ft[f];
+    }
     for (i32 f = 0; f < L->nfr; f++) {
         gal_box *y = &L->B[L->fr[f].box];
         if (y->nfrags == 0) y->frag = f;
