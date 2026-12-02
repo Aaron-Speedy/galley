@@ -426,6 +426,9 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
         *o = 0;
         p->title = tb.data;
     }
+    p->media = gal_screen(w, h);   // image sources choose by it
+    p->media.dpr = scale;
+    p->media.dark = dark;
     // sheets and images named in the document, fetched in parallel once
     if (!p->offline) {
         strlist sheets = {0}, imgs = {0};
@@ -441,8 +444,10 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
                     free(t);
                     if (!sheet_find(p, abs)) sl_add(&sheets, abs); else free(abs);
                 }
-            } else if ((n->name == GAL_A_img || n->name == GAL_A_input) && imgs.n < MAX_IMGS) {
-                gal_str s = gal_attr_get(d, node, GAL_A_src);
+            } else if ((n->name == GAL_A_img || n->name == GAL_A_input || n->name == GAL_A_video) && imgs.n < MAX_IMGS) {
+                gal_str s = {0, 0};
+                float density = 1;
+                if (!gal_image_source(d, node, &p->media, &s, &density)) s = (gal_str){0, 0};
                 if (s.data && s.len) {
                     char *t = cstr(s);
                     char *abs = url_resolve(p->base, t);

@@ -1218,12 +1218,13 @@ static void paint_replaced(P *P_, int32_t b, float op)
     gal_node const *n = &d->nodes[x->node];
     gb_canvas *c = P_->c;
     int isvg = n->ns == GAL_NS_SVG && n->name == GAL_A_svg;
-    if (isvg || n->name == GAL_A_img || (n->name == GAL_A_input && gal_attr_get(d, x->node, GAL_A_src).data)) {
+    if (isvg || n->name == GAL_A_img || n->name == GAL_A_video || (n->name == GAL_A_input && gal_attr_get(d, x->node, GAL_A_src).data)) {
         gb_image *im;
         if (isvg) im = page_inline_svg(P_->p, x->node, (cb[2] - cb[0]) / sc, (cb[3] - cb[1]) / sc);
         else {
-            gal_str src = gal_attr_get(d, x->node, GAL_A_src);
-            if (!src.data) return;
+            gal_str src = {0, 0};
+            float density = 1;
+            if (!gal_image_source(d, x->node, &P_->p->media, &src, &density) || !src.data) return;
             char *u = gb_strndup(src.data, src.len);
             im = page_image(P_->p, u);
             free(u);
@@ -1341,6 +1342,7 @@ static int makes_context(P *P_, gal_box const *x)
     if (s->position != GAL_POSITION_STATIC) return 1;
     if (s->opacity < 1) return 1;
     if (s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] != 0 || s->scale[3] != 0) return 1;
+    if (s->clip_path) return 1;
     if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
     if (!s->z_auto && x->parent >= 0) {
         int pk = P_->d->boxes[x->parent].kind;
@@ -1451,7 +1453,10 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     if (b == P_->tbox || !is_element_box(x)) { paint_context_masked(P_, b, op, depth); return; }
     int tr = gal_box_transform(P_->d, b, tm) == 1;
     float gop = x->style->opacity;   // group opacity: applied to the layer as a whole
-    if (!tr && !(gop < 1 && gop > 0.003f)) { paint_context_masked(P_, b, op, depth); return; }
+    gal_clipshape cs;
+    float cpts[2 * 256];
+    int ck = x->style->clip_path ? gal_box_clip(P_->d, b, &cs, cpts, 256) : 0;
+    if (!tr && !ck && !(gop < 1 && gop > 0.003f)) { paint_context_masked(P_, b, op, depth); return; }
     if (!tr) memcpy(tm, P_->tm, sizeof tm);
     gb_canvas *c = P_->c;
     // the matrix relative to the canvas, in device px: S (inv(P.tm) tm) S^-1
@@ -1482,8 +1487,18 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     // and the box's ink, roughly: its overflow area and room for shadows
     {
         float m = 48;
+        for (int i = 0; i < x->style->nbox_shadow; i++) {
+            gal_shadow const *sh = &x->style->box_shadow[i];
+            if (sh->inset) continue;
+            m = maxf(m, fabsf(sh->x) + fabsf(sh->y) + sh->spread + 2 * sh->blur + 2);
+        }
         float ex0 = minf(x->x, x->ox) - m, ey0 = minf(x->y, x->oy) - m;
         float ex1 = maxf(x->x + x->w, x->ox + x->ow) + m, ey1 = maxf(x->y + x->h, x->oy + x->oh) + m;
+        if (ck == GAL_CLIP_INSET || ck == GAL_CLIP_BOX) {
+            ex0 = maxf(ex0, cs.x); ey0 = maxf(ey0, cs.y); ex1 = minf(ex1, cs.x + cs.w); ey1 = minf(ey1, cs.y + cs.h);
+        } else if (ck == GAL_CLIP_CIRCLE || ck == GAL_CLIP_ELLIPSE) {
+            ex0 = maxf(ex0, cs.cx - cs.rx); ey0 = maxf(ey0, cs.cy - cs.ry); ex1 = minf(ex1, cs.cx + cs.rx); ey1 = minf(ey1, cs.cy + cs.ry);
+        }
         lx0 = maxf(lx0, ex0 * sc + ox); ly0 = maxf(ly0, ey0 * sc + oy);
         lx1 = minf(lx1, ex1 * sc + ox); ly1 = minf(ly1, ey1 * sc + oy);
         if (lx1 <= lx0 || ly1 <= ly0) return;
@@ -1505,6 +1520,47 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
         memcpy(lp.tm, tm, sizeof lp.tm);
         lp.tbox = b;
         paint_context(&lp, b, gop < 1 ? op / gop : op, depth);   // opaque inside: the group fades as one
+    }
+    // clip-path: a coverage mask over the layer (in its untransformed space)
+    uint8_t *mask = 0;
+    if (ck) {
+        mask = calloc((size_t)w * h, 1);
+        if (mask) {
+            if (ck == GAL_CLIP_POLYGON) {
+                int np = cs.npts < 256 ? cs.npts : 256;
+                for (int y = 0; y < h; y++)
+                    for (int xx = 0; xx < w; xx++) {
+                        int in = 0;
+                        for (int sy = 0; sy < 4; sy++)
+                            for (int sx = 0; sx < 4; sx++) {
+                                float px = ((float)(xx + L0) + (sx + .5f) / 4 - ox) / sc, py = ((float)(y + T0) + (sy + .5f) / 4 - oy) / sc;
+                                int wn = 0, cross = 0;
+                                for (int i = 0, j = np - 1; i < np; j = i++) {
+                                    float xi = cpts[2 * i], yi = cpts[2 * i + 1], xj = cpts[2 * j], yj = cpts[2 * j + 1];
+                                    if ((yi > py) != (yj > py)) {
+                                        float xc = xj + (py - yj) * (xi - xj) / (yi - yj);
+                                        if (px < xc) { cross++; wn += yi > yj ? 1 : -1; }
+                                    }
+                                }
+                                in += cs.evenodd ? (cross & 1) : wn != 0;
+                            }
+                        mask[(ptrdiff_t)y * w + xx] = (uint8_t)(in * 255 / 16);
+                    }
+            } else {
+                float rx0, ry0, rx1, ry1, rr[4][2];
+                if (ck == GAL_CLIP_CIRCLE || ck == GAL_CLIP_ELLIPSE) {
+                    rx0 = cs.cx - cs.rx; ry0 = cs.cy - cs.ry; rx1 = cs.cx + cs.rx; ry1 = cs.cy + cs.ry;
+                    for (int i = 0; i < 4; i++) { rr[i][0] = cs.rx * sc; rr[i][1] = cs.ry * sc; }
+                } else {
+                    rx0 = cs.x; ry0 = cs.y; rx1 = cs.x + cs.w; ry1 = cs.y + cs.h;
+                    for (int i = 0; i < 4; i++) { rr[i][0] = cs.radii[i][0] * sc; rr[i][1] = cs.radii[i][1] * sc; }
+                }
+                float X0 = rx0 * sc + ox, Y0 = ry0 * sc + oy, X1 = rx1 * sc + ox, Y1 = ry1 * sc + oy;
+                for (int y = 0; y < h; y++)
+                    for (int xx = 0; xx < w; xx++)
+                        mask[(ptrdiff_t)y * w + xx] = (uint8_t)(rr_cover(xx + L0, y + T0, X0, Y0, X1, Y1, rr) * 255 + .5f);
+            }
+        }
     }
     // draw: each canvas pixel in the layer's image, sampled back
     float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
@@ -1533,6 +1589,7 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
                 float a2 = 1 - ((float)(wh >> 8 & 255) - (float)(k >> 8 & 255)) / 255;
                 float a3 = 1 - ((float)(wh >> 16 & 255) - (float)(k >> 16 & 255)) / 255;
                 a = clampf((a + a2 + a3) / 3, 0, 1);
+                if (mask) wt *= (float)mask[(ptrdiff_t)sv * w + su] / 255;
                 acc[0] += wt * (float)(k >> 16 & 255); acc[1] += wt * (float)(k >> 8 & 255);
                 acc[2] += wt * (float)(k & 255); acc[3] += wt * a;
             }
@@ -1546,7 +1603,7 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
             row[X] = o;
         }
     }
-    free(K); free(W);
+    free(K); free(W); free(mask);
 }
 
 static void paint_context_masked(P *P_, int32_t b, float op, int depth)
