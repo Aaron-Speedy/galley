@@ -166,6 +166,10 @@ static f32 gal_gcontrib_(gal_L *L, gal_gitem const *g, b32 rows, b32 maxc, f32 a
             f32 rw, rh;
             gal_replacedsizes_(L, g->box, cbw, -1, &rw, &rh);
             mn = mx = rw;
+            // compressible (css-sizing-3 5.2.2): a percentage width or
+            // max-width makes the min-content contribution zero
+            gal_cstyle const *ys = y->style;
+            if ((ys->width.kind == GAL_L_LEN && ys->width.haspct) || (ys->max_width.kind == GAL_L_LEN && ys->max_width.haspct)) mn = 0;
         }
         return (maxc ? mx : mn) + g->ml + g->mr;
     }
@@ -180,6 +184,15 @@ static f32 gal_gcontrib_(gal_L *L, gal_gitem const *g, b32 rows, b32 maxc, f32 a
 // Size the tracks of one axis (12.3 - 12.7). avail: the definite content
 // size, or -1. For the column axis under an intrinsic constraint,
 // mode 1 sizes for min-content, 2 for max-content.
+// The gutters between the tracks of an axis: a collapsed (auto-fit)
+// track has none of its own.
+static f32 gal_gridgutters_(gal_gtrack const *tr, i32 nt, f32 gap)
+{
+    i32 live = 0;
+    for (i32 k = 0; k < nt; k++) live += !tr[k].pad0;
+    return gap * (f32)(live > 0 ? live - 1 : 0);
+}
+
 static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32 ni, b32 rows,
                             f32 avail, f32 gap, f32 *colsize, f32 cbw, i32 mode, i32 align)
 {
@@ -236,6 +249,18 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
             // the minimum contribution for auto minimums is the min-content
             // contribution (content-based minimum)
             f32 needmin = mnc - sgaps, needmax = mxc - sgaps;
+            {
+                // an automatic minimum is clamped by fixed maximums (6.6):
+                // minmax(auto, 50px) does not grow past 50px for content
+                b32 anyauto = 0, allfixed = 1;
+                f32 cap = 0;
+                for (i32 k = a; k < e; k++) {
+                    anyauto |= tr[k].min.kind == GAL_L_AUTO;
+                    if (tr[k].max.kind != GAL_L_LEN || tr[k].flex || tr[k].limit < 0) allfixed = 0;
+                    else cap += tr[k].limit;
+                }
+                if (anyauto && allfixed && needmin > cap) needmin = cap;
+            }
             // distribute to intrinsic minimums
             f32 have = 0;
             i32 nint = 0;
@@ -286,7 +311,7 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
         if (t->max.kind == GAL_L_FIT_CONTENT && t->max.hasarg && t->base > t->limit) t->base = t->limit;
     }
     // maximize: grow bases to limits while there is room
-    f32 used = gap * (f32)(nt > 0 ? nt - 1 : 0);
+    f32 used = gal_gridgutters_(tr, nt, gap);
     for (i32 k = 0; k < nt; k++) used += tr[k].base;
     if (mode == 2 || avail < 0) {
         if (mode == 2) for (i32 k = 0; k < nt; k++) if (!tr[k].flex) tr[k].base = tr[k].limit;
@@ -317,7 +342,7 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
             u8 *inflex = NEW(L->t, nt + 1, u8);
             for (i32 k = 0; k < nt; k++) inflex[k] = !tr[k].flex;
             for (i32 guard = 0; guard < nt + 2; guard++) {
-                f32 left = avail - gap * (f32)(nt > 0 ? nt - 1 : 0), fsum = 0;
+                f32 left = avail - gal_gridgutters_(tr, nt, gap), fsum = 0;
                 for (i32 k = 0; k < nt; k++) {
                     if (inflex[k]) left -= tr[k].base;
                     else fsum += tr[k].fr;
@@ -332,6 +357,10 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
                 if (!again) break;
             }
             if (frsize < 0) frsize = 0;
+        } else if (mode == 1) {
+            // under a min-content constraint the flex fraction is zero:
+            // fr tracks keep their base sizes (12.7)
+            frsize = 0;
         } else {
             // indefinite: the largest of each flex track's base per factor,
             // and of items' max-content contributions over their factors
@@ -359,7 +388,7 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
     }
     // stretch auto tracks (normal and stretch content alignment)
     if (avail >= 0 && mode == 0 && (align == GAL_ALIGN_NORMAL || align == GAL_ALIGN_STRETCH)) {
-        f32 u = gap * (f32)(nt > 0 ? nt - 1 : 0);
+        f32 u = gal_gridgutters_(tr, nt, gap);
         i32 cnt = 0;
         for (i32 k = 0; k < nt; k++) { u += tr[k].base; cnt += tr[k].autostretch && !tr[k].flex; }
         if (cnt && avail > u && !anyflex) {
@@ -378,7 +407,7 @@ typedef struct {
 
 // Place the items of grid container b; tracks are made (explicit, then
 // implicit as placement needs).
-static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, f32 rowgap, gal_gridset *G)
+static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 cbh, f32 colgap, f32 rowgap, gal_gridset *G)
 {
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
@@ -388,11 +417,14 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     f32 minw = -1, minh = -1;
     if (availw < 0) {
         f32 mx = gal_boxsize_(x, &s->max_width, -1, 1), mn = gal_boxsize_(x, &s->min_width, -1, 1);
+        if (mx >= 0 && mn > mx) mx = mn;   // min-width wins over max-width
         if (mx >= 0) availw = mx - gal_pbh_(x);
         else if (mn >= 0) minw = mn - gal_pbh_(x);
     }
     if (availh < 0) {
-        f32 mx = gal_boxsize_(x, &s->max_height, -1, 0), mn = gal_boxsize_(x, &s->min_height, -1, 0);
+        // percentages resolve against a definite containing block height
+        f32 mx = gal_boxsize_(x, &s->max_height, cbh, 0), mn = gal_boxsize_(x, &s->min_height, cbh, 0);
+        if (mx >= 0 && mn > mx) mx = mn;
         if (mx >= 0) availh = mx - gal_pbv_(x);
         else if (mn >= 0) minh = mn - gal_pbv_(x);
     }
@@ -650,7 +682,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     f32 colgap = s->column_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->column_gap, cw);
     f32 rowgap = s->row_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->row_gap, ch >= 0 ? ch : 0);
     gal_gridset G;
-    gal_gridplace_(L, b, cw, ch, colgap, rowgap, &G);
+    gal_gridplace_(L, b, cw, ch, c->cbh, colgap, rowgap, &G);
     for (i32 q = 0; q < G.ni; q++) {
         gal_gitem *g = &G.it[q];
         gal_box *y = &L->B[g->box];
@@ -663,7 +695,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     gal_gridtracks_(L, G.cols, G.nc, G.it, G.ni, 0, cw, colgap, 0, cw, 0, s->justify_content & 0x1f);
     f32 *colx = NEW(L->t, G.nc + 2, f32);
     // column positions with justify-content
-    f32 usedc = colgap * (f32)(G.nc > 0 ? G.nc - 1 : 0);
+    f32 usedc = gal_gridgutters_(G.cols, G.nc, colgap);
     for (i32 k = 0; k < G.nc; k++) usedc += G.cols[k].base;
     f32 cstart = 0, cbetween = colgap;
     {
@@ -679,7 +711,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
     }
     f32 p = cstart;
-    for (i32 k = 0; k < G.nc; k++) { colx[k] = p; p += G.cols[k].base + cbetween; }
+    for (i32 k = 0; k < G.nc; k++) { colx[k] = p; p += G.cols[k].base + (G.cols[k].pad0 ? 0 : cbetween); }
     colx[G.nc] = p - cbetween;
     // an item's area width, by its columns (for row sizing): stored at c1
     // as a per-item array
@@ -701,10 +733,11 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     // percentage rows in an indefinite height size as auto first; then they
     // resolve against the height found and the rows are sized again
     gal_len *rmin = 0, *rmax = 0;
+    b32 pctrows = 0;
     if (ch < 0) {
-        b32 pct = 0;
-        for (i32 k = 0; k < G.nr; k++) pct |= G.rows[k].min.haspct || G.rows[k].max.haspct;
-        if (pct) {
+        for (i32 k = 0; k < G.nr; k++) pctrows |= G.rows[k].min.haspct || G.rows[k].max.haspct;
+        // rows may be sized twice: keep their sizing functions
+        {
             rmin = NEW(L->t, G.nr + 1, gal_len);
             rmax = NEW(L->t, G.nr + 1, gal_len);
             for (i32 k = 0; k < G.nr; k++) { rmin[k] = G.rows[k].min; rmax[k] = G.rows[k].max; }
@@ -712,15 +745,17 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     for (i32 q = 0; q < G.ni; q++) G.it[q].c1 = G.nc + q;
     gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, ch, rowgap, bycol, cw, 0, s->align_content & 0x1f);
-    f32 usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
+    f32 usedr = gal_gridgutters_(G.rows, G.nr, rowgap);
     for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
     f32 gh = ch;
     if (gh < 0) {
         gh = gal_clamph_(x, usedr + gal_pbv_(x), c->cbh) - gal_pbv_(x);
-        if (rmin) {
+        // a height clamped by min-height or max-height is the space the
+        // rows size into again (fr rows, auto rows stretching: 12.7.1)
+        if (pctrows || gh != usedr) {
             for (i32 k = 0; k < G.nr; k++) { G.rows[k].min = rmin[k]; G.rows[k].max = rmax[k]; }
             gal_gridtracks_(L, G.rows, G.nr, G.it, G.ni, 1, gh, rowgap, bycol, cw, 0, s->align_content & 0x1f);
-            usedr = rowgap * (f32)(G.nr > 0 ? G.nr - 1 : 0);
+            usedr = gal_gridgutters_(G.rows, G.nr, rowgap);
             for (i32 k = 0; k < G.nr; k++) usedr += G.rows[k].base;
         }
     }
@@ -740,7 +775,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
     }
     p = rstart;
-    for (i32 k = 0; k < G.nr; k++) { rowy[k] = p; p += G.rows[k].base + rbetween; }
+    for (i32 k = 0; k < G.nr; k++) { rowy[k] = p; p += G.rows[k].base + (G.rows[k].pad0 ? 0 : rbetween); }
     rowy[G.nr] = p - rbetween;
     // lay out and align each item in its area
     f32 cl = x->border[3] + x->padding[3], ct = x->border[0] + x->padding[0];
@@ -757,6 +792,17 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         b32 repl = L->X[g->box].replaced;
         // width
         f32 w = gal_boxsize_(y, &ys->width, aw, 1);
+        // an aspect ratio with a definite height: the width comes through
+        // the ratio, not from stretching (justify-self normal is start)
+        if (w < 0 && js == GAL_ALIGN_NORMAL && !repl && ys->aspect_ratio > 0) {
+            f32 h0 = gal_boxsize_(y, &ys->height, ah, 0);
+            if (h0 >= 0) {
+                gal_edges_(y, aw);
+                b32 bb = ys->box_sizing == GAL_BOXSIZING_BORDER_BOX && !ys->aspect_auto;
+                f32 pbv = gal_pbv_(y), pbh = gal_pbh_(y);
+                w = bb ? h0 * ys->aspect_ratio : (h0 - pbv) * ys->aspect_ratio + pbh;
+            }
+        }
         if (w < 0) {
             if ((js == GAL_ALIGN_NORMAL && !repl) || js == GAL_ALIGN_STRETCH) {
                 if (!g->aml && !g->amr) w = aw - g->ml - g->mr;
@@ -798,7 +844,29 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
         y->x = cl + ax + g->ml + ox;
         y->y = ct + ay + g->mt + oy;
+        // right to left: columns run from the right edge (laid out left to
+        // right, then mirrored in the content box)
+        if (s->direction == GAL_DIRECTION_RTL) y->x = cl + cw - (y->x - cl) - y->w;
         if (x->baseline < 0 && g->r0 == 0 && y->baseline >= 0) x->baseline = y->y + y->baseline;
+    }
+    // align-self: baseline: the items of a row that share it line their
+    // first baselines up (a box without one uses its bottom edge)
+    for (i32 r = 0; r < G.nr; r++) {
+        f32 maxb = -GAL_INF;
+        b32 any = 0;
+        for (i32 pass = 0; pass < 2; pass++) {
+            for (i32 q = 0; q < G.ni; q++) {
+                gal_gitem *g = &G.it[q];
+                gal_box *y = &L->B[g->box];
+                i32 as = y->style->align_self & 0x1f;
+                if (as == GAL_ALIGN_AUTO) as = s->align_items & 0x1f;
+                if (as != GAL_ALIGN_BASELINE || g->r0 != r || g->amt || g->amb) continue;
+                f32 b0 = y->y - (ct + rowy[r]) + (y->baseline >= 0 ? y->baseline : y->h);
+                if (!pass) { if (b0 > maxb) maxb = b0; any = 1; }
+                else y->y += maxb - b0;
+            }
+            if (!any) break;
+        }
     }
     if (x->baseline < 0) x->baseline = -1;
     L->X[b].lastbase = x->baseline;
@@ -868,14 +936,14 @@ static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_mark mk = gal_save(L->t->arena);
         (void)mk;
         gal_gridset G;
-        gal_gridplace_(L, b, -1, -1, colgap, 0, &G);
+        gal_gridplace_(L, b, -1, -1, -1, colgap, 0, &G);
         for (i32 q = 0; q < G.ni; q++) {
             gal_box *y = &L->B[G.it[q].box];
             gal_edges_(y, 0);
             G.it[q].ml = y->margin[3]; G.it[q].mr = y->margin[1];
         }
         gal_gridtracks_(L, G.cols, G.nc, G.it, G.ni, 0, -1, colgap, 0, 0, mode, GAL_ALIGN_START);
-        f32 sum = colgap * (f32)(G.nc > 0 ? G.nc - 1 : 0);
+        f32 sum = gal_gridgutters_(G.cols, G.nc, colgap);
         for (i32 k = 0; k < G.nc; k++) sum += G.cols[k].base;
         res[mode - 1] = sum;
     }
