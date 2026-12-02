@@ -705,10 +705,45 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
 }
 
 // The collapsing border model, resolved once before layout: every edge
-// between cells (and the table's outer edges) takes the widest of the
-// borders meeting there (ties and styles are not ranked further); each
-// cell then has half of each of its edges, and the table half of its
-// outer ones. Cells and the table get adjusted copies of their styles.
+// between cells (and the table's outer edges) takes the winning border of
+// those meeting there (CSS 2.1 17.6.2.1: hidden, then the widest, then
+// the style's rank, then cell over row over row group over table); each
+// cell then has half of each of its edges with the winner's style and
+// color, and the table half of its outer ones. Cells and the table get
+// adjusted copies of their styles.
+typedef struct { f32 w; u8 style, prio, hidden; gal_color color; } gal_cedge;
+
+static i32 gal_bsrank_(i32 st)
+{
+    switch (st) {
+    case GAL_BORDERSTYLE_DOUBLE: return 8; case GAL_BORDERSTYLE_SOLID: return 7;
+    case GAL_BORDERSTYLE_DASHED: return 6; case GAL_BORDERSTYLE_DOTTED: return 5;
+    case GAL_BORDERSTYLE_RIDGE: return 4; case GAL_BORDERSTYLE_OUTSET: return 3;
+    case GAL_BORDERSTYLE_GROOVE: return 2; case GAL_BORDERSTYLE_INSET: return 1;
+    }
+    return 0;
+}
+
+static void gal_cedgeput_(gal_cedge *e, gal_cstyle const *s, i32 side, u8 prio)
+{
+    if (s->border_style[side] == GAL_BORDERSTYLE_HIDDEN) { e->hidden = 1; return; }
+    f32 w = s->border_width[side];
+    if (s->border_style[side] == GAL_BORDERSTYLE_NONE || w <= 0) return;
+    i32 r = gal_bsrank_(s->border_style[side]), cr = gal_bsrank_(e->style);
+    if (w > e->w || (w == e->w && (r > cr || (r == cr && prio > e->prio)))) {
+        e->w = w; e->style = s->border_style[side]; e->prio = prio; e->color = s->border_color[side];
+    }
+}
+
+// Side `side` of style d takes half of edge e.
+static void gal_cedgeget_(gal_cstyle *d, i32 side, gal_cedge const *e)
+{
+    if (e->hidden || e->w <= 0) { d->border_width[side] = 0; d->border_style[side] = GAL_BORDERSTYLE_NONE; return; }
+    d->border_width[side] = e->w / 2;
+    d->border_style[side] = e->style;
+    d->border_color[side] = e->color;
+}
+
 static void gal_tablecollapse_(gal_L *L, i32 b)
 {
     gal_box *x = &L->B[b];
@@ -717,57 +752,95 @@ static void gal_tablecollapse_(gal_L *L, i32 b)
     gal_tablegrid_(L, b, &G);
     i32 nr = G.nrows, nc = G.ncols;
     if (!nr || !nc || (iz)nr * nc > 1 << 22) return;
-    // edge widths: horizontal edges (nr+1) x nc, vertical edges nr x (nc+1)
-    f32 *he = NEW(L->t, (iz)(nr + 1) * nc, f32), *ve = NEW(L->t, (iz)nr * (nc + 1), f32);
+    // edges: horizontal (nr+1) x nc, vertical nr x (nc+1)
+    gal_cedge *he = NEW(L->t, (iz)(nr + 1) * nc, gal_cedge), *ve = NEW(L->t, (iz)nr * (nc + 1), gal_cedge);
     gal_cstyle const *ts = x->style;
-    for (i32 k = 0; k < nc; k++) {
-        if (ts->border_width[0] > he[k]) he[k] = ts->border_width[0];
-        if (ts->border_width[2] > he[(iz)nr * nc + k]) he[(iz)nr * nc + k] = ts->border_width[2];
+#define HE(r, k) (&he[(iz)(r) * nc + (k)])
+#define VE(r, k) (&ve[(iz)(r) * (nc + 1) + (k)])
+    for (i32 k = 0; k < nc; k++) { gal_cedgeput_(HE(0, k), ts, 0, 0); gal_cedgeput_(HE(nr, k), ts, 2, 0); }
+    for (i32 r = 0; r < nr; r++) { gal_cedgeput_(VE(r, 0), ts, 3, 0); gal_cedgeput_(VE(r, nc), ts, 1, 0); }
+    // row groups and rows: their outer edges
+    for (i32 r0 = 0; r0 < nr;) {
+        i32 r1 = r0, g = L->B[G.rows[r0]].parent;
+        while (r1 + 1 < nr && L->B[G.rows[r1 + 1]].parent == g) r1++;
+        gal_cstyle const *gs = L->B[g].style;
+        for (i32 k = 0; k < nc; k++) { gal_cedgeput_(HE(r0, k), gs, 0, 1); gal_cedgeput_(HE(r1 + 1, k), gs, 2, 1); }
+        for (i32 r = r0; r <= r1; r++) { gal_cedgeput_(VE(r, 0), gs, 3, 1); gal_cedgeput_(VE(r, nc), gs, 1, 1); }
+        r0 = r1 + 1;
     }
     for (i32 r = 0; r < nr; r++) {
-        if (ts->border_width[3] > ve[(iz)r * (nc + 1)]) ve[(iz)r * (nc + 1)] = ts->border_width[3];
-        if (ts->border_width[1] > ve[(iz)r * (nc + 1) + nc]) ve[(iz)r * (nc + 1) + nc] = ts->border_width[1];
+        gal_cstyle const *rs = L->B[G.rows[r]].style;
+        for (i32 k = 0; k < nc; k++) { gal_cedgeput_(HE(r, k), rs, 0, 2); gal_cedgeput_(HE(r + 1, k), rs, 2, 2); }
+        gal_cedgeput_(VE(r, 0), rs, 3, 2);
+        gal_cedgeput_(VE(r, nc), rs, 1, 2);
     }
     for (i32 q = 0; q < G.ncells; q++) {
         gal_tcell *tc = &G.cells[q];
         gal_cstyle const *s = L->B[tc->box].style;
         for (i32 k = tc->col; k < tc->col + tc->cs && k < nc; k++) {
-            f32 *t0 = &he[(iz)tc->row * nc + k], *t1 = &he[(iz)(tc->row + tc->rs) * nc + k];
-            if (s->border_width[0] > *t0) *t0 = s->border_width[0];
-            if (s->border_width[2] > *t1) *t1 = s->border_width[2];
+            gal_cedgeput_(HE(tc->row, k), s, 0, 3);
+            gal_cedgeput_(HE(tc->row + tc->rs, k), s, 2, 3);
         }
         for (i32 r = tc->row; r < tc->row + tc->rs && r < nr; r++) {
-            f32 *l0 = &ve[(iz)r * (nc + 1) + tc->col], *l1 = &ve[(iz)r * (nc + 1) + tc->col + tc->cs];
-            if (s->border_width[3] > *l0) *l0 = s->border_width[3];
-            if (s->border_width[1] > *l1) *l1 = s->border_width[1];
+            gal_cedgeput_(VE(r, tc->col), s, 3, 3);
+            gal_cedgeput_(VE(r, tc->col + tc->cs), s, 1, 3);
         }
     }
     for (i32 q = 0; q < G.ncells; q++) {
         gal_tcell *tc = &G.cells[q];
         gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
         *s = *L->B[tc->box].style;
-        f32 top = 0, bot = 0, left = 0, right = 0;
+        // a side over several edges: the widest of them
+        gal_cedge const *top = HE(tc->row, tc->col), *bot = HE(tc->row + tc->rs, tc->col);
         for (i32 k = tc->col; k < tc->col + tc->cs && k < nc; k++) {
-            f32 a = he[(iz)tc->row * nc + k], c = he[(iz)(tc->row + tc->rs) * nc + k];
-            if (a > top) top = a;
-            if (c > bot) bot = c;
+            if (HE(tc->row, k)->w > top->w) top = HE(tc->row, k);
+            if (HE(tc->row + tc->rs, k)->w > bot->w) bot = HE(tc->row + tc->rs, k);
         }
+        gal_cedge const *left = VE(tc->row, tc->col), *right = VE(tc->row, tc->col + tc->cs);
         for (i32 r = tc->row; r < tc->row + tc->rs && r < nr; r++) {
-            f32 a = ve[(iz)r * (nc + 1) + tc->col], c = ve[(iz)r * (nc + 1) + tc->col + tc->cs];
-            if (a > left) left = a;
-            if (c > right) right = c;
+            if (VE(r, tc->col)->w > left->w) left = VE(r, tc->col);
+            if (VE(r, tc->col + tc->cs)->w > right->w) right = VE(r, tc->col + tc->cs);
         }
-        s->border_width[0] = top / 2; s->border_width[2] = bot / 2;
-        s->border_width[3] = left / 2; s->border_width[1] = right / 2;
+        gal_cedgeget_(s, 0, top); gal_cedgeget_(s, 2, bot);
+        gal_cedgeget_(s, 3, left); gal_cedgeget_(s, 1, right);
         L->B[tc->box].style = s;
+    }
+    // rows and row groups draw no borders of their own in this model
+    for (i32 r = 0; r < nr; r++) {
+        gal_box *rb = &L->B[G.rows[r]];
+        gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+        *s = *rb->style;
+        for (i32 k = 0; k < 4; k++) { s->border_width[k] = 0; s->border_style[k] = GAL_BORDERSTYLE_NONE; }
+        rb->style = s;
+    }
+    for (i32 r0 = 0; r0 < nr;) {
+        i32 r1 = r0, g = L->B[G.rows[r0]].parent;
+        while (r1 + 1 < nr && L->B[G.rows[r1 + 1]].parent == g) r1++;
+        gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+        *s = *L->B[g].style;
+        for (i32 k = 0; k < 4; k++) { s->border_width[k] = 0; s->border_style[k] = GAL_BORDERSTYLE_NONE; }
+        L->B[g].style = s;
+        r0 = r1 + 1;
     }
     // the table: half its outer edges (the first row's and column's)
     gal_cstyle *t2 = NEW(L->t, 1, gal_cstyle);
     *t2 = *ts;
-    t2->border_width[0] = he[0] / 2;
-    t2->border_width[2] = he[(iz)nr * nc] / 2;
-    t2->border_width[3] = ve[0] / 2;
-    t2->border_width[1] = ve[nc] / 2;
+    // each outer side: its widest edge (as Blink)
+    gal_cedge const *et = HE(0, 0), *eb = HE(nr, 0), *el = VE(0, 0), *er = VE(0, nc);
+    for (i32 k = 0; k < nc; k++) {
+        if (HE(0, k)->w > et->w) et = HE(0, k);
+        if (HE(nr, k)->w > eb->w) eb = HE(nr, k);
+    }
+    for (i32 r = 0; r < nr; r++) {
+        if (VE(r, 0)->w > el->w) el = VE(r, 0);
+        if (VE(r, nc)->w > er->w) er = VE(r, nc);
+    }
+    gal_cedgeget_(t2, 0, et);
+    gal_cedgeget_(t2, 2, eb);
+    gal_cedgeget_(t2, 3, el);
+    gal_cedgeget_(t2, 1, er);
+#undef HE
+#undef VE
     t2->padding[0].px = t2->padding[1].px = t2->padding[2].px = t2->padding[3].px = 0;
     t2->padding[0].pct = t2->padding[1].pct = t2->padding[2].pct = t2->padding[3].pct = 0;
     x->style = t2;
