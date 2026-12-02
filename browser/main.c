@@ -80,6 +80,7 @@ static int shot(char const *url, char const *out, int w, int h, float zoom, floa
     page_paint(p, &c, &v);
     int ok = pt_png(&c, out);
     if (p->err[0]) fprintf(stderr, "galley-browser: %s\n", p->err);
+    if (p->status >= 400) fprintf(stderr, "galley-browser: HTTP status %d\n", p->status);
     free(c.px);
     page_free(p);
     return ok ? 0 : 1;

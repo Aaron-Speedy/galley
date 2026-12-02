@@ -53,6 +53,30 @@ def galley(url, d):
     return code, time.time() - t0
 
 
+BLOCKED = re.compile(r"access denied|you have been blocked|enable javascript and cookies|just a moment\.\.\.|"
+                     r"verify you are human|are you a robot|captcha|request unsuccessful|attention required|"
+                     r"pardon our interruption|unusual traffic|making sure you(&#x27;|')re not a bot|"
+                     r"oh noes|system maintenance", re.I)
+
+
+def blocked(d):
+    """Why a site cannot be compared, or None: a site that refuses one of
+    the two browsers (a bot check or an error page) says nothing about
+    Galley."""
+    try:
+        if BLOCKED.search(open(os.path.join(d, "c.html"), errors="replace").read()[:200000]):
+            return "chromium blocked"
+    except OSError:
+        pass
+    try:
+        log = open(os.path.join(d, "g.log"), errors="replace").read()
+        if "HTTP status" in log or "Could not resolve" in log or "timed out" in log.lower():
+            return "galley: " + log.strip().splitlines()[-1][len("galley-browser: "):]
+    except OSError:
+        pass
+    return None
+
+
 def score(a, b):
     if not (os.path.exists(a) and os.path.exists(b)):
         return None, None, None
@@ -98,20 +122,20 @@ def main():
         d = os.path.join(out, n)
         gs, hc, hg = score(os.path.join(d, "c.png"), os.path.join(d, "g.png"))
         js, _, hj = score(os.path.join(d, "c.png"), os.path.join(d, "j.png"))
-        rows.append((kind, url, n, gs, js, hg, hc, hj, code, secs))
+        rows.append((kind, url, n, gs, js, hg, hc, hj, code, secs, blocked(d)))
     with open(os.path.join(out, "scores.tsv"), "w") as f:
-        f.write("kind\turl\tname\tgalley\tjs\th_galley\th_chrome\th_js\texit\tseconds\n")
+        f.write("kind\turl\tname\tgalley\tjs\th_galley\th_chrome\th_js\texit\tseconds\tblocked\n")
         for r in rows:
             f.write("\t".join("-" if v is None else ("%.1f" % v if isinstance(v, float) else str(v)) for v in r) + "\n")
     rows.sort(key=lambda r: -1 if r[3] is None else r[3])
     for r in rows:
-        print("%-9s %-55s galley %5s  js %5s  h %s/%s  exit %s %.0fs" % (
+        print("%-9s %-55s galley %5s  js %5s  h %s/%s  exit %s %.0fs%s" % (
             r[0], r[1][:55], "-" if r[3] is None else "%.1f" % r[3], "-" if r[4] is None else "%.1f" % r[4],
-            r[5], r[6], r[8], r[9]))
-    ok = [r for r in rows if r[3] is not None]
+            r[5], r[6], r[8], r[9], "  [%s]" % r[10] if r[10] else ""))
+    ok = [r for r in rows if r[3] is not None and not r[10]]
     if ok:
-        print("sites %d, scored %d, galley >= 90: %d, >= 75: %d, mean %.1f" % (
-            len(rows), len(ok), sum(r[3] >= 90 for r in ok), sum(r[3] >= 75 for r in ok),
+        print("sites %d, blocked or failed %d, compared %d: galley >= 90: %d, >= 75: %d, mean %.1f" % (
+            len(rows), len(rows) - len(ok), len(ok), sum(r[3] >= 90 for r in ok), sum(r[3] >= 75 for r in ok),
             sum(r[3] for r in ok) / len(ok)))
     return 0
 

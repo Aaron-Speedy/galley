@@ -543,6 +543,8 @@ typedef struct {
     gb_view const *v;
     float scale;
     int vx0, vy0, vx1, vy1;   // the viewport on the canvas
+    float tm[6];              // the page transform the canvas is in (identity: none)
+    int32_t tbox;             // the transformed box being painted into a layer, or -1
 } P;
 
 // Device position of page point 0,0 for a box: the viewport origin, less
@@ -1333,6 +1335,7 @@ static int makes_context(P *P_, gal_box const *x)
     gal_cstyle const *s = x->style;
     if (s->position != GAL_POSITION_STATIC) return 1;
     if (s->opacity < 1) return 1;
+    if (s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] != 0 || s->scale[3] != 0) return 1;
     if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
     if (!s->z_auto && x->parent >= 0) {
         int pk = P_->d->boxes[x->parent].kind;
@@ -1411,7 +1414,137 @@ static void paint_context_(P *P_, int32_t b, float op, int depth);
 // A box with mask layers: save what is under it, paint it and its
 // descendants, then mix the painting with the saved backdrop by the mask's
 // alpha (src-over is linear, so this equals compositing a masked group).
+// 2D affine matrices {a, b, c, d, e, f}: x' = a x + c y + e, y' = b x + d y + f.
+static void m_mul(float const l[6], float const r[6], float o[6])   // o = l after r
+{
+    float t[6] = { l[0] * r[0] + l[2] * r[1], l[1] * r[0] + l[3] * r[1],
+                   l[0] * r[2] + l[2] * r[3], l[1] * r[2] + l[3] * r[3],
+                   l[0] * r[4] + l[2] * r[5] + l[4], l[1] * r[4] + l[3] * r[5] + l[5] };
+    memcpy(o, t, sizeof t);
+}
+
+static int m_inv(float const m[6], float o[6])
+{
+    float det = m[0] * m[3] - m[1] * m[2];
+    if (fabsf(det) < 1e-9f) return 0;
+    float id = 1 / det;
+    float t[6] = { m[3] * id, -m[1] * id, -m[2] * id, m[0] * id,
+                   (m[2] * m[5] - m[3] * m[4]) * id, (m[1] * m[4] - m[0] * m[5]) * id };
+    memcpy(o, t, sizeof t);
+    return 1;
+}
+
+static void paint_context_masked(P *P_, int32_t b, float op, int depth);
+
+// A transformed stacking context: paint it untransformed into a layer
+// (twice, over black and over white, which gives color and alpha with an
+// opaque rasterizer), then draw the layer through the matrix, bilinear.
 static void paint_context(P *P_, int32_t b, float op, int depth)
+{
+    float tm[6];
+    gal_box const *x = &P_->d->boxes[b];
+    if (b == P_->tbox || !is_element_box(x)) { paint_context_masked(P_, b, op, depth); return; }
+    int tr = gal_box_transform(P_->d, b, tm) == 1;
+    float gop = x->style->opacity;   // group opacity: applied to the layer as a whole
+    if (!tr && !(gop < 1 && gop > 0.003f)) { paint_context_masked(P_, b, op, depth); return; }
+    if (!tr) memcpy(tm, P_->tm, sizeof tm);
+    gb_canvas *c = P_->c;
+    // the matrix relative to the canvas, in device px: S (inv(P.tm) tm) S^-1
+    float rel[6], inv[6], dev[6], devinv[6];
+    if (!m_inv(P_->tm, inv)) return;
+    m_mul(inv, tm, rel);
+    float sc = P_->scale, ox = ox_of(P_, b), oy = oy_of(P_, b);
+    // device = page * sc + o: dev = S rel S^-1
+    float S[6] = {sc, 0, 0, sc, ox, oy}, Si[6] = {1 / sc, 0, 0, 1 / sc, -ox / sc, -oy / sc};
+    m_mul(rel, Si, dev);
+    m_mul(S, dev, dev);
+    if (!m_inv(dev, devinv)) return;
+    // what is visible: the canvas clip of the viewport
+    int cx0 = P_->vx0, cy0 = P_->vy0, cx1 = P_->vx1, cy1 = P_->vy1;
+    if (!clip_for(P_, b)) return;
+    // the transformed box's own clip (its ancestors' overflow) holds in
+    // the transformed space too, roughly: use it to bound the output
+    cx0 = c->cx0 > cx0 ? c->cx0 : cx0; cy0 = c->cy0 > cy0 ? c->cy0 : cy0;
+    cx1 = c->cx1 < cx1 ? c->cx1 : cx1; cy1 = c->cy1 < cy1 ? c->cy1 : cy1;
+    if (cx1 <= cx0 || cy1 <= cy0) return;
+    // the layer: the visible area mapped back, bounded
+    float lx0 = 1e30f, ly0 = 1e30f, lx1 = -1e30f, ly1 = -1e30f;
+    for (int k = 0; k < 4; k++) {
+        float X = (float)(k & 1 ? cx1 : cx0), Y = (float)(k & 2 ? cy1 : cy0);
+        float u = devinv[0] * X + devinv[2] * Y + devinv[4], v = devinv[1] * X + devinv[3] * Y + devinv[5];
+        lx0 = minf(lx0, u); ly0 = minf(ly0, v); lx1 = maxf(lx1, u); ly1 = maxf(ly1, v);
+    }
+    // and the box's ink, roughly: its overflow area and room for shadows
+    {
+        float m = 48;
+        float ex0 = minf(x->x, x->ox) - m, ey0 = minf(x->y, x->oy) - m;
+        float ex1 = maxf(x->x + x->w, x->ox + x->ow) + m, ey1 = maxf(x->y + x->h, x->oy + x->oh) + m;
+        lx0 = maxf(lx0, ex0 * sc + ox); ly0 = maxf(ly0, ey0 * sc + oy);
+        lx1 = minf(lx1, ex1 * sc + ox); ly1 = minf(ly1, ey1 * sc + oy);
+        if (lx1 <= lx0 || ly1 <= ly0) return;
+    }
+    int L0 = (int)floorf(lx0) - 1, T0 = (int)floorf(ly0) - 1, L1 = (int)ceilf(lx1) + 1, T1 = (int)ceilf(ly1) + 1;
+    if (L1 - L0 > 4096) { int m = (L0 + L1) / 2; L0 = m - 2048; L1 = m + 2048; }
+    if (T1 - T0 > 4096) { int m = (T0 + T1) / 2; T0 = m - 2048; T1 = m + 2048; }
+    int w = L1 - L0, h = T1 - T0;
+    if (w <= 0 || h <= 0) return;
+    uint32_t *K = malloc((size_t)w * h * 4), *W = malloc((size_t)w * h * 4);
+    if (!K || !W) { free(K); free(W); return; }
+    for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) { K[i] = 0xff000000u; W[i] = 0xffffffffu; }
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t *buf = pass ? W : K;
+        gb_canvas lc = {buf - ((ptrdiff_t)T0 * w + L0), L1, T1, w, L0, T0, L1, T1};
+        P lp = *P_;
+        lp.c = &lc;
+        lp.vx0 = L0; lp.vy0 = T0; lp.vx1 = L1; lp.vy1 = T1;
+        memcpy(lp.tm, tm, sizeof lp.tm);
+        lp.tbox = b;
+        paint_context(&lp, b, gop < 1 ? op / gop : op, depth);   // opaque inside: the group fades as one
+    }
+    // draw: each canvas pixel in the layer's image, sampled back
+    float bx0 = 1e30f, by0 = 1e30f, bx1 = -1e30f, by1 = -1e30f;
+    for (int k = 0; k < 4; k++) {
+        float U = (float)(k & 1 ? L1 : L0), V = (float)(k & 2 ? T1 : T0);
+        float X = dev[0] * U + dev[2] * V + dev[4], Y = dev[1] * U + dev[3] * V + dev[5];
+        bx0 = minf(bx0, X); by0 = minf(by0, Y); bx1 = maxf(bx1, X); by1 = maxf(by1, Y);
+    }
+    int X0 = (int)floorf(maxf(bx0, (float)cx0)), Y0 = (int)floorf(maxf(by0, (float)cy0));
+    int X1 = (int)ceilf(minf(bx1, (float)cx1)), Y1 = (int)ceilf(minf(by1, (float)cy1));
+    for (int Y = Y0; Y < Y1; Y++) {
+        uint32_t *row = c->px + (ptrdiff_t)Y * c->stride;
+        for (int X = X0; X < X1; X++) {
+            float u = devinv[0] * (X + .5f) + devinv[2] * (Y + .5f) + devinv[4] - .5f - (float)L0;
+            float v = devinv[1] * (X + .5f) + devinv[3] * (Y + .5f) + devinv[5] - .5f - (float)T0;
+            if (u < -1 || v < -1 || u >= w || v >= h) continue;
+            int iu = (int)floorf(u), iv = (int)floorf(v);
+            float fu = u - (float)iu, fv = v - (float)iv;
+            float acc[4] = {0, 0, 0, 0};   // premultiplied r g b, alpha
+            for (int q = 0; q < 4; q++) {
+                int su = iu + (q & 1), sv = iv + (q >> 1);
+                if (su < 0 || sv < 0 || su >= w || sv >= h) continue;
+                float wt = (q & 1 ? fu : 1 - fu) * (q >> 1 ? fv : 1 - fv);
+                uint32_t k = K[(ptrdiff_t)sv * w + su], wh = W[(ptrdiff_t)sv * w + su];
+                float a = 1 - ((float)(wh & 255) - (float)(k & 255)) / 255;   // blue
+                float a2 = 1 - ((float)(wh >> 8 & 255) - (float)(k >> 8 & 255)) / 255;
+                float a3 = 1 - ((float)(wh >> 16 & 255) - (float)(k >> 16 & 255)) / 255;
+                a = clampf((a + a2 + a3) / 3, 0, 1);
+                acc[0] += wt * (float)(k >> 16 & 255); acc[1] += wt * (float)(k >> 8 & 255);
+                acc[2] += wt * (float)(k & 255); acc[3] += wt * a;
+            }
+            if (gop < 1) for (int q = 0; q < 4; q++) acc[q] *= gop;
+            if (acc[3] <= 0.002f) continue;
+            uint32_t d = row[X], o = 0xff000000u;
+            float ia = 1 - acc[3];
+            o |= (uint32_t)clampf(acc[0] + (float)(d >> 16 & 255) * ia + .5f, 0, 255) << 16;
+            o |= (uint32_t)clampf(acc[1] + (float)(d >> 8 & 255) * ia + .5f, 0, 255) << 8;
+            o |= (uint32_t)clampf(acc[2] + (float)(d & 255) * ia + .5f, 0, 255);
+            row[X] = o;
+        }
+    }
+    free(K); free(W);
+}
+
+static void paint_context_masked(P *P_, int32_t b, float op, int depth)
 {
     gal_box const *x = &P_->d->boxes[b];
     gal_cstyle const *s = x->style;
@@ -1593,7 +1726,7 @@ static void paint_highlights(P *P_)
 void page_paint(gb_page *p, gb_canvas *c, gb_view const *v)
 {
     double t0 = gb_now();
-    P P_ = {p, p->doc, c, v, p->scale, v->ox, v->oy, v->ox + v->w, v->oy + v->h};
+    P P_ = {p, p->doc, c, v, p->scale, v->ox, v->oy, v->ox + v->w, v->oy + v->h, {1, 0, 0, 1, 0, 0}, -1};
     if (P_.vx0 < 0) P_.vx0 = 0;
     if (P_.vy0 < 0) P_.vy0 = 0;
     if (P_.vx1 > c->w) P_.vx1 = c->w;

@@ -45,6 +45,15 @@ def shoot(b, url, out, w, h, full, js=False):
         r = b.send("Page.captureScreenshot", params, s)
         with open(out, "wb") as f:
             f.write(base64.b64decode(r["data"]))
+        # the document as Chromium has it, to tell a site's block or
+        # challenge page from the real one
+        try:
+            root = b.send("DOM.getDocument", {"depth": 0}, s)["root"]["nodeId"]
+            html = b.send("DOM.getOuterHTML", {"nodeId": root}, s)["outerHTML"]
+            with open(os.path.splitext(out)[0] + ".html", "w") as f:
+                f.write(html)
+        except Exception:
+            pass
     finally:
         b.send("Target.closeTarget", {"targetId": tid})
 
