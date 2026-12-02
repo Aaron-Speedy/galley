@@ -247,11 +247,11 @@ static int32_t match_family(char const *fam, int generic, int weight, int italic
             // only substitutes Chromium accepts (FontConfig's
             // IsMetricCompatibleReplacement); anything else falls through
             // to the next family and in the end to the default font
+            // (Skia's metric-compatible classes; Helvetica, Times and
+            // Courier get there through Blink's alternate names)
             static char const *const alias[][2] = {
-                {"arial", "liberation sans"}, {"arial", "arimo"}, {"helvetica", "liberation sans"},
-                {"helvetica", "arimo"}, {"times new roman", "liberation serif"}, {"times new roman", "tinos"},
-                {"times", "liberation serif"}, {"times", "tinos"}, {"courier new", "liberation mono"},
-                {"courier new", "cousine"}, {"courier", "liberation mono"}, {"courier", "cousine"},
+                {"arial", "liberation sans"}, {"arial", "arimo"}, {"times new roman", "liberation serif"},
+                {"times new roman", "tinos"}, {"courier new", "liberation mono"}, {"courier new", "cousine"},
                 {"georgia", "gelasio"}, {"calibri", "carlito"}, {"cambria", "caladea"}, {0, 0} };
             for (int k = 0; FcPatternGetString(m, FC_FAMILY, k, &got) == FcResultMatch; k++) {
                 if (!strcasecmp((char const *)got, fam)) ok = 1;
@@ -471,6 +471,15 @@ int32_t font_match_web(gal_fontreq const *q, int32_t const *web, int nweb, uint6
             fc = name;
         }
         int32_t f = match_family(fc, generic, q->weight, q->style, q->stretch, 0);
+        if (f < 0 && !generic && fc) {
+            // Blink's AlternateFamilyName: Helvetica and Arial, Times and
+            // Times New Roman, Courier and Courier New stand for each other
+            static char const *const alt[][2] = { {"helvetica", "Arial"}, {"arial", "Helvetica"},
+                {"times", "Times New Roman"}, {"times new roman", "Times"}, {"courier", "Courier New"},
+                {"courier new", "Courier"} };
+            for (size_t a = 0; a < sizeof alt / sizeof alt[0] && f < 0; a++)
+                if (!strcasecmp(fc, alt[a][0])) f = match_family(alt[a][1], 0, q->weight, q->style, q->stretch, 0);
+        }
         if (f < 0) continue;
         int dup = 0;
         for (int k = 0; k < set.nfaces; k++) dup |= set.faces[k] == f && !set.rng[k];
