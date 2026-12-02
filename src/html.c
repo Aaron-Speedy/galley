@@ -3491,6 +3491,7 @@ static void gal_parse_(void *arg)
     p->tm = NEW(t, GAL_MAX_DEPTH + 1, i32);
     p->fsok = 1;
     p->scripting = R->opts.scripting != 0;
+    d->x->scripting = (u8)p->scripting;
     p->srcdoc = R->opts.iframe_srcdoc != 0;
     gal_hmkgrow_(p);
     if (R->opts.context.len > 0) {
