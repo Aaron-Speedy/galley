@@ -1080,7 +1080,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             L->X[it->box].sx = inl ? cx : I->cl;
             L->X[it->box].sy = I->y;
             L->X[it->box].srel = b;
-            if (!inl && nabsb < vcap) absb[nabsb++] = it->box;
+            // (with nothing before it on the line, at this line's top)
+            if (!inl && textseen && nabsb < vcap) absb[nabsb++] = it->box;
             continue;
         }
     }
@@ -1761,6 +1762,18 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             // ones are placed)
             if (npf && npa < 64) pendabs[npa++] = ch;
             else gal_absbeside_(L, c, ch, cl, cw);
+            // an originally inline one: where text-align puts an empty
+            // line's start (Blink)
+            if (y->style->blockified && y->style->display != GAL_DISPLAY_LIST_ITEM) {
+                i32 ta = x->style->text_align;
+                b32 rtl = x->style->direction == GAL_DIRECTION_RTL;
+                f32 sh = 0;
+                if (ta == GAL_TEXTALIGN_CENTER || ta == GAL_TEXTALIGN_WEBKIT_CENTER) sh = cw / 2;
+                else if (ta == GAL_TEXTALIGN_RIGHT || ta == GAL_TEXTALIGN_WEBKIT_RIGHT) sh = rtl ? 0 : cw;
+                else if (ta == GAL_TEXTALIGN_LEFT || ta == GAL_TEXTALIGN_WEBKIT_LEFT) sh = rtl ? -cw : 0;
+                else if (ta == GAL_TEXTALIGN_END) sh = rtl ? -cw : cw;
+                L->X[ch].sx += sh;
+            }
             continue;
         }
         if (y->flags & GAL_BF_FLOAT) {

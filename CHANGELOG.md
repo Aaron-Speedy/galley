@@ -172,6 +172,11 @@ The first release. Everything below is new.
 - A line beside floats must fit the band over its whole height: a line
   holding a tall or wide inline-block, or a word wider than the room
   left, moves down to where the floats in the way end, as in Chromium.
+- Static positions of absolutely positioned boxes as in Chromium: an
+  originally inline one between blocks sits where `text-align` puts an
+  empty line's start; ones just before inline content join its
+  anonymous block (and its first line); a block-level one with nothing
+  before it on a line stays on that line.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

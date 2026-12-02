@@ -811,8 +811,12 @@ static void gal_fixkids_(gal_L *L, i32 b)
         b32 inl = (y->flags & GAL_BF_INLINE) || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR;
         if (flexgrid && (y->flags & GAL_BF_INLINE) && y->kind != GAL_BOX_TEXT) inl = 0;   // items are blockified
         if (!inl || y->kind == GAL_BOX_MARKER) { c = y->next; continue; }
-        // a run of inline-level boxes (floats and abs boxes in between join it)
+        // a run of inline-level boxes (floats and abs boxes in between join
+        // it, and those just before it: Blink reparents them into the new
+        // anonymous block)
         i32 r0 = c, r1 = c;
+        while (!flexgrid && L->B[r0].prev >= 0 && gal_isoof_(&L->B[L->B[r0].prev]) && L->B[L->B[r0].prev].kind != GAL_BOX_MARKER)
+            r0 = L->B[r0].prev;
         b32 content = 0;
         for (i32 q = c; q >= 0; q = L->B[q].next) {
             gal_box *z = &L->B[q];
