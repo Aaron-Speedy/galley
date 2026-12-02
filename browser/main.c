@@ -552,6 +552,7 @@ int main(int argc, char **argv)
         else if (!strcmp(s, "--tol") && i + 1 < argc) tol = atoi(argv[++i]);
         else if (!strcmp(s, "--max-pct") && i + 1 < argc) maxpct = atof(argv[++i]);
         else if (!strcmp(s, "--selftest")) mode = "selftest";
+        else if (!strcmp(s, "--about") && i + 1 < argc) { mode = "about"; a1 = argv[++i]; }
         else if (s[0] == '-' && s[1]) { fprintf(stderr, "galley-browser: unknown option %s\n", s); usage(stderr); return 2; }
         else url = s;
     }
@@ -565,5 +566,11 @@ int main(int argc, char **argv)
     if (mode && !strcmp(mode, "diff")) return diff(a1, a2, diffout, tol, maxpct);
     if (mode && !strcmp(mode, "score")) return score(a1, a2, limit);
     if (mode && !strcmp(mode, "selftest")) return selftest();
+    if (mode && !strcmp(mode, "about")) {   // an about: page's HTML, to compare with other browsers
+        char const *h = ui_about(a1);
+        if (!h) return 1;
+        fputs(h, stdout);
+        return 0;
+    }
     return window(url);
 }

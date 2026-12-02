@@ -69,6 +69,7 @@ None of these opens a window; they never start a video driver.
                    [--diff-out OUT.png]
     galley-browser --score A.png B.png [--limit PX]
     galley-browser --selftest
+    galley-browser --about help                  # an about: page's HTML
 
 `--shot` renders a page; with `--full`, the whole page height; with
 `--chrome`, the whole browser window. `--script` drives the browser itself
