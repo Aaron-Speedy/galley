@@ -59,7 +59,7 @@ def galley(url, d):
 BLOCKED = re.compile(r"access denied|you have been blocked|enable javascript and cookies|just a moment\.\.\.|"
                      r"verify you are human|are you a robot|captcha|request unsuccessful|attention required|"
                      r"pardon our interruption|unusual traffic|making sure you(&#x27;|')re not a bot|"
-                     r"oh noes|system maintenance", re.I)
+                     r"oh noes|system maintenance|please enable js and disable any ad blocker|captcha-delivery\.com", re.I)
 
 
 def blocked(d):
