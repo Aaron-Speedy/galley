@@ -235,6 +235,67 @@ static void inner_radii(float const r[4][2], float const bw[4], float out[4][2])
     out[3][0] = maxf(0, r[3][0] - bw[3]); out[3][1] = maxf(0, r[3][1] - bw[2]);
 }
 
+// Rounded clipping, by corners: save the four corner squares of a rounded
+// rectangle, paint, then mix each corner pixel back toward what was saved
+// by how much of it lies outside the curve. Overflow clips with
+// border-radius and images with rounded corners use it.
+typedef struct {
+    float rect[4], r[4][2];
+    int   sq[4][4];          // per corner: x0 y0 x1 y1 in canvas px
+    uint32_t *save[4];
+} rclip;
+
+static void rclip_begin(gb_canvas const *c, float const rect[4], float const r[4][2], rclip *k)
+{
+    memset(k, 0, sizeof *k);
+    memcpy(k->rect, rect, sizeof k->rect);
+    memcpy(k->r, r, sizeof k->r);
+    for (int i = 0; i < 4; i++) {
+        float rx = r[i][0], ry = r[i][1];
+        if (rx <= 0 || ry <= 0) continue;
+        float fx0 = i == 0 || i == 3 ? rect[0] : rect[2] - rx, fy0 = i < 2 ? rect[1] : rect[3] - ry;
+        int x0 = (int)floorf(fx0), y0 = (int)floorf(fy0), x1 = (int)ceilf(fx0 + rx), y1 = (int)ceilf(fy0 + ry);
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 > c->w) x1 = c->w;
+        if (y1 > c->h) y1 = c->h;
+        if (x1 <= x0 || y1 <= y0) continue;
+        k->save[i] = malloc((size_t)(x1 - x0) * (size_t)(y1 - y0) * 4);
+        if (!k->save[i]) continue;
+        k->sq[i][0] = x0; k->sq[i][1] = y0; k->sq[i][2] = x1; k->sq[i][3] = y1;
+        for (int y = y0; y < y1; y++)
+            memcpy(k->save[i] + (ptrdiff_t)(y - y0) * (x1 - x0), c->px + (ptrdiff_t)y * c->stride + x0, (size_t)(x1 - x0) * 4);
+    }
+}
+
+static void rclip_end(gb_canvas *c, rclip *k)
+{
+    for (int i = 0; i < 4; i++) {
+        if (!k->save[i]) continue;
+        int x0 = k->sq[i][0], y0 = k->sq[i][1], x1 = k->sq[i][2], y1 = k->sq[i][3];
+        for (int y = y0; y < y1; y++) {
+            uint32_t *row = c->px + (ptrdiff_t)y * c->stride, *sv = k->save[i] + (ptrdiff_t)(y - y0) * (x1 - x0);
+            for (int x = x0; x < x1; x++) {
+                float cv = rr_cover(x, y, k->rect[0], k->rect[1], k->rect[2], k->rect[3], k->r);
+                if (cv >= 1) continue;
+                uint32_t p = row[x], q = sv[x - x0], o = 0;
+                int a = (int)(cv * 256 + .5f);
+                for (int sh = 0; sh < 32; sh += 8) {
+                    int pv = (int)(p >> sh & 255), qv = (int)(q >> sh & 255);
+                    o |= (uint32_t)(qv + ((pv - qv) * a >> 8)) << sh;
+                }
+                row[x] = o;
+            }
+        }
+        free(k->save[i]);
+        k->save[i] = 0;
+    }
+}
+
+// Overflow clips with rounded corners waiting for their stacking context
+// to finish painting (their descendants paint in its phases).
+static rclip *R_pend; static int R_npend, R_cappend;
+
 // Chromium's darker and lighter shades for 3D border styles: scale the
 // color so its brightest channel moves by a third (black becomes grey).
 static uint32_t shade(uint32_t c, int lighter)
@@ -831,6 +892,20 @@ static void paint_decor(P *P_, int32_t b, gal_cstyle const *s, float const bb[4]
         for (int i = 0; i < 4; i++) { col[i] = pt_color(s->border_color[i], op); sty[i] = s->border_style[i]; }
         pt_border(P_->c, bb[0], bb[1], bb[2], bb[3], bw, r, col, sty);
     }
+    // an overflow clip with rounded corners clips its content to the
+    // padding box's curve: fixed up when the stacking context is done
+    if (has_radius(r) && (s->overflow_x != GAL_OVERFLOW_VISIBLE || s->overflow_y != GAL_OVERFLOW_VISIBLE) &&
+        !skipleft && !skipright) {
+        float pb[4] = {bb[0] + bw[3], bb[1] + bw[0], bb[2] - bw[1], bb[3] - bw[2]}, pr[4][2];
+        inner_radii(r, bw, pr);
+        if (has_radius(pr) && pb[2] > pb[0] && pb[3] > pb[1]) {
+            if (R_npend == R_cappend) {
+                R_cappend = R_cappend ? 2 * R_cappend : 16;
+                R_pend = realloc(R_pend, (size_t)R_cappend * sizeof *R_pend);
+            }
+            rclip_begin(P_->c, pb, pr, &R_pend[R_npend++]);
+        }
+    }
 }
 
 static void paint_outline(P *P_, gal_cstyle const *s, float const bb[4], float op)
@@ -1159,7 +1234,16 @@ static void paint_replaced(P *P_, int32_t b, float op)
         float X = cb[0] + (W - dw) / 2, Y = cb[1] + (H - dh) / 2;
         gb_canvas save = *c;
         pt_clip(c, (int)floorf(cb[0]), (int)floorf(cb[1]), (int)ceilf(cb[2]), (int)ceilf(cb[3]));
+        // rounded corners clip the image to the content box's curve
+        float r[4][2], cr[4][2], inset[4];
+        radii_of(s, x->w, x->h, sc, r);
+        for (int i = 0; i < 4; i++) inset[i] = (x->border[i] + x->padding[i]) * sc;
+        inner_radii(r, inset, cr);
+        rclip rc;
+        int round = has_radius(cr);
+        if (round) rclip_begin(c, cb, cr, &rc);
         pt_image(c, im, X, Y, X + dw, Y + dh, op);
+        if (round) rclip_end(c, &rc);
         c->cx0 = save.cx0; c->cy0 = save.cy0; c->cx1 = save.cx1; c->cy1 = save.cy1;
         return;
     }
@@ -1409,6 +1493,7 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     if (is_element_box(x)) op *= x->style->opacity;
     if (op <= 0.003f) return;
     items flow = {0}, floats = {0}, inl = {0}, pos = {0};
+    int rmark = R_npend;
     collect(P_, b, &flow, &floats, &inl, &pos);
     if (pos.n > 1) qsort(pos.v, (size_t)pos.n, sizeof *pos.v, zcmp);
     // the box itself
@@ -1424,6 +1509,7 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     for (int k = 0; k < floats.n; k++) paint_context(P_, floats.v[k].box, op, depth + 1);
     for (int k = 0; k < inl.n; k++) paint_item(P_, &inl.v[k], op, depth);
     for (; i < pos.n; i++) paint_context(P_, pos.v[i].box, op, depth + 1);
+    while (R_npend > rmark) rclip_end(P_->c, &R_pend[--R_npend]);
     if (P_->v->scrollbars) {
         paint_scrollbar(P_, b);
         for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
