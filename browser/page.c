@@ -410,6 +410,7 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
     free(p->base);
     if (bh.data) { char *t = cstr(bh); p->base = url_resolve(p->url, t); free(t); }
     else p->base = gb_strdup(p->url);
+    d->url = (gal_str){p->base, (ptrdiff_t)strlen(p->base)};   // linked resources resolve against <base href>
     if (!p->title) {
         int32_t t = first_elem(d, GAL_A_title);
         gb_buf tb = {0};
