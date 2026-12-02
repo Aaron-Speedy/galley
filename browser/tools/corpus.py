@@ -57,18 +57,31 @@ def galley(url, d):
 
 
 BLOCKED = re.compile(r"access denied|you have been blocked|enable javascript and cookies|just a moment\.\.\.|"
-                     r"verify you are human|are you a robot|captcha|request unsuccessful|attention required|"
-                     r"pardon our interruption|unusual traffic|making sure you(&#x27;|')re not a bot|"
-                     r"oh noes|system maintenance|please enable js and disable any ad blocker|captcha-delivery\.com", re.I)
+                     r"verify you are human|are you a robot|request unsuccessful|attention required|"
+                     r"pardon our interruption|unusual traffic|making sure you(&#x27;|')re not a bot|prove your humanity|"
+                     r"oh noes|system maintenance|please enable js and disable any ad blocker", re.I)
+
+
+def visible_text(html):
+    """The page's title and text, without scripts, styles and tags (so a
+    reCAPTCHA script on a normal page is not taken for a bot check)."""
+    html = re.sub(r"(?is)<(script|style|noscript|template)\b.*?</\1>", " ", html)
+    html = re.sub(r"(?s)<!--.*?-->", " ", html)
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html))
 
 
 def blocked(d):
     """Why a site cannot be compared, or None: a site that refuses one of
-    the two browsers (a bot check or an error page) says nothing about
-    Galley."""
+    the two browsers (a bot check, an error page, an empty page) says
+    nothing about Galley."""
     try:
-        if BLOCKED.search(open(os.path.join(d, "c.html"), errors="replace").read()[:200000]):
-            return "chromium blocked"
+        html = open(os.path.join(d, "c.html"), errors="replace").read()
+        text = visible_text(html)
+        m = BLOCKED.search(text[:20000])
+        if m:
+            return "chromium blocked: " + m.group(0).lower()
+        if "captcha-delivery.com" in html or len(text.strip()) < 40:
+            return "chromium blocked: empty page"
     except OSError:
         pass
     try:
