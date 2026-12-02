@@ -34,6 +34,9 @@ The first release. Everything below is new.
   layout and paint containment make a formatting context and a
   containing block for absolute and fixed boxes; size containment sizes
   as if empty. Filters also contain absolute and fixed boxes.
+- `color-mix()` (every rectangular and polar space, hue methods,
+  premultiplied alpha; currentcolor resolved per element), as Tailwind v4
+  uses for opacity modifiers.
 - Filter Effects and Compositing: `filter`, `backdrop-filter` (function
   lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,
