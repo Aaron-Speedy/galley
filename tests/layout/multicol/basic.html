@@ -1,0 +1,24 @@
+<!doctype html>
+<title>multicol/basic: column-count, column-width, balancing, gaps</title>
+<link rel=stylesheet href=../ahem.css>
+<style>
+body { margin: 8px; font-size: 10px }
+.mc { width: 300px; margin-bottom: 10px }
+p { margin: 0 }
+#a { column-count: 3; column-gap: 15px }
+#b { column-width: 80px }
+#c { columns: 2; column-rule: 4px solid }
+#c p { margin: 5px 0 }
+#d { column-count: 2; height: 40px; column-fill: auto }
+#e { column-count: 3; background: #eee }
+#e div { padding-bottom: 5px; background: #ccc }
+#f { columns: 2 }
+ul { columns: 3; padding: 0; margin: 0 0 10px; list-style: none }
+</style>
+<div class=mc id=a>XX X XXX XX X X XXXX X XX XXX X XX XXX X X XX</div>
+<div class=mc id=b><p>X X X</p><p>XX XX</p><p>XXX</p><p>X</p><p>XX X X</p><p>X</p><p>XX</p></div>
+<div class=mc id=c><p>XXX XX X XX</p><p>X XX</p><p>XX X XXX XX X</p></div>
+<div class=mc id=d>X X X X X X X X X X X X</div>
+<div class=mc id=e><div>X</div><div>X X X X X X X X X X X X X X</div><div>X</div><div>XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX XX</div><div>X</div></div>
+<div class=mc id=f><p>XXXXXX XX XXX XXXX X XX XXX XXXX</p><p>XX XXXXXX XX X XXX XXXXX X XX</p></div>
+<ul><li>BG<li>ES<li>CS<li>DA<li>DE<li>ET<li>EL<li>EN<li>FR<li>GA<li>HR<li>IT<li>LV<li>LT<li>HU<li>MT<li>NL<li>PL<li>PT<li>RO<li>SK<li>SL<li>FI<li>SV</ul>

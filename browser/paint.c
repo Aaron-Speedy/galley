@@ -996,6 +996,18 @@ static void paint_box_decor(P *P_, int32_t b, float op)
         return;
     }
     paint_decor(P_, b, s, bb, x->border, 0, 0, op);
+    if (s->column_rule_width > 0 && s->visibility == GAL_VISIBILITY_VISIBLE) {
+        // column rules: each as the left border of its rectangle
+        for (int32_t r = 0; r < P_->d->ncolrules; r++) {
+            gal_colrule const *cr = &P_->d->colrules[r];
+            if (cr->box != b) continue;
+            float rb[4], r0[4][2] = {{0}}, bw[4] = {0, 0, 0, cr->w * P_->scale};
+            box_rect(P_, b, cr->x, cr->y, cr->w, cr->h, rb);
+            uint32_t col = pt_color(s->column_rule_color, op), cols[4] = {col, col, col, col};
+            uint8_t sty[4] = {s->column_rule_style, s->column_rule_style, s->column_rule_style, s->column_rule_style};
+            pt_border(P_->c, rb[0], rb[1], rb[2], rb[3], bw, r0, cols, sty);
+        }
+    }
 }
 
 // Inline box fragments: each line's piece gets the background; borders

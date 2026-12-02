@@ -77,6 +77,7 @@ struct gal_lctx {
     gal_line *ln; i32 nln, cln;
     gal_frag *fr; i32 nfr, cfr;
     gal_run *rn; i32 nrn, crn;
+    gal_colrule *cr; i32 ncr, ccr;   // column rules
     i32 *abs; i32 nabs, cabs;   // out-of-flow boxes waiting for their containing block
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
     gal_mcache mcache[64];      // font metrics by (font, size)
