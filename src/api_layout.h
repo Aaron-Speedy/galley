@@ -43,7 +43,11 @@ struct gal_box {
     uint8_t kind;          // GAL_BOX_
     uint8_t pseudo;        // GAL_PSEUDO_ for generated content
     uint16_t flags;        // GAL_BF_
-    gal_cstyle const *style;
+    gal_cstyle const *style;   // the used style; in a border-collapse table,
+                           // a cell's border sides are the winning border
+                           // of each edge (style, color, half its width),
+                           // the table's its outer halves, and rows and
+                           // row groups have none
     float x, y, w, h;      // the border box
     float margin[4];       // used margins, top right bottom left
     float border[4];

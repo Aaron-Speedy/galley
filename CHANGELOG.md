@@ -127,6 +127,10 @@ The first release. Everything below is new.
   first, rowspan and table height going to rows in proportion to their
   heights (percentage rows first, constrained rows last), and a table
   never shorter than its rows.
+- Collapsed table borders resolve as CSS 2.1 says (hidden, width, style
+  rank, then cell over row over row group over table, with rows and row
+  groups taking part), and each cell side carries the winning border's
+  style and color, so a painter draws the winner.
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
 - Output as flat arrays of boxes, line boxes, inline fragments and text

@@ -168,6 +168,20 @@ int main(void)
         float w3 = d3->boxes[gal_box_of(d3, p)].w;
         CHECK(w1 == 784 && w2 == 100 && w3 == 784, "relayout follows the media");
     }
+    // collapsed table borders: a cell side carries the winning border
+    {
+        gal_doc *d4 = gal_parse(cx, &a, GAL_S("<table style='border-collapse:collapse;border:3px solid red'>"
+            "<tr><td id=c style='border:1px solid blue'>x</td><td style='border-left:5px double green'>y</td></tr></table>"));
+        gal_media m4 = gal_screen(800, 600);
+        CHECK(gal_style(d4, &m4) && gal_layout(d4, &m4), "collapse layout");
+        int c = 0;
+        for (int n = 1; n < d4->nnodes; n++) if (gal_attr_get(d4, n, GAL_A_id).data) c = n;
+        gal_cstyle const *s = d4->boxes[gal_box_of(d4, c)].style;
+        CHECK(s->border_width[0] == 1.5f && s->border_style[0] == GAL_BORDERSTYLE_SOLID && s->border_color[0].r == 1 && s->border_color[0].b == 0,
+              "collapsed top: the table's red 3px, half each side");
+        CHECK(s->border_width[1] == 2.5f && s->border_style[1] == GAL_BORDERSTYLE_DOUBLE && s->border_color[1].g > 0,
+              "collapsed right: the neighbour's wider double green");
+    }
     // @font-face rules: reported in order when their conditions hold
     {
         gal_doc *d5 = gal_parse(cx, &a, GAL_S("<style>@font-face{font-family:\"A B\";src:local(Foo),url(a.woff2) format(\"woff2\"),url('b.ttf');"
