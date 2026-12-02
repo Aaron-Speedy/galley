@@ -17,7 +17,7 @@ that match):
 DIR (default .work/corpus) gets a folder per site and scores.tsv.
 --galley-only reshoots Galley and keeps Chromium's shots (after a fix).
 --jobs N runs at most N renderers at once (default 5: Chromium and four
-Galley shots).
+Galley shots; with 1, Chromium's shots first, then Galley's).
 """
 import os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -116,6 +116,9 @@ def main():
             with open(os.path.join(out, "chrome-%s.log" % f[0]), "w") as log:
                 subprocess.run([sys.executable, os.path.join(HERE, "chrome_shot.py"), "--full"] + flag + pairs,
                                stdout=log, stderr=log)
+    if jobs == 1 and not gonly:   # one renderer at a time: Chromium first
+        chrome()
+        gonly = True
     with ThreadPoolExecutor(1) as cx, ThreadPoolExecutor(max(1, jobs - (0 if gonly else 1))) as ex:
         cf = None if gonly else cx.submit(chrome)
         gres = list(ex.map(lambda s: galley(s[1], os.path.join(out, s[2])), ss))
