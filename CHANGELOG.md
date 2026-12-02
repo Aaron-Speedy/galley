@@ -161,6 +161,11 @@ The first release. Everything below is new.
   spec lists.
 - Popovers are hidden (with scripts off none is open) with Chromium's
   popover defaults; `<marquee>` defaults and its size attributes.
+- Form controls: buttons, selects and checkable, range, color and file
+  inputs are sized by their border box as in Chromium, with no natural
+  ratio (a set width leaves the height alone); list-box selects, range,
+  color and file inputs get Chromium's sizes; radio margins. A
+  fieldset's first legend sits in its top border, shrink-to-fit.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.

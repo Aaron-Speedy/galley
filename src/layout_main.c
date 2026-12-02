@@ -91,6 +91,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         x->h = h;
         x->baseline = -1;
         if (X->ctlbase == -2) x->baseline = h;
+        else if (X->ctlbase == -3) x->baseline = h - 6;   // (a color well: its swatch's bottom)
         else if (X->ctlbase >= 0) {
             // a form control's text baseline, its line centred in the content box
             f32 ch = h - gal_pbv_(x);
