@@ -67,6 +67,7 @@ struct gal_docx {
     iz        tblen, tbcap;
     i32       nodecap, attrcap;
     i32       nfreed;
+    i32       fragment;     // fragment parsing: the root html element
     gal_t     t;            // the calling thread's work state
 };
 
@@ -252,32 +253,53 @@ static void gal_insert_(gal_doc *d, i32 p, i32 c, i32 ref)
     }
 }
 
-// Append bytes to text node c's data. Text grows in blocks; data that
-// is the last thing in the current block is extended where it lies.
+// Append bytes to text node c's data. Text grows in blocks shared by all
+// text nodes; data that is the last thing in the current block is
+// extended where it lies. A node that must move gets a buffer of its own
+// with room to double, whose size it keeps in its attr field (unused by
+// text nodes), so appends that alternate between nodes (foster parented
+// text) still cost amortized constant time per byte.
 static void gal_textappend_(gal_t *t, gal_doc *d, i32 c, char const *s, iz n)
 {
     gal_docx *x = d->x;
     gal_node *nd = &d->nodes[c];
     iz old = nd->text.len;
     if (n <= 0) return;
-    if (n > PTRDIFF_MAX/4 - old) gal_oom_(t);
-    b32 last = old && nd->text.data + old == x->tb + x->tblen;
-    if (!(last && x->tblen + n <= x->tbcap) && !(!old && x->tblen + n <= x->tbcap)) {
-        iz need = old + n, cap = 4096;
-        while (cap < need * 2) cap *= 2;
-        char *nb = NEWRAW(t, cap, char);
-        gal_cpy_(nb, nd->text.data, old);
-        x->tb = nb;
-        x->tbcap = cap;
-        x->tblen = old;
-        nd = &d->nodes[c];
-        nd->text.data = nb;
-    } else if (!old) {
-        nd->text.data = x->tb + x->tblen;
+    if (n > 0x3fffffff - old) gal_oom_(t);
+    if (nd->attr > 0 && old + n <= nd->attr) {   // its own buffer, with room
+        gal_cpy_((char *)nd->text.data + old, s, n);
+        nd->text.len = old + n;
+        return;
     }
-    gal_cpy_(x->tb + x->tblen, s, n);
-    x->tblen += n;
+    b32 atend = nd->attr <= 0 && old && nd->text.data + old == x->tb + x->tblen;
+    if ((atend || !old) && x->tblen + n <= x->tbcap) {
+        if (!old) nd->text.data = x->tb + x->tblen;
+        gal_cpy_(x->tb + x->tblen, s, n);
+        x->tblen += n;
+        nd->text.len = old + n;
+        return;
+    }
+    if (!old) {   // a new block to share
+        iz cap = 4096;
+        while (cap < n) cap *= 2;
+        x->tb = NEWRAW(t, cap, char);
+        x->tbcap = cap;
+        x->tblen = n;
+        gal_cpy_(x->tb, s, n);
+        nd = &d->nodes[c];
+        nd->text.data = x->tb;
+        nd->text.len = n;
+        return;
+    }
+    iz cap = 64;
+    while (cap < (old + n) * 2) cap *= 2;
+    char *nb = NEWRAW(t, cap, char);
+    nd = &d->nodes[c];
+    gal_cpy_(nb, nd->text.data, old);
+    gal_cpy_(nb + old, s, n);
+    nd->text.data = nb;
     nd->text.len = old + n;
+    nd->attr = (i32)cap;
 }
 
 // Number the elements in tree order (doc->elems, node.elem). Iterative.
@@ -372,7 +394,8 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
     gal_out o = {buf, cap < 0 ? 0 : cap, 0};
     if (!d) return 0;
     gal_node *N = d->nodes;
-    i32 c = N[0].first, depth = 0;
+    i32 top = d->x ? d->x->fragment : 0;   // fragments: the root's children
+    i32 c = N[top].first, depth = 0;
     while (c) {
         gal_node *n = &N[c];
         gal_outindent_(&o, depth);
@@ -382,7 +405,7 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
             gal_outs_(&o, gal_atom_name(d, n->name));
             i32 hp, hs;
             gal_str pub = gal_doctype_public(d, c, &hp), sys = gal_doctype_system(d, c, &hs);
-            if (hp || hs) {
+            if (pub.len || sys.len) {
                 gal_outz_(&o, " \""); gal_outs_(&o, pub); gal_outz_(&o, "\" \"");
                 gal_outs_(&o, sys); gal_outz_(&o, "\"");
             }
@@ -394,6 +417,10 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
             break;
         case GAL_TEXT:
             gal_outz_(&o, "\""); gal_outs_(&o, n->text); gal_outz_(&o, "\"\n");
+            break;
+        case GAL_PI:
+            gal_outz_(&o, "<?"); gal_outs_(&o, gal_atom_name(d, n->name)); gal_outz_(&o, " ");
+            gal_outs_(&o, n->text); gal_outz_(&o, ">\n");
             break;
         case GAL_ELEMENT: {
             gal_outz_(&o, "<");
@@ -441,6 +468,7 @@ ptrdiff_t gal_dump_tree(gal_doc *d, char *buf, ptrdiff_t cap)
         if (n->first) { c = n->first; depth++; continue; }
         while (c && !N[c].next) {
             c = N[c].parent;
+            if (c == top) { c = 0; break; }
             depth--;
             if (c && (N[c].flags & GAL_N_TEMPLATE)) depth--;
         }

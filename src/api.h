@@ -665,7 +665,9 @@ enum {
 // ----------------------------------------------------------------------
 
 // Node types.
-enum { GAL_DOCUMENT, GAL_DOCTYPE, GAL_ELEMENT, GAL_TEXT, GAL_COMMENT };
+// GAL_PI is a processing instruction (<?target data?>): name is the
+// target's atom, text the data.
+enum { GAL_DOCUMENT, GAL_DOCTYPE, GAL_ELEMENT, GAL_TEXT, GAL_COMMENT, GAL_PI };
 
 // Namespaces of elements and attributes.
 enum { GAL_NS_NONE, GAL_NS_HTML, GAL_NS_SVG, GAL_NS_MATHML,
@@ -737,7 +739,8 @@ gal_doc *gal_parse(gal_ctx *, gal_arena *, gal_str html);
 // Parse options for gal_parse_ex.
 typedef struct {
     int32_t  scripting;    // parse as if scripting were on (<noscript> is raw text)
-    gal_atom context;      // fragment parsing: the context element's name, 0 for a document
+    gal_str  context;      // fragment parsing: the context element's local
+                           // name (as "td" or "foreignObject"); empty: a document
     uint8_t  context_ns;   // and its namespace (0: HTML)
     int32_t  iframe_srcdoc;
 } gal_parseopts;
