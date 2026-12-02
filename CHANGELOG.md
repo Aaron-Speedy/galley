@@ -79,6 +79,19 @@ The first release. Everything below is new.
   under their text, whitehouse.gov).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
+- An over-constrained block's ignored margin follows its containing
+  block's direction, not its own (an rtl child of an ltr parent).
+- A block formatting context root beside floats may overlap them with
+  its margins, as in Chromium (`overflow:hidden; margin-left` next to a
+  float no longer adds the margin to the float's width).
+- Floats between blocks are placed where the margins before them end
+  (the next block's top margin counts only while it joins its parent's);
+  a box with clear that gets clearance keeps its margin out of its
+  parents'; an empty cleared box's margins collapse with what follows
+  from above its top margin. All as in Chromium.
+- The static position of an absolutely positioned child of a flex or
+  grid container is aligned as the sole item (justify-content,
+  align-items, justify-self, align-self; reversed directions).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

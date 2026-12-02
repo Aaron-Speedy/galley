@@ -1185,8 +1185,10 @@ static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw);
 
 // Margins collapsing at the top of in-flow block b (its own and, through
 // it, its first children's), and whether it is empty (margins collapse
-// through it).
-static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
+// through it). fl: floats come before b in its formatting context; a
+// box with clear after floats keeps its margin out of its parents' (it
+// gets clearance, Chromium does not wait to see whether it needs it).
+static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 fl)
 {
     gal_box *x = &L->B[b];
     gal_edges_(x, cbw);
@@ -1196,14 +1198,10 @@ static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
     f32 inner = gal_estcontentw_(x, cbw);
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
+        if (y->flags & GAL_BF_FLOAT) fl = 1;
         if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
-        if (y->style->clear != GAL_CLEAR_NONE) {
-            // clearance past an earlier float keeps its margin inside
-            b32 fl = 0;
-            for (i32 q = y->prev; q >= 0 && !fl; q = L->B[q].prev) fl = (L->B[q].flags & GAL_BF_FLOAT) != 0;
-            if (fl) break;
-        }
-        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1));
+        if (y->style->clear != GAL_CLEAR_NONE && fl) break;
+        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1, fl));
         if (y->style->clear != GAL_CLEAR_NONE) break;
         if (!gal_isempty_(L, c, inner)) break;
         // an empty child: its bottom margin joins too, then the next child
@@ -1293,7 +1291,9 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
-    else if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+    // over-constrained: the containing block's direction says which margin gives
+    else if ((x->parent >= 0 ? L->B[x->parent].style->direction : s->direction) == GAL_DIRECTION_RTL)
+        x->margin[3] = avail - w - x->margin[1];
     else x->margin[1] = avail - w - x->margin[3];
     x->w = w;
     L->X[b].wset = 1;
@@ -1600,15 +1600,32 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             continue;
         }
         // an in-flow block-level child
-        gal_strut ts = gal_topstrut_(L, ch, cw, 0);
+        gal_strut ts = gal_topstrut_(L, ch, cw, 0, 0);
+        {
+            // a clear inside it that will get clearance past floats here
+            // (placed, or waiting: estimated where they will go) keeps its
+            // margin out of the chain
+            gal_strut s0 = pend;
+            gal_sjoin_(&s0, ts);
+            f32 hyp = c->by + cursor + gal_sres_(s0), fb = gal_clearance_(c->bfc, GAL_CLEAR_BOTH);
+            for (i32 q = 0; q < npf; q++) {
+                gal_box *f = &L->B[pendfloats[q]];
+                f32 b1 = c->by + cursor + gal_sres_(pend) + f->margin[0] + f->h + f->margin[2];
+                if (b1 > fb) fb = b1;
+            }
+            if (fb > hyp) ts = gal_topstrut_(L, ch, cw, 0, 1);
+        }
         gal_strut s = pend;
         if (!(collapsetop && !seen)) gal_sjoin_(&s, ts);
         f32 yy = cursor + gal_sres_(s);
         // floats waiting for this position
+        // (where the margins before them end: the next box's top margin
+        // only counts while it still joins the parent's, as in Chromium)
+        f32 fy0 = collapsetop && !seen ? yy : cursor + gal_sres_(pend);
         for (i32 q = 0; q < npf; q++) {
             gal_box *f = &L->B[pendfloats[q]];
             f32 fw = f->margin[3] + f->w + f->margin[1], fh = f->margin[0] + f->h + f->margin[2];
-            f32 ox, oy, fy = c->by + yy, clr = gal_clearance_(c->bfc, f->style->clear);
+            f32 ox, oy, fy = c->by + fy0, clr = gal_clearance_(c->bfc, f->style->clear);
             if (clr > fy) fy = clr;
             gal_placefloat_(L, c->bfc, fw, fh, f->style->float_ == GAL_FLOAT_RIGHT, fy, c->bx + cl, c->bx + cl + cw, &ox, &oy);
             f->x = ox - c->bx + f->margin[3];
@@ -1616,15 +1633,15 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         }
         npf = 0;
         // clearance
+        b32 cleared = 0;
         if (y->style->clear != GAL_CLEAR_NONE) {
             f32 clr = gal_clearance_(c->bfc, y->style->clear) - c->by;
             // the hypothetical position (top border edge) is below the floats?
             if (clr > yy) {
                 // clearance: no collapsing with what comes before
-                f32 withown = cursor + gal_sres_(pend);   // margins before it, resolved
-                (void)withown;
                 yy = clr;
                 seen = 1;
+                cleared = 1;
             }
         }
         b32 cbfc = gal_isbfc_(L, ch) || L->X[ch].replaced;
@@ -1632,18 +1649,25 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         f32 xoff = 0;
         if (cbfc && c->bfc && c->bfc->n) {
             // a BFC root (or replaced box) goes beside floats, moving down
-            // until it fits
+            // until it fits. Its margins may overlap the floats (as in
+            // Chromium): its border box goes in the band intersected with
+            // the container's content box less its margins.
             gal_blockwidth_(L, ch, cw, cw);
             f32 need = y->w;
-            if (y->style->margin[3].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[3], cw);
-            if (y->style->margin[1].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[1], cw);
+            f32 ml = y->style->margin[3].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[3], cw) : 0;
+            f32 mr = y->style->margin[1].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[1], cw) : 0;
             b32 autow = y->style->width.kind == GAL_L_AUTO;
+            f32 c0 = c->bx + cl, c1 = c->bx + cl + cw;
             for (i32 guard = 0; guard < 10000; guard++) {
                 f32 l, r;
-                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c->bx + cl, c->bx + cl + cw, &l, &r);
-                if (r - l >= need - 0.01f || (autow && r - l > 0) || (l <= c->bx + cl && r >= c->bx + cl + cw)) {
-                    avail = r - l;
-                    xoff = l - (c->bx + cl);
+                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c0, c1, &l, &r);
+                f32 x0 = c0 + ml, x1 = c1 - mr;
+                if (l > c0 && l > x0) x0 = l;
+                if (r < c1 && r < x1) x1 = r;
+                if (x1 - x0 >= need - 0.01f || (autow && x1 - x0 > 0) || (l <= c0 && r >= c1)) {
+                    // the width gal_blockwidth_ takes the margins from
+                    avail = x1 - x0 + ml + mr;
+                    xoff = x0 - ml - c0;
                     break;
                 }
                 f32 nb = gal_nextfloatbottom_(c->bfc, c->by + yy, c->by + yy + 0.01f);
@@ -1668,6 +1692,16 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             // top margin they join, they are already in the parent's (see
             // gal_topstrut_), so nothing is pending
             if (collapsetop && !seen) { y->y = cursor; continue; }
+            if (cleared) {
+                // placed by its clearance: its own margins collapse with
+                // what follows, counted from above its top margin (as
+                // Chromium does)
+                cursor = yy - y->margin[0];
+                pend.pos = pend.neg = 0;
+                gal_sadd_(&pend, y->margin[0]);
+                gal_sadd_(&pend, y->margin[2]);
+                continue;
+            }
             pend = s;
             gal_sjoin_(&pend, ts);
             gal_sadd_(&pend, y->margin[2]);
