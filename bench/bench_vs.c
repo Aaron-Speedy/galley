@@ -68,6 +68,7 @@ int main(int argc, char **argv)
         if (t1 - t0 < bg) bg = t1 - t0;
         gal_freechain(&a);
         // lexbor
+        if (getenv("NOLEXBOR")) continue;
         t0 = now();
         if (!strcmp(what, "html")) {
             lxb_html_document_t *doc = lxb_html_document_create();
