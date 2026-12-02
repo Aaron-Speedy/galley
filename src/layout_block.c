@@ -346,7 +346,10 @@ static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw, f32 cbh)
     gal_zero_(&c, (iz)sizeof(c));
     c.cbw = cbw;
     c.cbh = cbh;
-    if (!(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
+    // a replaced box is sized again each time (cheap): its percentages
+    // may resolve against a containing block laid out again at another
+    // height (a grid item measured, then stretched)
+    if (L->X[b].replaced || !(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
         gal_lbox_(L, b, &c);
         L->X[b].hasintr = 2;   // laid out
     }

@@ -124,6 +124,9 @@ The first release. Everything below is new.
   Tailwind `flex flex-col min-h-screen` > `flex-1` hero).
 - A box measured and then laid out again from the layout cache keeps
   its children placed for its real size (centred flex buttons drifted).
+- A grid item with an aspect-ratio and a percentage height takes its
+  width through the ratio, and an image in an inline inside it sizes
+  again when the item is stretched to its row.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing

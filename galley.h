@@ -22566,7 +22566,10 @@ static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw, f32 cbh)
     gal_zero_(&c, (iz)sizeof(c));
     c.cbw = cbw;
     c.cbh = cbh;
-    if (!(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
+    // a replaced box is sized again each time (cheap): its percentages
+    // may resolve against a containing block laid out again at another
+    // height (a grid item measured, then stretched)
+    if (L->X[b].replaced || !(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
         gal_lbox_(L, b, &c);
         L->X[b].hasintr = 2;   // laid out
     }
@@ -26849,6 +26852,17 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         b32 repl = L->X[g->box].replaced;
         // width
         f32 w = gal_boxsize_(y, &ys->width, aw, 1);
+        // an aspect ratio with a definite height: the width comes through
+        // the ratio, not from stretching (justify-self normal is start)
+        if (w < 0 && js == GAL_ALIGN_NORMAL && !repl && ys->aspect_ratio > 0) {
+            f32 h0 = gal_boxsize_(y, &ys->height, ah, 0);
+            if (h0 >= 0) {
+                gal_edges_(y, aw);
+                b32 bb = ys->box_sizing == GAL_BOXSIZING_BORDER_BOX && !ys->aspect_auto;
+                f32 pbv = gal_pbv_(y), pbh = gal_pbh_(y);
+                w = bb ? h0 * ys->aspect_ratio : (h0 - pbv) * ys->aspect_ratio + pbh;
+            }
+        }
         if (w < 0) {
             if ((js == GAL_ALIGN_NORMAL && !repl) || js == GAL_ALIGN_STRETCH) {
                 if (!g->aml && !g->amr) w = aw - g->ml - g->mr;
