@@ -24904,7 +24904,7 @@ int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_cstyle const *s = x->style;
-    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON) || !gal_hastransform_(s)) return 0;
+    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo) || !gal_hastransform_(s)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     if (s->transform_box == GAL_TRANSFORMBOX_CONTENT_BOX || s->transform_box == GAL_TRANSFORMBOX_FILL_BOX) {
@@ -24946,7 +24946,7 @@ int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_clippath const *c = x->style ? x->style->clip_path : 0;
-    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON)) return 0;
+    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     i32 bx = c->box;

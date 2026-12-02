@@ -268,6 +268,19 @@ int main(void)
             CHECK(m[4] > 574.9f && m[4] < 575.1f && m[5] > 284.9f && m[5] < 285.1f, "transform origin and order");
         }
     }
+    // generated boxes are clipped and transformed like elements
+    {
+        gal_doc *d9 = gal_parse(cx, &a, GAL_S("<style>div{position:relative;width:200px;height:120px}div:before{content:\"\";"
+            "position:absolute;inset:0;clip-path:polygon(0 0,100% 0,50% 100%);transform:scale(2)}</style><div></div>"));
+        gal_media m9 = gal_screen(800, 600);
+        CHECK(gal_style(d9, &m9) && gal_layout(d9, &m9), "pseudo clip layout");
+        int32_t pb = -1;
+        for (int32_t q = 0; q < d9->nboxes; q++) if (d9->boxes[q].pseudo == GAL_PSEUDO_BEFORE) pb = q;
+        gal_clipshape cs;
+        float pts[8], m[6];
+        CHECK(pb >= 0 && gal_box_clip(d9, pb, &cs, pts, 4) == GAL_CLIP_POLYGON && cs.npts == 3, "::before clip-path");
+        CHECK(pb >= 0 && gal_box_transform(d9, pb, m) == 1 && m[0] == 2, "::before transform");
+    }
     // url() values resolve against their sheet's URL
     {
         gal_host hf;
