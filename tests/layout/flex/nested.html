@@ -1,5 +1,8 @@
 <!doctype html>
 <title>flex/nested: nested</title>
 <link rel=stylesheet href=../ahem.css>
-<style>section{display:flex;width:300px;border:1px solid}article{display:flex;flex:1;flex-direction:column}div{flex:1}</style>
+<style>section{display:flex;width:300px;border:1px solid}article{display:flex;flex:1;flex-direction:column}div{flex:1}
+.r{display:flex;width:400px;align-items:flex-start}.c{display:flex;flex-direction:column;flex:1}.b{display:flex;padding:5px 20px;justify-content:center;align-self:start;flex:none}</style>
 <section><article><div>X</div><div>Y</div></article><div>Z</div></section>
+<!-- a centred button laid out again at its own width after a measure at its column's width -->
+<div class=r style="align-items:stretch"><div class=c><div class=r style="width:auto"><div class=c><div class=b><div>XXXX</div></div></div></div></div><div style="height:100px;width:50px;flex:none"></div></div>

@@ -47,6 +47,10 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     f32 w = x->w;
     gal_lbox2_(L, b, c);
     x = &L->B[b];
+    // a measure lays the subtree out again: the real layout kept in slot 1
+    // no longer describes it (a flex item measured at its line's width
+    // kept its children placed for that width)
+    if (!slot) L->X[b].lc[1].valid = 0;
     k = &L->X[b].lc[slot];
     k->valid = 1;
     k->w = w;
