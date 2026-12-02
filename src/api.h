@@ -196,7 +196,7 @@ typedef struct {
 // faces are reported again on every gal_style call, and also kept in
 // doc->fontfaces. Strings point into the style sheet's text.
 typedef struct {
-    gal_str url;          // url(...) as written: resolve against the face's base
+    gal_str url;          // url(...), resolved as computed-style URLs are (see gal_doc.url)
     gal_str local;        // local("name"), or empty
     gal_str format;       // format(...) hint ("woff2"), or empty
 } gal_fontsrc;
@@ -778,7 +778,16 @@ struct gal_doc {
     int32_t   mode;    // GAL_NO_QUIRKS and so on
     int32_t   nerrors; // HTML parse errors seen
     int32_t   failed;  // out of memory or another fatal error: see gal_failed
-    gal_str   url;     // base URL for linked resources (set before gal_style)
+    gal_str   url;     // base URL for linked resources (set before gal_style).
+                       // When it is absolute, url() values in computed
+                       // styles and @font-face come back resolved (RFC
+                       // 3986) against the URL of the sheet they are in
+                       // (a linked sheet's is resolved against this; an
+                       // @import's against its sheet's), or against this
+                       // for <style> and style="". Absolute and "#..."
+                       // references, and the UA sheet's, stay as written.
+                       // gal_host.fetch still gets the base and the
+                       // reference as written.
 
     // Filled by gal_style and gal_layout (see below).
     struct gal_cstyle *styles;   // per element, by elem index

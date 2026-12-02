@@ -196,7 +196,7 @@ typedef struct {
 // faces are reported again on every gal_style call, and also kept in
 // doc->fontfaces. Strings point into the style sheet's text.
 typedef struct {
-    gal_str url;          // url(...) as written: resolve against the face's base
+    gal_str url;          // url(...), resolved as computed-style URLs are (see gal_doc.url)
     gal_str local;        // local("name"), or empty
     gal_str format;       // format(...) hint ("woff2"), or empty
 } gal_fontsrc;
@@ -778,7 +778,16 @@ struct gal_doc {
     int32_t   mode;    // GAL_NO_QUIRKS and so on
     int32_t   nerrors; // HTML parse errors seen
     int32_t   failed;  // out of memory or another fatal error: see gal_failed
-    gal_str   url;     // base URL for linked resources (set before gal_style)
+    gal_str   url;     // base URL for linked resources (set before gal_style).
+                       // When it is absolute, url() values in computed
+                       // styles and @font-face come back resolved (RFC
+                       // 3986) against the URL of the sheet they are in
+                       // (a linked sheet's is resolved against this; an
+                       // @import's against its sheet's), or against this
+                       // for <style> and style="". Absolute and "#..."
+                       // references, and the UA sheet's, stay as written.
+                       // gal_host.fetch still gets the base and the
+                       // reference as written.
 
     // Filled by gal_style and gal_layout (see below).
     struct gal_cstyle *styles;   // per element, by elem index
@@ -1253,7 +1262,7 @@ typedef struct {
     uint8_t repeating;        // repeating-*-gradient
     uint8_t circle;           // radial: a circle (else an ellipse)
     uint8_t extent;           // radial: GAL_RADIAL_
-    gal_str url;              // GAL_IMAGE_URL
+    gal_str url;              // GAL_IMAGE_URL: resolved (see gal_doc.url)
     float angle;              // linear: degrees (0 up, 90 right); conic: from angle
     gal_len size[2];          // radial, GAL_RADIAL_EXPLICIT: radii
     gal_len center[2];        // radial and conic: the center (x, y)
@@ -1344,7 +1353,7 @@ struct gal_cstyle {
     // lists and generated content
     gal_str list_style_type;         // keyword or string ("disc", "\"-\""); "none"
     uint8_t list_style_position, list_style_type_isstr, pad4[2];
-    gal_str list_style_image;        // url, or empty
+    gal_str list_style_image;        // url (resolved: see gal_doc.url), or empty
     int32_t content_kind;            // GAL_CONTENT_
     gal_content const *content; int32_t ncontent;
     gal_counter const *counter_reset;     int32_t ncounter_reset;
@@ -1815,6 +1824,7 @@ struct gal_t {
     b32        oom;
     i32        limit;     // a GAL_D_LIMIT was reported (once per entry)
     i32        worker;    // worker number, 0 on the calling thread
+    gal_str    urlbase;   // url() values parsed now resolve against this (empty: as written)
 };
 
 #if defined(GALLEY_SETJMP)
@@ -1940,6 +1950,98 @@ static void gal_bputc_(gal_t *t, gal_buf *b, char c)
     else gal_bput_(t, b, &c, 1);
 }
 static void gal_bputs_(gal_t *t, gal_buf *b, gal_str s) { gal_bput_(t, b, s.data, s.len); }
+
+// The scheme of an absolute URL ("https:"), 0 when s has none.
+static iz gal_urlscheme_(gal_str s)
+{
+    iz i = 0;
+    if (!s.len || !((s.data[0] | 32) >= 'a' && (s.data[0] | 32) <= 'z')) return 0;
+    while (i < s.len) {
+        char c = s.data[i];
+        if (c == ':') return i >= 1 ? i + 1 : 0;
+        if (!((c | 32) >= 'a' && (c | 32) <= 'z') && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.') return 0;
+        i++;
+    }
+    return 0;
+}
+
+// Append path p to b with dot segments removed (RFC 3986 5.2.4).
+static void gal_urlpath_(gal_t *t, gal_buf *b, gal_str p)
+{
+    iz root = b->len;
+    iz i = 0;
+    while (i < p.len) {
+        iz e = i + 1;
+        while (e < p.len && p.data[e] != '/') e++;
+        if (p.data[i] != '/') {     // a relative path's first segment
+            while (e < p.len && p.data[e] != '/') e++;
+        }
+        gal_str seg = {p.data + i, e - i};   // "/name" (or "name" first)
+        gal_str nm = seg.len && seg.data[0] == '/' ? (gal_str){seg.data + 1, seg.len - 1} : seg;
+        b32 last = e >= p.len;
+        if (nm.len == 1 && nm.data[0] == '.') {
+            if (last) gal_bputc_(t, b, '/');
+        } else if (nm.len == 2 && nm.data[0] == '.' && nm.data[1] == '.') {
+            while (b->len > root && b->data[b->len - 1] != '/') b->len--;
+            if (b->len > root) b->len--;
+            if (last) gal_bputc_(t, b, '/');
+        } else {
+            if (seg.data[0] != '/' && b->len > root) gal_bputc_(t, b, '/');
+            gal_bputs_(t, b, seg);
+        }
+        i = e;
+    }
+}
+
+// Resolve reference r against absolute URL base (RFC 3986 5.2). r comes
+// back as written when base is not absolute, r is absolute, or r is
+// empty or a fragment ("#id": a reference into the document itself).
+static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
+{
+    iz bs = gal_urlscheme_(base);
+    while (r.len && (r.data[0] == ' ' || r.data[0] == '\t' || r.data[0] == '\n')) { r.data++; r.len--; }
+    if (!bs || !r.len || r.data[0] == '#' || gal_urlscheme_(r)) return r;
+    // base: scheme, authority, path, (query dropped)
+    iz ae = bs, pe;
+    b32 auth = bs + 1 < base.len && base.data[bs] == '/' && base.data[bs + 1] == '/';
+    if (auth) { ae = bs + 2; while (ae < base.len && base.data[ae] != '/' && base.data[ae] != '?' && base.data[ae] != '#') ae++; }
+    pe = ae;
+    while (pe < base.len && base.data[pe] != '?' && base.data[pe] != '#') pe++;
+    gal_buf b = {0, 0, 0};
+    if (r.len >= 2 && r.data[0] == '/' && r.data[1] == '/') {          // network-path
+        gal_bput_(t, &b, base.data, bs);
+        gal_bputs_(t, &b, r);
+    } else {
+        iz rq = 0;     // r's path ends at ? or #
+        while (rq < r.len && r.data[rq] != '?' && r.data[rq] != '#') rq++;
+        gal_str rp = {r.data, rq}, rest = {r.data + rq, r.len - rq};
+        gal_bput_(t, &b, base.data, ae);
+        if (!rp.len) {
+            gal_bput_(t, &b, base.data + ae, pe - ae);
+            if (rest.len && rest.data[0] == '#') {   // keep the base's query
+                iz qe = pe;
+                while (qe < base.len && base.data[qe] != '#') qe++;
+                gal_bput_(t, &b, base.data + pe, qe - pe);
+            }
+        } else if (rp.data[0] == '/') {
+            gal_urlpath_(t, &b, rp);
+        } else {
+            // merge: the base path up to its last slash, then r's path
+            gal_buf m = {0, 0, 0};
+            iz ls = pe;
+            while (ls > ae && base.data[ls - 1] != '/') ls--;
+            if (ls == ae) gal_bputc_(t, &m, '/');
+            else gal_bput_(t, &m, base.data + ae, ls - ae);
+            gal_bputs_(t, &m, rp);
+            gal_urlpath_(t, &b, (gal_str){m.data, m.len});
+        }
+        gal_bputs_(t, &b, rest);
+    }
+    return (gal_str){b.data ? b.data : "", b.len};
+}
+
+// A url() value as parsed now: resolved against t->urlbase.
+static gal_str gal_urlres_(gal_t *t, gal_str r) { return t->urlbase.len ? gal_urljoin_(t, t->urlbase, r) : r; }
 
 static gal_str gal_strdup_(gal_t *t, gal_str s)
 {
@@ -10519,7 +10621,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(READ_WRITE, "read-write") X(PLACEHOLDER_SHOWN, "placeholder-shown") \
     X(DEFAULT, "default") X(INDETERMINATE, "indeterminate") X(LANG, "lang") \
     X(DIR, "dir") X(SCOPE, "scope") X(DEFINED, "defined") X(HOVER, "hover") \
-    X(INTERNAL_QUIRKS, "-internal-quirks") \
+    X(INTERNAL_QUIRKS, "-internal-quirks") X(HOST, "host") X(HOST_CONTEXT, "host-context") \
     X(ACTIVE, "active") X(FOCUS, "focus") X(FOCUS_VISIBLE, "focus-visible") \
     X(FOCUS_WITHIN, "focus-within") X(TARGET, "target") X(OPEN, "open") \
     X(POPOVER_OPEN, "popover-open") X(MODAL, "modal") X(FULLSCREEN, "fullscreen") \
@@ -10833,6 +10935,16 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             b32 fn = n->type == GAL_T_FUNCTION;
+            if (pc == GAL_PC_HOST || pc == GAL_PC_HOST_CONTEXT) {
+                // shadow hosts: valid, but galley has no shadow trees, so
+                // they never match (and do not void a selector list)
+                if (pc == GAL_PC_HOST_CONTEXT && !fn) { p->bad = 1; return 0; }
+                gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
+                s->op = (u8)pc;
+                *spec += fn ? 2u << 10 : 1u << 10;
+                i = fn ? (n->match > end ? end : n->match) + 1 : j + 1;
+                continue;
+            }
             b32 wantfn = pc == GAL_PC_NTH_CHILD || pc == GAL_PC_NTH_LAST_CHILD || pc == GAL_PC_NTH_OF_TYPE ||
                          pc == GAL_PC_NTH_LAST_OF_TYPE || pc == GAL_PC_NOT || pc == GAL_PC_IS ||
                          pc == GAL_PC_WHERE || pc == GAL_PC_HAS || pc == GAL_PC_LANG || pc == GAL_PC_DIR;
@@ -11297,6 +11409,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     case GAL_PC_OPEN:
         return html && (n->name == GAL_A_details || n->name == GAL_A_dialog) && gal_hasattr_(d, n, GAL_A_open);
     case GAL_PC_DEFINED: return 1;
+    case GAL_PC_HOST: case GAL_PC_HOST_CONTEXT: return 0;
     case GAL_PC_LANG: {
         gal_str l = gal_langof_(d, E, e), w = s->value;
         if (w.len == 1 && w.data[0] == '*') return l.len > 0;
@@ -12394,7 +12507,7 @@ static b32 gal_pimage_(gal_vp *p, gal_sval *out)
     if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
     if (k && k->type == GAL_T_URL) {
         gal_str *s = NEW(p->t, 1, gal_str);
-        *s = k->s;
+        *s = gal_urlres_(p->t, k->s);
         out->kind = GAL_V_DATA;
         out->p = s;
         p->i++;
@@ -12407,7 +12520,7 @@ static b32 gal_pimage_(gal_vp *p, gal_sval *out)
         gal_ctok const *a = gal_vpeek_(p);
         b32 ok = a && a->type == GAL_T_STRING;
         gal_str *s = NEW(p->t, 1, gal_str);
-        if (ok) { *s = a->s; p->i++; ok = gal_vdone_(p); }
+        if (ok) { *s = gal_urlres_(p->t, a->s); p->i++; ok = gal_vdone_(p); }
         p->end = end;
         if (!ok) return 0;
         p->i = close + 1;
@@ -12446,7 +12559,7 @@ static b32 gal_pcontent_(gal_vp *p, gal_sval *out)
         gal_content c;
         gal_zero_(&c, (iz)sizeof(c));
         if (k->type == GAL_T_STRING) { c.kind = GAL_CONTENT_STRING; c.s = k->s; p->i++; }
-        else if (k->type == GAL_T_URL) { c.kind = GAL_CONTENT_URL; c.s = k->s; p->i++; }
+        else if (k->type == GAL_T_URL) { c.kind = GAL_CONTENT_URL; c.s = gal_urlres_(p->t, k->s); p->i++; }
         else if (gal_vident_(k, "open-quote")) { c.kind = GAL_CONTENT_OPEN_QUOTE; p->i++; }
         else if (gal_vident_(k, "close-quote")) { c.kind = GAL_CONTENT_CLOSE_QUOTE; p->i++; }
         else if (gal_vident_(k, "no-open-quote")) { c.kind = GAL_CONTENT_NO_OPEN_QUOTE; p->i++; }
@@ -12489,7 +12602,7 @@ static b32 gal_pcontent_(gal_vp *p, gal_sval *out)
             } else if (gal_isfn_(k, S("url"))) {
                 if (!a || a->type != GAL_T_STRING) return 0;
                 c.kind = GAL_CONTENT_URL;
-                c.s = a->s;
+                c.s = gal_urlres_(p->t, a->s);
             } else return 0;
             p->i = k->match + 1;
         } else return 0;
@@ -13187,7 +13300,7 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
     gal_zero_(im, (iz)sizeof(*im));
     if (!k) return 0;
     if (gal_vident_(k, "none")) { p->i++; return 1; }
-    if (k->type == GAL_T_URL) { im->kind = GAL_IMAGE_URL; im->url = k->s; p->i++; return 1; }
+    if (k->type == GAL_T_URL) { im->kind = GAL_IMAGE_URL; im->url = gal_urlres_(p->t, k->s); p->i++; return 1; }
     if (k->type != GAL_T_FUNCTION) return 0;
     gal_vp q = gal_vsub_(p, k);
     gal_str fn = k->s;
@@ -13195,7 +13308,7 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
         gal_ctok const *a = gal_vpeek_(&q);
         if (!a || a->type != GAL_T_STRING) return 0;
         im->kind = GAL_IMAGE_URL;
-        im->url = a->s;
+        im->url = gal_urlres_(p->t, a->s);
         q.i++;
         if (!gal_vdone_(&q)) return 0;
         p->i = k->match + 1;
@@ -16234,12 +16347,12 @@ static b32 gal_fontface_(gal_t *t, gal_ctoks const *ts, gal_cssnode const *n, ga
                 gal_zero_(&fs, (iz)sizeof(fs));
                 b32 ok = 0;
                 gal_ctok const *k = &ts->t[i];
-                if (k->type == GAL_T_URL) { fs.url = k->s; ok = 1; i++; }
+                if (k->type == GAL_T_URL) { fs.url = gal_urlres_(t, k->s); ok = 1; i++; }
                 else if (k->type == GAL_T_FUNCTION && (gal_strieq_(k->s, S("url")) || gal_strieq_(k->s, S("local")))) {
                     b32 loc = gal_strieq_(k->s, S("local"));
                     i32 j = i + 1, end = k->match > i ? k->match : e;
                     while (j < end && ts->t[j].type == GAL_T_WS) j++;
-                    if (j < end && ts->t[j].type == GAL_T_STRING) { if (loc) fs.local = ts->t[j].s; else fs.url = ts->t[j].s; ok = 1; }
+                    if (j < end && ts->t[j].type == GAL_T_STRING) { if (loc) fs.local = ts->t[j].s; else fs.url = gal_urlres_(t, ts->t[j].s); ok = 1; }
                     else if (loc && j < end) { i32 z = end; while (z > j && ts->t[z-1].type == GAL_T_WS) z--; fs.local = gal_tokstext_(ts, j, z); ok = fs.local.len > 0; }
                     i = end + 1;
                 } else { i++; continue; }
@@ -16304,6 +16417,11 @@ static b32 gal_fontface_(gal_t *t, gal_ctoks const *ts, gal_cssnode const *n, ga
 static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
 {
     gal_t *t = C->t;
+    gal_str base0 = t->urlbase;
+    // url() in this sheet resolves against the sheet's URL (a <style>:
+    // the document's; the UA sheet: left as written)
+    if (src->origin == GAL_ORIGIN_UA) t->urlbase = S("");
+    else if (src->url.len) t->urlbase = src->url;
     gal_ctoks *ts = gal_ctokenize_(t, src->css, 0);
     i32 cond0 = src->cond;
     if (src->media.data) {
@@ -16384,7 +16502,7 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             gal_sheetsrc in;
             gal_zero_(&in, (iz)sizeof(in));
             in.css = body;
-            in.url = url;
+            in.url = gal_urljoin_(t, src->url, url);
             in.origin = src->origin;
             in.depth = src->depth + 1;
             in.cond = icond;
@@ -16494,6 +16612,7 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             stack[sp].cond = cond; stack[sp].layer = layer;
         }
     }
+    t->urlbase = base0;
 }
 
 // gal_compsheet_ as a job (for tools that compile one sheet).
@@ -17332,6 +17451,21 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
         if (a != GAL_A_hr && a != GAL_A_col && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
     }
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas ||
+        (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
+        // width and height map to aspect-ratio: auto w / h (both numbers)
+        gal_str aw = gal_trim_(gal_attr_get(d, node, GAL_A_width)), ah = gal_trim_(gal_attr_get(d, node, GAL_A_height));
+        iz i = 0, j = 0;
+        while (i < aw.len && (gal_isdigit_((u8)aw.data[i]) || aw.data[i] == '.')) i++;
+        while (j < ah.len && (gal_isdigit_((u8)ah.data[j]) || ah.data[j] == '.')) j++;
+        if (i && j && !(i < aw.len && aw.data[i] == '%') && !(j < ah.len && ah.data[j] == '%')) {
+            gal_bputs_(t, &b, S("aspect-ratio:auto "));
+            gal_bput_(t, &b, aw.data, i);
+            gal_bputs_(t, &b, S("/"));
+            gal_bput_(t, &b, ah.data, j);
+            gal_bputc_(t, &b, ';');
+        }
+    }
     if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
     if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
         if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
@@ -17388,6 +17522,23 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     if (a == GAL_A_body || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr ||
         a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
         if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+        if ((v = gal_trim_(gal_attr_get(d, node, GAL_A_background))).len) {
+            gal_bputs_(t, &b, S("background-image:url(\""));
+            for (iz i = 0; i < v.len; i++) {
+                char c = v.data[i];
+                if (c == '"' || c == '\\') { gal_bputc_(t, &b, '\\'); gal_bputc_(t, &b, c); }
+                else if (c == '\n' || c == '\r' || c == '\f') gal_bputs_(t, &b, S("\\a "));
+                else gal_bputc_(t, &b, c);
+            }
+            gal_bputs_(t, &b, S("\");"));
+        }
+    }
+    if (a == GAL_A_a && gal_attr_get(d, node, GAL_A_href).data) {
+        // <body link>: the color of unvisited links (galley has no visited)
+        i32 bd = n->parent;
+        while (bd > 0 && !(d->nodes[bd].type == GAL_ELEMENT && d->nodes[bd].name == GAL_A_body && d->nodes[bd].ns == GAL_NS_HTML))
+            bd = d->nodes[bd].parent;
+        if (bd > 0 && (v = gal_attr_get(d, bd, GAL_A_link)).data) gal_hintcolor_(t, &b, "color", v);
     }
     if (a == GAL_A_body) {
         if ((v = gal_attr_get(d, node, GAL_A_text)).data) gal_hintcolor_(t, &b, "color", v);
@@ -17551,7 +17702,7 @@ static void gal_style_job_(void *arg)
                 gal_diag_(t, GAL_D_LOAD, href, d->url, -1);
                 continue;
             }
-            url = href;
+            url = gal_urljoin_(t, d->url, href);
             media = gal_attr_get(d, node, GAL_A_media);
         } else continue;
         if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
@@ -17613,6 +17764,7 @@ static void gal_style_job_(void *arg)
         j->t.cx = cx;
         j->t.doc = d;
         j->t.worker = par ? 1 : 0;
+        j->t.urlbase = d->url;
         if (par) {
             j->arena.grow = d->arena->grow;
             j->arena.drop = d->arena->drop;
@@ -17720,6 +17872,7 @@ static void gal_style_job_(void *arg)
         W->t.cx = cx;
         W->t.doc = d;
         W->t.worker = threads ? 1 + w : 0;
+        W->t.urlbase = d->url;
         if (threads) {
             W->arena.grow = d->arena->grow;
             W->arena.drop = d->arena->drop;
@@ -17750,6 +17903,7 @@ int32_t gal_style(gal_doc *d, gal_media const *m)
     t.cx = d->cx;
     t.arena = d->arena;
     t.doc = d;
+    t.urlbase = d->url;
     gal_stylearg a = {&t, d, m};
     if (!gal_run_(&t, &d->cx->host, gal_style_job_, &a)) {
         d->failed = 1;
@@ -20656,6 +20810,11 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
     } else if (w < 0) {
         w = ratio > 0 ? h * ratio : X->hasiw ? X->iw : 300;
     } else if (h < 0) {
+        // the used width (min and max applied), then the height from it
+        f32 mxw = gal_boxsize_(x, &s->max_width, cbw, 1), mnw = gal_boxsize_(x, &s->min_width, cbw, 1);
+        if (mxw >= 0 && w > mxw - pbh) w = mxw - pbh;
+        if (mnw > 0 && w < mnw - pbh) w = mnw - pbh;
+        if (w < 0) w = 0;
         h = ratio > 0 ? w / ratio : X->hasih ? X->ih : 150;
     }
     *ow = w + pbh;
@@ -20784,6 +20943,9 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         if (v < 0) v = 0;
         mn = mx = v;
     }
+    // compressible replaced elements (css-sizing-3 5.2.2): a percentage
+    // width or max-width counts as zero for the min-content contribution
+    if (X->replaced && ((w->kind == GAL_L_LEN && w->haspct) || (s->max_width.kind == GAL_L_LEN && s->max_width.haspct))) mn = 0;
     mn += pb;
     mx += pb;
     // min-width and max-width (lengths only)
@@ -23471,6 +23633,7 @@ typedef struct {
     gal_tcell *cells; i32 ncells;
     i32 ncols;
     f32 *colmin, *colmax, *colfix;   // colfix: a specified width (-1 none)
+    f32 *colpct;                     // a percentage width (0 none)
     f32 hs, vs;                      // border spacing
     b32 collapse;
 } gal_tgrid;
@@ -23536,6 +23699,7 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
     G->colmin = NEW(L->t, nc + 1, f32);
     G->colmax = NEW(L->t, nc + 1, f32);
     G->colfix = NEW(L->t, nc + 1, f32);
+    G->colpct = NEW(L->t, nc + 1, f32);
     for (i32 k = 0; k < nc; k++) G->colfix[k] = -1;
     // col and colgroup widths
     i32 ci = 0;
@@ -23549,14 +23713,18 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
             for (i32 cc = first; cc >= 0 && ci < nc; cc = L->B[cc].next) {
                 gal_box *z = &L->B[cc];
                 i32 span = gal_attrint_(L->d, z->node, GAL_A_span, 1, 1, 1000);
-                f32 w = z->style->width.kind == GAL_L_LEN && !z->style->width.haspct ? z->style->width.px : -1;
-                for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+                gal_len const *zw = &z->style->width;
+                f32 w = zw->kind == GAL_L_LEN && !zw->haspct ? zw->px : -1;
+                f32 pc = zw->kind == GAL_L_LEN && zw->haspct && zw->px == 0 && zw->pct > 0 ? zw->pct : 0;
+                for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) { G->colfix[ci] = w; G->colpct[ci] = pc; }
             }
             continue;
         }
         i32 span = gal_attrint_(L->d, y->node, GAL_A_span, 1, 1, 1000);
-        f32 w = y->style->width.kind == GAL_L_LEN && !y->style->width.haspct ? y->style->width.px : -1;
-        for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+        gal_len const *yw = &y->style->width;
+        f32 w = yw->kind == GAL_L_LEN && !yw->haspct ? yw->px : -1;
+        f32 pc = yw->kind == GAL_L_LEN && yw->haspct && yw->px == 0 && yw->pct > 0 ? yw->pct : 0;
+        for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) { G->colfix[ci] = w; G->colpct[ci] = pc; }
     }
     // single-column cells first, then spanning cells add what they need
     for (i32 pass = 0; pass < 2; pass++) {
@@ -23575,6 +23743,18 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
             }
             tc->minw = mn;
             tc->maxw = mx;
+            gal_len const *yw = &y->style->width;
+            if (yw->kind == GAL_L_LEN && yw->haspct && yw->px == 0 && yw->pct > 0) {
+                if (tc->cs == 1) { if (yw->pct > G->colpct[tc->col]) G->colpct[tc->col] = yw->pct; }
+                else {
+                    // a spanning cell's percentage: to its columns without one
+                    f32 have = 0;
+                    i32 nfree = 0;
+                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) { have += G->colpct[k]; nfree += G->colpct[k] <= 0; }
+                    if (yw->pct > have && nfree)
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) if (G->colpct[k] <= 0) G->colpct[k] = (yw->pct - have) / (f32)nfree;
+                }
+            }
             if (tc->cs == 1) {
                 if (mn > G->colmin[tc->col]) G->colmin[tc->col] = mn;
                 if (mx > G->colmax[tc->col]) G->colmax[tc->col] = mx;
@@ -23595,6 +23775,14 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
                 }
             }
         }
+    }
+    // percentages add up to at most 100%; they beat fixed widths
+    f32 tp = 0;
+    for (i32 k = 0; k < nc; k++) {
+        if (G->colpct[k] <= 0) continue;
+        if (tp + G->colpct[k] > 100) G->colpct[k] = 100 - tp;
+        tp += G->colpct[k];
+        if (G->colpct[k] > 0) G->colfix[k] = -1;
     }
     for (i32 k = 0; k < nc; k++) {
         if (G->colfix[k] >= 0) {
@@ -23618,6 +23806,20 @@ static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     f32 mn = G.hs * (f32)(G.ncols + 1), mx = mn;
     if (!G.ncols) mn = mx = 0;
     for (i32 k = 0; k < G.ncols; k++) { mn += G.colmin[k]; mx += G.colmax[k]; }
+    {
+        // percentage columns: the width at which each gets its share
+        f32 tp = 0, rest = 0, need = 0;
+        for (i32 k = 0; k < G.ncols; k++) {
+            if (G.colpct[k] > 0) { tp += G.colpct[k]; f32 w = G.colmax[k] * 100 / G.colpct[k]; if (w > need) need = w; }
+            else rest += G.colmax[k];
+        }
+        if (tp > 0) {
+            if (tp < 100) { f32 w = rest * 100 / (100 - tp); if (w > need) need = w; }
+            need += G.hs * (f32)(G.ncols + 1);
+            if (need > mx) mx = need;
+            if (mx > GAL_MAX_PX) mx = GAL_MAX_PX;
+        }
+    }
     // captions widen the table
     for (i32 c = L->B[b].first; c >= 0; c = L->B[c].next) {
         if (L->B[c].style->display != GAL_DISPLAY_TABLE_CAPTION) continue;
@@ -23652,7 +23854,7 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
     gal_box *x = &L->B[b];
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
-        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & GAL_BF_INLINE && 0)) continue;
+        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT) continue;
         y->y += dy;
     }
     for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
@@ -23672,6 +23874,63 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
     if (x->baseline >= 0) x->baseline += dy;
     if (L->X[b].lastbase >= 0) L->X[b].lastbase += dy;
     // atomic inlines and floats on its lines are children with y set
+}
+
+// Column widths when some columns have percentages (as browsers do it):
+// those get their share of the available width (at least their minimum),
+// the others share what is left as in the plain algorithm, and space
+// left when every column has a percentage goes to them in proportion.
+// 0 when no column has a percentage.
+static b32 gal_tablepctdist_(gal_tgrid const *G, f32 *cw, f32 avail)
+{
+    i32 nc = G->ncols;
+    b32 any = 0;
+    for (i32 k = 0; k < nc; k++) any |= G->colpct[k] > 0;
+    if (!any) return 0;
+    f32 usedp = 0, restmin = 0, restmax = 0, pmin = 0;
+    for (i32 k = 0; k < nc; k++) {
+        if (G->colpct[k] > 0) {
+            f32 w = G->colpct[k] * avail / 100;
+            cw[k] = w > G->colmin[k] ? w : G->colmin[k];
+            usedp += cw[k];
+            pmin += G->colmin[k];
+        } else { restmin += G->colmin[k]; restmax += G->colmax[k]; }
+    }
+    // too wide: percentage columns give way down to their minimums
+    if (usedp > avail - restmin) {
+        f32 room = avail - restmin - pmin;
+        if (room < 0) room = 0;
+        f32 over = usedp - pmin;
+        usedp = 0;
+        for (i32 k = 0; k < nc; k++) {
+            if (G->colpct[k] <= 0) continue;
+            cw[k] = G->colmin[k] + (over > 0 ? (cw[k] - G->colmin[k]) * room / over : 0);
+            usedp += cw[k];
+        }
+    }
+    f32 rest = avail - usedp;
+    if (rest < 0) rest = 0;
+    i32 nrest = 0, nauto = 0;
+    f32 sumauto = 0;
+    for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) { nrest++; if (G->colfix[k] < 0) { nauto++; sumauto += G->colmax[k]; } }
+    if (!nrest) {
+        if (rest > 0 && usedp > 0) for (i32 k = 0; k < nc; k++) cw[k] += rest * cw[k] / usedp;
+        return 1;
+    }
+    if (rest >= restmax) {
+        f32 extra = rest - restmax;
+        for (i32 k = 0; k < nc; k++) {
+            if (G->colpct[k] > 0) continue;
+            cw[k] = G->colmax[k];
+            if (nauto) { if (G->colfix[k] < 0) cw[k] += sumauto > 0 ? extra * G->colmax[k] / sumauto : extra / (f32)nauto; }
+            else cw[k] += restmax > 0 ? extra * G->colmax[k] / restmax : extra / (f32)nrest;
+        }
+    } else {
+        f32 f = restmax > restmin ? (rest - restmin) / (restmax - restmin) : 0;
+        if (f < 0) f = 0;
+        for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) cw[k] = G->colmin[k] + (G->colmax[k] - G->colmin[k]) * f;
+    }
+    return 1;
 }
 
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
@@ -23707,6 +23966,8 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 rest = avail - used;
         for (i32 k = 0; k < nc; k++) if (cw[k] < 0) cw[k] = nfree ? (rest > 0 ? rest / (f32)nfree : 0) : 0;
         if (!nfree && rest > 0 && nc) for (i32 k = 0; k < nc; k++) cw[k] += used > 0 ? rest * cw[k] / used : rest / (f32)nc;
+    } else if (gal_tablepctdist_(&G, cw, avail)) {
+        // percentage columns: done
     } else if (avail >= summax) {
         // extra space: to the columns without a fixed width first, in
         // proportion to their max widths
@@ -23765,6 +24026,8 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_box *cb = &L->B[tc->box];
         f32 hspec = gal_boxsize_(cb, &cb->style->height, -1, 0);
         if (hspec > cb->h) cb->h = hspec;
+        f32 ext = gal_contentextent_(L, tc->box);   // a cell's height is a minimum
+        if (ext > cb->h) cb->h = ext;
         if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
             f32 bl = cb->baseline >= 0 ? cb->baseline : cb->h - cb->border[2] - cb->padding[2];
             if (bl > rbase[tc->row]) rbase[tc->row] = bl;
