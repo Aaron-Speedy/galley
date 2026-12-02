@@ -37,6 +37,9 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- Relative color syntax (CSS Color 5): `rgb(from <color> r g b / alpha)`
+  and the same for hsl, hwb, lab, lch, oklab, oklch and color(), with
+  channel keywords in calc(); currentcolor origins resolve per element.
 - `clip-path: path()` and `shape()` (CSS Shapes 2), flattened to
   polygons (curves in 16 segments, arcs in 24).
 - SVG painting properties: `fill`, `stroke` (colors, `url()` with

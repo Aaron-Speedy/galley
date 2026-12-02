@@ -9263,6 +9263,7 @@ enum {
     GAL_C_MOD, GAL_C_REM,
     GAL_C_SIN, GAL_C_COS, GAL_C_TAN, GAL_C_ASIN, GAL_C_ACOS, GAL_C_ATAN, GAL_C_ATAN2,
     GAL_C_POW, GAL_C_SQRT, GAL_C_HYPOT, GAL_C_LOG, GAL_C_EXP, GAL_C_ABS, GAL_C_SIGN,
+    GAL_C_CHAN,          // relative color channel v (a number), replaced before evaluating
 };
 typedef struct { u8 op, unit; u16 arity; f64 v; } gal_cop;
 struct gal_calc {
@@ -9310,6 +9311,7 @@ struct gal_vp {
     gal_cop *ops; i32 nops, cops;
     i32 pctas;      // the base type % resolves to here, GAL_TY_N for numbers, -1 none
     b32 bad;
+    char const *const *relch;   // relative color: the 4 channel keywords, else 0
 };
 
 static gal_ctok const *gal_vpeek_(gal_vp *p)
@@ -9392,7 +9394,14 @@ static void gal_cvalue_(gal_vp *p)
         else if (gal_vident_(k, "infinity")) v = gal_inf_();
         else if (gal_vident_(k, "-infinity")) v = -gal_inf_();
         else if (gal_vident_(k, "nan")) v = gal_nan_();
-        else { p->bad = 1; return; }
+        else if (p->relch) {
+            i32 ch = -1;
+            for (i32 q = 0; q < 4; q++) if (gal_vident_(k, p->relch[q])) ch = q;
+            if (ch < 0) { p->bad = 1; return; }
+            gal_cemit_(p, GAL_C_CHAN, GAL_U_NONE, 0, ch);
+            p->i++;
+            return;
+        } else { p->bad = 1; return; }
         gal_cemit_(p, GAL_C_LEAF, GAL_U_NONE, 0, v);
         p->i++;
         return;
@@ -9524,7 +9533,7 @@ static gal_ctype gal_ctypecheck_(gal_cop const *op, i32 n)
     i32 sp = 0;
     for (i32 k = 0; k < n; k++) {
         gal_cop const *o = &op[k];
-        if (o->op == GAL_C_LEAF) {
+        if (o->op == GAL_C_LEAF || o->op == GAL_C_CHAN) {
             st[sp] = gal_ctype_of_(o->unit == GAL_U_PCT ? GAL_U_NONE : o->unit);
             if (o->unit == GAL_U_PCT) st[sp].pct = 1;
             sp++;
@@ -9865,7 +9874,7 @@ static char const *const gal_csnames_[] = {
 
 // A specified color: components in its own space (sRGB in 0..1), as
 // written, for computing and for serialization.
-enum { GAL_SC_COLOR, GAL_SC_CURRENT, GAL_SC_LIGHTDARK, GAL_SC_SYSTEM, GAL_SC_MIX };
+enum { GAL_SC_COLOR, GAL_SC_CURRENT, GAL_SC_LIGHTDARK, GAL_SC_SYSTEM, GAL_SC_MIX, GAL_SC_REL };
 // color-mix() spaces besides GAL_CS_: hsl and hwb (sRGB, polar)
 enum { GAL_MIX_HSL = 100, GAL_MIX_HWB };
 // color-mix() hue interpolation
@@ -9880,6 +9889,9 @@ struct gal_scolor {
     f32 alpha;
     gal_str custom;              // color(--name ...)
     gal_scolor const *pair;      // light-dark(), color-mix(): two colors
+    gal_calc const *const *rel;  // relative color (pair[0] the origin):
+                                 // the 4 components (null: none), in the
+                                 // function's ranges (rgb() legacy: 0..255)
     u8  hue;                     // color-mix(): GAL_HUE_ (space: the
                                  // interpolation space; c[0], c[1]: the
                                  // percentages, -1 when not given)
@@ -10129,9 +10141,104 @@ static b32 gal_valpha_(gal_vp *p, gal_scolor *c)
     return 1;
 }
 
-static b32 gal_vcolor_(gal_vp *p, gal_scolor *c, b32 dark);
 
 // The arguments of a color function at its token. Returns 1 if valid.
+static b32 gal_vcolor_(gal_vp *p, gal_scolor *c, b32 dark);
+
+// rgb(from <color> ...), hsl(), hwb(), lab(), lch(), oklab(), oklch(),
+// color(from <color> <space> ...): each component is a channel keyword, a
+// number, a percentage, an angle (hues), none, or a math function of the
+// channels (CSS Color 5).
+static b32 gal_vrelcolor_(gal_vp *p, gal_scolor *c, gal_str name, b32 dark)
+{
+    static char const *const rgbch[4] = {"r", "g", "b", "alpha"}, *const hslch[4] = {"h", "s", "l", "alpha"},
+                             *const hwbch[4] = {"h", "w", "b", "alpha"}, *const labch[4] = {"l", "a", "b", "alpha"},
+                             *const lchch[4] = {"l", "c", "h", "alpha"}, *const xyzch[4] = {"x", "y", "z", "alpha"};
+    gal_scolor *org = NEW(p->t, 1, gal_scolor);
+    if (!gal_vcolor_(p, org, dark)) return 0;
+    i32 sp = -1, hueat = -1;
+    b32 legacy = 0;
+    char const *const *chn = 0;
+    f64 pct[4] = {1, 1, 1, 1};   // what 100% is, per component
+    if (gal_strieq_(name, S("rgb")) || gal_strieq_(name, S("rgba"))) { sp = GAL_CS_SRGB; legacy = 1; chn = rgbch; pct[0] = pct[1] = pct[2] = 255; }
+    else if (gal_strieq_(name, S("hsl")) || gal_strieq_(name, S("hsla"))) { sp = GAL_MIX_HSL; legacy = 1; chn = hslch; hueat = 0; pct[1] = pct[2] = 100; }
+    else if (gal_strieq_(name, S("hwb"))) { sp = GAL_MIX_HWB; legacy = 1; chn = hwbch; hueat = 0; pct[1] = pct[2] = 100; }
+    else if (gal_strieq_(name, S("lab"))) { sp = GAL_CS_LAB; chn = labch; pct[0] = 100; pct[1] = pct[2] = 125; }
+    else if (gal_strieq_(name, S("oklab"))) { sp = GAL_CS_OKLAB; chn = labch; pct[1] = pct[2] = 0.4; }
+    else if (gal_strieq_(name, S("lch"))) { sp = GAL_CS_LCH; chn = lchch; hueat = 2; pct[0] = 100; pct[1] = 150; }
+    else if (gal_strieq_(name, S("oklch"))) { sp = GAL_CS_OKLCH; chn = lchch; hueat = 2; pct[1] = 0.4; }
+    else if (gal_strieq_(name, S("color"))) {
+        gal_ctok const *s = gal_vpeek_(p);
+        if (!s || s->type != GAL_T_IDENT) return 0;
+        if (gal_strieq_(s->s, S("xyz"))) sp = GAL_CS_XYZ_D65;
+        else for (i32 q = 0; q < GAL_CS_CMYK; q++) {
+            iz nl = 0;
+            while (gal_csnames_[q][nl]) nl++;
+            gal_str z = {gal_csnames_[q], nl};
+            if (gal_strieq_(s->s, z)) sp = q;
+        }
+        if (sp < 0 || sp == GAL_CS_LAB || sp == GAL_CS_LCH || sp == GAL_CS_OKLAB || sp == GAL_CS_OKLCH) return 0;
+        p->i++;
+        chn = sp == GAL_CS_XYZ_D50 || sp == GAL_CS_XYZ_D65 ? xyzch : rgbch;
+    } else return 0;
+    gal_calc const **rel = NEW(p->t, 4, gal_calc const *);
+    for (i32 q = 0; q < 4; q++) {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (q == 3) {
+            if (!k) {
+                // alpha defaults to the origin's
+                gal_cop *op = NEW(p->t, 1, gal_cop);
+                op->op = GAL_C_CHAN; op->unit = GAL_U_NONE; op->v = 3;
+                gal_calc *e = NEW(p->t, 1, gal_calc);
+                e->op = op; e->n = 1; e->type = GAL_TY_N;
+                rel[3] = e;
+                break;
+            }
+            if (!gal_vdelim_(k, '/')) return 0;
+            p->i++;
+            k = gal_vpeek_(p);
+        }
+        if (!k) return 0;
+        if (gal_vident_(k, "none")) { p->i++; rel[q] = 0; continue; }
+        gal_cop *op = NEW(p->t, 1, gal_cop);
+        op->unit = GAL_U_NONE;
+        op->op = GAL_C_LEAF;
+        if (k->type == GAL_T_IDENT) {
+            i32 ch = -1;
+            for (i32 r = 0; r < 4; r++) if (gal_vident_(k, chn[r])) ch = r;
+            if (ch < 0) return 0;
+            op->op = GAL_C_CHAN;
+            op->v = ch;
+            p->i++;
+        } else if (k->type == GAL_T_NUMBER) { op->v = k->num; p->i++; }
+        else if (k->type == GAL_T_PERCENTAGE && q != hueat) { op->v = k->num / 100 * pct[q]; p->i++; }
+        else if (k->type == GAL_T_DIMENSION && q == hueat) {
+            f64 deg;
+            if (!gal_vhue_(p, &deg, &(b32){0})) return 0;
+            op->v = deg;
+        } else if (k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+            gal_vp sub = *p;
+            sub.relch = chn;
+            gal_calc *e = gal_calcparse_(&sub, GAL_TY_N, -1);
+            if (!e && q == hueat) e = gal_calcparse_(&sub, GAL_TY_ANGLE, -1);
+            if (!e) return 0;
+            p->i = sub.i;
+            rel[q] = e;
+            continue;
+        } else return 0;
+        gal_calc *e = NEW(p->t, 1, gal_calc);
+        e->op = op; e->n = 1; e->type = GAL_TY_N;
+        rel[q] = e;
+    }
+    if (!gal_vdone_(p)) return 0;
+    c->kind = GAL_SC_REL;
+    c->space = (u8)sp;
+    c->legacy = (u8)legacy;
+    c->pair = org;
+    c->rel = rel;
+    return 1;
+}
+
 static b32 gal_vcolorfn_(gal_vp *p, gal_scolor *c, b32 dark)
 {
     gal_ctok const *k = gal_vpeek_(p);
@@ -10148,6 +10255,11 @@ static b32 gal_vcolorfn_(gal_vp *p, gal_scolor *c, b32 dark)
     i32 w[4] = {0, 0, 0, 0};
     b32 rgb = gal_strieq_(name, S("rgb")) || gal_strieq_(name, S("rgba"));
     b32 hsl = gal_strieq_(name, S("hsl")) || gal_strieq_(name, S("hsla"));
+    if (gal_vident_(gal_vpeek_(p), "from")) {
+        p->i++;
+        ok = gal_vrelcolor_(p, c, name, dark);
+        goto out;
+    }
     if (rgb || hsl) {
         // legacy syntax with commas, or modern with spaces and /
         i32 save = p->i;
@@ -10614,6 +10726,57 @@ static gal_color gal_mix_(gal_scolor const *c, gal_color a, gal_color b)
     return r;
 }
 
+// Relative color: the origin's channels in the function's space and
+// ranges, the components evaluated over them, then converted to sRGB.
+static gal_color gal_relresolve_(gal_scolor const *c, gal_color org)
+{
+    f64 ch[4], o[3], v[4];
+    i32 sp = c->space;
+    gal_tospace_(org, sp, o);
+    for (i32 q = 0; q < 3; q++) ch[q] = o[q];
+    if (sp == GAL_CS_SRGB && c->legacy) for (i32 q = 0; q < 3; q++) ch[q] = o[q] * 255;
+    if (sp == GAL_MIX_HSL || sp == GAL_MIX_HWB) { ch[1] *= 100; ch[2] *= 100; }
+    ch[3] = org.a;
+    u8 none = 0;
+    for (i32 q = 0; q < 4; q++) {
+        gal_calc const *e = c->rel[q];
+        if (!e) { v[q] = 0; none |= (u8)(1 << q); continue; }
+        gal_cop tmp[GAL_MAX_CALC];
+        if (e->n > GAL_MAX_CALC) { v[q] = 0; continue; }
+        for (i32 k = 0; k < e->n; k++) {
+            tmp[k] = e->op[k];
+            if (tmp[k].op == GAL_C_CHAN) { tmp[k].op = GAL_C_LEAF; tmp[k].v = ch[(i32)e->op[k].v]; }
+        }
+        gal_calc ec = *e;
+        ec.op = tmp;
+        v[q] = gal_calceval_(&ec, 0, 0);
+        if (gal_isnan_(v[q])) v[q] = 0;
+    }
+    gal_scolor r;
+    gal_zero_(&r, (iz)sizeof(r));
+    r.kind = GAL_SC_COLOR;
+    r.space = (u8)sp;
+    r.none = none;
+    r.alpha = (f32)(v[3] < 0 ? 0 : v[3] > 1 ? 1 : v[3]);
+    if (sp == GAL_MIX_HSL || sp == GAL_MIX_HWB) {
+        f64 rgb[3];
+        if (sp == GAL_MIX_HSL) gal_hsl2rgb_(v[0], (v[1] < 0 ? 0 : v[1]) / 100, v[2] / 100, rgb);
+        else gal_hwb2rgb_(v[0], v[1] / 100, v[2] / 100, rgb);
+        r.space = GAL_CS_SRGB;
+        r.none &= 8;
+        for (i32 q = 0; q < 3; q++) r.c[q] = (f32)rgb[q];
+    } else {
+        f64 sc = sp == GAL_CS_SRGB && c->legacy ? 255 : 1;
+        if (sp == GAL_CS_LCH || sp == GAL_CS_OKLCH) { v[2] = gal_fmod_(v[2], 360); if (v[2] < 0) v[2] += 360; }
+        for (i32 q = 0; q < 3; q++) r.c[q] = (f32)(v[q] / sc);
+    }
+    gal_color out = gal_tosrgb_(&r);
+    out.r = out.r < 0 ? 0 : out.r > 1 ? 1 : out.r;
+    out.g = out.g < 0 ? 0 : out.g > 1 ? 1 : out.g;
+    out.b = out.b < 0 ? 0 : out.b > 1 ? 1 : out.b;
+    return out;
+}
+
 // Resolve a specified color for an element: currentcolor is the given
 // current color, light-dark() picks by scheme.
 static gal_color gal_colorresolve_(gal_scolor const *c, gal_color current, b32 dark)
@@ -10622,6 +10785,7 @@ static gal_color gal_colorresolve_(gal_scolor const *c, gal_color current, b32 d
     if (c->kind == GAL_SC_LIGHTDARK) return gal_colorresolve_(&c->pair[dark ? 1 : 0], current, dark);
     if (c->kind == GAL_SC_MIX)
         return gal_mix_(c, gal_colorresolve_(&c->pair[0], current, dark), gal_colorresolve_(&c->pair[1], current, dark));
+    if (c->kind == GAL_SC_REL) return gal_relresolve_(c, gal_colorresolve_(&c->pair[0], current, dark));
     return gal_tosrgb_(c);
 }
 
@@ -10629,7 +10793,7 @@ static gal_color gal_colorresolve_(gal_scolor const *c, gal_color current, b32 d
 static void gal_colorserial_(gal_t *t, gal_buf *b, gal_scolor const *c)
 {
     if (c->kind == GAL_SC_CURRENT) { gal_bputs_(t, b, S("currentcolor")); return; }
-    if (c->kind == GAL_SC_MIX) {
+    if (c->kind == GAL_SC_MIX || c->kind == GAL_SC_REL) {
         // resolved (currentcolor as black), in sRGB
         gal_color k = {0, 0, 0, 1}, r = gal_colorresolve_(c, k, 0);
         gal_scolor s;
