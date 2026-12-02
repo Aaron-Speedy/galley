@@ -1114,10 +1114,13 @@ static void paint_run(P *P_, int32_t r, float op)
         if (disc || circle || square) {
             gal_metrics m;
             font_metrics(0, u->font, u->size, &m);
-            float dia = roundf(u->size * sc * .3f + .2f), right;
-            if (s->list_style_position == GAL_LISTPOS_OUTSIDE) right = ox + u->x * sc - u->size * sc * .6f;
-            else right = ox + startx * sc + dia + u->size * sc * .1f;
-            float x0 = roundf(right - dia), y0 = roundf(base - m.xheight * sc / 2 - dia / 2 - .3f * sc);
+            float dia = roundf(u->size * sc * .3f + .2f), x0;
+            if (s->list_style_position == GAL_LISTPOS_OUTSIDE)
+                // Chromium: the disc, a space and 7px stand before the content
+                // (Galley's run ends where the content starts)
+                x0 = roundf(ox + (u->x + u->w) * sc - dia - font_width(u->font, u->size, sc, " ", 1) - 7 * sc);
+            else x0 = roundf(ox + startx * sc);
+            float y0 = roundf(base - m.xheight * sc / 2 - dia / 2 - .3f * sc);
             float r[4][2];
             for (int k = 0; k < 4; k++) r[k][0] = r[k][1] = square ? 0 : dia / 2;
             if (circle) {
