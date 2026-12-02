@@ -985,13 +985,25 @@ static void paint_box_decor(P *P_, int32_t b, float op)
         // table paints none (its cells cover its edges)
         float none[4] = {0, 0, 0, 0};
         paint_decor(P_, b, s, bb, none, 0, 0, op);
-        if (s->display != GAL_DISPLAY_TABLE_CELL || s->visibility != GAL_VISIBILITY_VISIBLE) return;
+        if (s->visibility != GAL_VISIBILITY_VISIBLE) return;
         float sc = P_->scale, bw[4], ob[4] = {bb[0] - x->border[3] * sc, bb[1] - x->border[0] * sc,
                                                bb[2] + x->border[1] * sc, bb[3] + x->border[2] * sc};
         uint32_t col[4];
         uint8_t sty[4];
         float r[4][2] = {{0}};
-        for (int i = 0; i < 4; i++) { bw[i] = 2 * x->border[i] * sc; col[i] = pt_color(s->border_color[i], op); sty[i] = s->border_style[i]; }
+        // Galley resolves only each edge's width (and gives the box half
+        // of it in its style): a side is drawn only by a box whose own
+        // border there has a style, so a cell's none border-top does not
+        // repaint its neighbour's gray border-bottom in its own color
+        int any = 0;
+        for (int i = 0; i < 4; i++) {
+            int won = s->border_style[i] != GAL_BORDERSTYLE_NONE && s->border_style[i] != GAL_BORDERSTYLE_HIDDEN;
+            bw[i] = won ? 2 * x->border[i] * sc : 0;
+            col[i] = pt_color(s->border_color[i], op);
+            sty[i] = won ? s->border_style[i] : GAL_BORDERSTYLE_NONE;
+            any |= won && bw[i] > 0;
+        }
+        if (!any) return;
         pt_border(P_->c, ob[0], ob[1], ob[2], ob[3], bw, r, col, sty);
         return;
     }

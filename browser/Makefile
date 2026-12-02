@@ -33,7 +33,7 @@ asan:
 	$(MAKE) CC=clang CFLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer" OUT=../.work/browser-asan
 
 test: all
-	./tests/run.sh
+	./run_tests.sh
 
 clean:
 	rm -rf $(OUT) ../.work/browser-asan
