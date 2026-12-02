@@ -1351,22 +1351,65 @@ static int makes_context(P *P_, gal_box const *x)
     return 0;
 }
 
-static void collect(P *P_, int32_t b, items *flow, items *floats, items *inl, items *pos)
+// A real stacking context, as opposed to the boxes painted atomically
+// as if they were one (positioned boxes with z-index auto, floats, inline
+// blocks): the z-indexed boxes inside those belong to the real context
+// around them.
+static int real_context(P *P_, gal_box const *x)
+{
+    if (!is_element_box(x)) return 0;
+    gal_cstyle const *s = x->style;
+    if (s->position == GAL_POSITION_FIXED || s->position == GAL_POSITION_STICKY) return 1;
+    if (!s->z_auto && s->position != GAL_POSITION_STATIC) return 1;
+    if (s->opacity < 1 || s->clip_path) return 1;
+    if (s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] != 0 || s->scale[3] != 0) return 1;
+    if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
+    if (!s->z_auto && x->parent >= 0) {
+        int pk = P_->d->boxes[x->parent].kind;
+        if (pk == GAL_BOX_FLEX || pk == GAL_BOX_GRID) return 1;
+    }
+    return 0;
+}
+
+static int zof(gal_box const *x) { return x->style && !x->style->z_auto ? x->style->z_index : 0; }
+
+// The real contexts with a z-index other than 0 inside an atomically
+// painted box: they go to the enclosing real context's list.
+static void hoist(P *P_, int32_t b, items *pos, int depth)
+{
+    gal_doc *d = P_->d;
+    if (depth > GAL_MAX_DEPTH) return;
+    for (int32_t c = d->boxes[b].first; c >= 0; c = d->boxes[c].next) {
+        gal_box const *x = &d->boxes[c];
+        if (real_context(P_, x)) { if (zof(x)) add(pos, c, zof(x), IT_POS); continue; }
+        hoist(P_, c, pos, depth + 1);
+    }
+}
+
+// pseudo: b is painted atomically (not a real context), so z-indexed
+// real contexts inside it are left to the real context around it.
+static void collect(P *P_, int32_t b, items *flow, items *floats, items *inl, items *pos, int pseudo)
 {
     gal_doc *d = P_->d;
     for (int32_t c = d->boxes[b].first; c >= 0; c = d->boxes[c].next) {
         gal_box const *x = &d->boxes[c];
-        if (makes_context(P_, x)) { add(pos, c, x->style->z_auto ? 0 : x->style->z_index, IT_POS); continue; }
-        if (x->flags & GAL_BF_FLOAT) { add(floats, c, 0, IT_FLOAT); continue; }
+        if (makes_context(P_, x)) {
+            int real = real_context(P_, x);
+            if (real && pseudo && zof(x)) continue;
+            add(pos, c, zof(x), IT_POS);
+            if (!real && !pseudo) hoist(P_, c, pos, 0);
+            continue;
+        }
+        if (x->flags & GAL_BF_FLOAT) { add(floats, c, 0, IT_FLOAT); if (!pseudo) hoist(P_, c, pos, 0); continue; }
         switch (x->kind) {
         case GAL_BOX_TEXT: case GAL_BOX_MARKER: add(inl, c, 0, IT_TEXT); break;
         case GAL_BOX_BR: break;
-        case GAL_BOX_INLINE: add(inl, c, 0, IT_INLINE); collect(P_, c, flow, floats, inl, pos); break;
+        case GAL_BOX_INLINE: add(inl, c, 0, IT_INLINE); collect(P_, c, flow, floats, inl, pos, pseudo); break;
         case GAL_BOX_REPLACED: add(x->flags & GAL_BF_INLINE ? inl : flow, c, 0, IT_REPLACED); break;
         default:
-            if (x->flags & GAL_BF_INLINE) { add(inl, c, 0, IT_ATOMIC); break; }
+            if (x->flags & GAL_BF_INLINE) { add(inl, c, 0, IT_ATOMIC); if (!pseudo) hoist(P_, c, pos, 0); break; }
             add(flow, c, 0, IT_BLOCK);
-            collect(P_, c, flow, floats, inl, pos);
+            collect(P_, c, flow, floats, inl, pos, pseudo);
         }
     }
 }
@@ -1689,7 +1732,7 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     if (op <= 0.003f) return;
     items flow = {0}, floats = {0}, inl = {0}, pos = {0};
     int rmark = R_npend;
-    collect(P_, b, &flow, &floats, &inl, &pos);
+    collect(P_, b, &flow, &floats, &inl, &pos, b != 0 && !real_context(P_, x));
     if (pos.n > 1) qsort(pos.v, (size_t)pos.n, sizeof *pos.v, zcmp);
     // the box itself
     if (x->kind == GAL_BOX_INLINE) paint_frags(P_, b, op);
