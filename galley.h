@@ -21959,8 +21959,16 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
-    else if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
-    else x->margin[1] = avail - w - x->margin[3];
+    else {
+        // the parent's text-align: -webkit-center/-left/-right (<center>,
+        // <div align>) aligns block children too, as in Chromium
+        i32 ta = x->parent >= 0 && L->B[x->parent].style ? L->B[x->parent].style->text_align : -1;
+        if (ta == GAL_TEXTALIGN_WEBKIT_CENTER && rest > 0) x->margin[3] += rest / 2;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_RIGHT && rest > 0 && s->direction != GAL_DIRECTION_RTL) x->margin[3] += rest;
+        else if (ta == GAL_TEXTALIGN_WEBKIT_LEFT && rest > 0 && s->direction == GAL_DIRECTION_RTL) x->margin[1] += rest;
+        if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+        else x->margin[1] = avail - w - x->margin[3];
+    }
     x->w = w;
     L->X[b].wset = 1;
 }
