@@ -2136,14 +2136,37 @@ static gal_str gal_textof_(gal_t *t, gal_doc *d, i32 node)
 
 static b32 gal_relstylesheet_(gal_str rel)
 {
+    b32 ok = 0;
     for (iz i = 0; i < rel.len;) {
         while (i < rel.len && gal_isspace_((u8)rel.data[i])) i++;
         iz j = i;
         while (j < rel.len && !gal_isspace_((u8)rel.data[j])) j++;
         gal_str w = {rel.data + i, j - i};
-        if (gal_strieq_(w, S("stylesheet"))) return 1;
+        if (gal_strieq_(w, S("stylesheet"))) ok = 1;
+        if (gal_strieq_(w, S("alternate"))) return 0;   // alternative sheets start disabled
         i = j;
     }
+    return ok;
+}
+
+// A type attribute browsers load as CSS: absent, empty or text/css. As
+// Chromium: a style element's must be exactly that (no spaces or
+// parameters); a link's is a MIME type whose essence is text/css.
+static b32 gal_csstype_(gal_str ty, b32 link)
+{
+    if (link) {
+        iz k = 0;
+        while (k < ty.len && ty.data[k] != ';') k++;
+        ty = gal_trim_((gal_str){ty.data, k});
+    }
+    return !ty.len || gal_strieq_(ty, S("text/css"));
+}
+
+// Inside a template's contents: inert, never styles the document.
+static b32 gal_intemplate_(gal_doc *d, i32 node)
+{
+    for (i32 a = d->nodes[node].parent; a; a = d->nodes[a].parent)
+        if (d->nodes[a].ns == GAL_NS_HTML && d->nodes[a].name == GAL_A_template) return 1;
     return 0;
 }
 
@@ -2286,11 +2309,52 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     if (!n->nattr && !(n->ns == GAL_NS_HTML && (n->name == GAL_A_td || n->name == GAL_A_th))) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
-    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+    if (n->ns == GAL_NS_SVG) {
         // width and height are presentation attributes: CSS lengths, where
         // a bare number is px and a percentage is of the containing block
-        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
-        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        if (a == GAL_A_svg) {
+            gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+            gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        }
+        // the painting presentation attributes (SVG 2): declarations of the
+        // same name (bare numbers are px for the lengths)
+        static char const *const pres[] = {
+            "fill", "stroke", "fill-opacity", "stroke-opacity", "stroke-miterlimit", "stroke-dasharray",
+            "stroke-linecap", "stroke-linejoin", "fill-rule", "clip-rule", "opacity", "color", "display",
+            "visibility", "font-family", "font-weight", "font-style", "overflow",
+            "stroke-width", "stroke-dashoffset", "font-size",   // lengths: last
+        };
+        for (i32 q = 0; q < n->nattr; q++) {
+            gal_attr const *at = &d->attrs[n->attr + q];
+            if (at->ns) continue;
+            gal_str nm = gal_atom_name(d, at->name), v = at->value;
+            b32 bad = 0;
+            for (iz k = 0; k < v.len && !bad; k++) bad = v.data[k] == ';' || v.data[k] == '{' || v.data[k] == '}' || v.data[k] == '!';
+            if (bad) continue;
+            for (i32 r = 0; r < (i32)countof(pres); r++) {
+                iz pl = 0;
+                while (pres[r][pl]) pl++;
+                gal_str z = {pres[r], pl};
+                if (!gal_streq_(nm, z)) continue;
+                if (r >= (i32)countof(pres) - 3) {
+                    // a bare number is px; anything else as written
+                    gal_str tv = gal_trim_(v);
+                    iz i = 0;
+                    while (i < tv.len && (gal_isdigit_((u8)tv.data[i]) || tv.data[i] == '.' || (!i && tv.data[i] == '-'))) i++;
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, tv.data, tv.len);
+                    if (i && i == tv.len) gal_bputs_(t, &b, S("px"));
+                    gal_bputc_(t, &b, ';');
+                } else {
+                    gal_bput_(t, &b, z.data, z.len);
+                    gal_bputc_(t, &b, ':');
+                    gal_bput_(t, &b, v.data, v.len);
+                    gal_bputc_(t, &b, ';');
+                }
+                break;
+            }
+        }
         gal_str r = {b.data, b.len};
         return r;
     }
@@ -2537,10 +2601,21 @@ static void gal_style_job_(void *arg)
         }
     }
     gal_node *N = d->nodes;
+    gal_str preferred = {0, 0};
     for (i32 e = 0; e < d->nelems; e++) {
         i32 node = d->elems[e];
         gal_node *n = &N[node];
         if (n->ns != GAL_NS_HTML && !(n->ns == GAL_NS_SVG && n->name == GAL_A_style)) continue;
+        if (n->name != GAL_A_style && n->name != GAL_A_link) continue;
+        if (!gal_csstype_(gal_attr_get(d, node, GAL_A_type), n->name == GAL_A_link) || gal_intemplate_(d, node)) continue;
+        // titled sheets: the first title is the preferred set, other
+        // titles are alternatives and start disabled
+        gal_str title = n->ns == GAL_NS_HTML ? gal_attr_get(d, node, GAL_A_title) : (gal_str){0, 0};
+        if (title.len && n->name == GAL_A_link && !gal_relstylesheet_(gal_attr_get(d, node, GAL_A_rel))) title.len = 0;
+        if (title.len) {
+            if (!preferred.data) preferred = title;
+            else if (!gal_streq_(title, preferred)) continue;
+        }
         gal_str css = {0, 0}, url = d->url, media = {0, 0};
         if (n->name == GAL_A_style) {
             css = gal_textof_(t, d, node);
@@ -2548,6 +2623,7 @@ static void gal_style_job_(void *arg)
         } else if (n->name == GAL_A_link && n->ns == GAL_NS_HTML) {
             gal_str rel = gal_attr_get(d, node, GAL_A_rel), href = gal_attr_get(d, node, GAL_A_href);
             if (!gal_relstylesheet_(rel) || !href.data || gal_attr_get(d, node, GAL_A_disabled).data) continue;
+            href = gal_urlclean_(t, href);
             if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
             gal_host const *h = &cx->host;
             if (!h->fetch || !h->fetch(h->ctx, d->url, href, d->arena, &css)) {
@@ -2983,7 +3059,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         gal_outkw_(o, GAL_KS_ALIGN, v & 0x1f);
         break;
     }
-    case GAL_PT_LP: gal_outlen_(o, (gal_len const *)f); break;
+    case GAL_PT_LP: case GAL_PT_SVGLEN: gal_outlen_(o, (gal_len const *)f); break;
     case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_PXLEN:
         gal_outnum_(o, *(f32 const *)f); gal_outz_(o, "px"); break;
     case GAL_PT_RADIUS: {
@@ -3176,6 +3252,11 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_POSITION: {
+        gal_len const *l = (gal_len const *)f;
+        gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
+        break;
+    }
     case GAL_PT_TORIGIN:
         gal_outlen_(o, &s->transform_origin[0]); gal_outz_(o, " "); gal_outlen_(o, &s->transform_origin[1]);
         if (s->transform_origin_z) { gal_outz_(o, " "); gal_outnum_(o, s->transform_origin_z); gal_outz_(o, "px"); }
@@ -3199,7 +3280,23 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
     case GAL_PT_CLAMP: if (*(i32 const *)f) gal_outnum_(o, *(i32 const *)f); else gal_outz_(o, "none"); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
-    case GAL_PT_OPACITY: gal_outnum_(o, s->opacity); break;
+    case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
+    case GAL_PT_PAINT: {
+        gal_paint const *pt = (gal_paint const *)f;
+        if (pt->kind == GAL_PAINT_NONE) { gal_outz_(o, "none"); break; }
+        if (pt->kind == GAL_PAINT_URL) {
+            gal_outz_(o, "url(\""); gal_outs_(o, pt->url); gal_outz_(o, "\")");
+            if (pt->fallback == GAL_PAINT_NONE) break;
+            gal_outz_(o, " ");
+        }
+        gal_outcolor_(o, pt->color);
+        break;
+    }
+    case GAL_PT_DASH: {
+        if (!s->nstroke_dasharray) gal_outz_(o, "none");
+        for (i32 q = 0; q < s->nstroke_dasharray; q++) { if (q) gal_outz_(o, ", "); gal_outlen_(o, &s->stroke_dasharray[q]); }
+        break;
+    }
     case GAL_PT_ASPECT:
         if (s->aspect_auto && s->aspect_ratio <= 0) gal_outz_(o, "auto");
         else { if (s->aspect_auto) gal_outz_(o, "auto "); gal_outnum_(o, s->aspect_ratio); gal_outz_(o, " / 1"); }

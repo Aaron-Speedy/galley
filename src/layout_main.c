@@ -352,8 +352,19 @@ static void gal_labs_(gal_L *L, i32 b)
         if (y->kind == GAL_BOX_INLINE) {
             // an inline containing block: the box around its first and last
             // fragments (enough for the common single-line case)
-            if (y->nfrags > 0) {
-                gal_frag *f0 = &L->fr[y->frag], *f1 = &L->fr[y->frag + y->nfrags - 1];
+            // (fragments are counted per box only when layout finishes:
+            // find its first and last current ones)
+            i32 k0 = -1, k1 = -1;
+            for (i32 f = 0; f < L->nfr; f++) {
+                if (L->fr[f].box != cb) continue;
+                i32 l = L->fr[f].line;
+                gal_box const *o = l >= 0 ? &L->B[L->ln[l].box] : 0;
+                if (!o || l < o->line || l >= o->line + o->nlines) continue;
+                if (k0 < 0) k0 = f;
+                k1 = f;
+            }
+            if (k0 >= 0) {
+                gal_frag *f0 = &L->fr[k0], *f1 = &L->fr[k1];
                 cbx = f0->x + y->border[3];
                 cby = f0->y + y->border[0];
                 cbw = f1->x + f1->w - f0->x - y->border[3] - y->border[1];
@@ -408,7 +419,13 @@ static void gal_labs_(gal_L *L, i32 b)
         } else w = gal_clampw_(L, b, w, cbw);
     }
     f32 xx;
-    if (la && ra) xx = sx + x->margin[3];
+    if (la && ra) {
+        // block flow records an rtl static position as the right edge
+        i32 p = x->parent;
+        b32 rtlblock = p >= 0 && X->srel == p && L->B[p].kind == GAL_BOX_BLOCK && !L->X[p].ifc &&
+                       L->B[p].style->direction == GAL_DIRECTION_RTL;
+        xx = rtlblock ? sx - w - x->margin[1] : sx + x->margin[3];
+    }
     else if (la) xx = cbw - right - x->margin[1] - w;
     else if (ra || (!mla && !mra)) xx = left + x->margin[3];
     else {
@@ -465,12 +482,65 @@ static void gal_labs_(gal_L *L, i32 b)
 
 // ---- finishing ----
 
-// Relative and sticky offsets (sticky: as at scroll 0, which mostly means
-// none; galley documents it as relative positioning with no offset).
+// Sticky offsets at scroll 0: a box whose inset edge starts nearer its
+// scrollport's edge than the inset moves away from it, as far as its
+// containing block (the parent's content box) lets its margin box go.
+static void gal_stickyoffset_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    i32 p = x->parent;
+    if (p < 0 || x->kind == GAL_BOX_INLINE) return;
+    // the scrollport: the nearest scroll container, or the viewport (the
+    // root's and body's overflow belong to the viewport)
+    i32 sc = -1;
+    for (i32 q = p; q > 0; q = L->B[q].parent)
+        if ((L->B[q].flags & GAL_BF_SCROLL) && !(L->B[q].parent == 0 && !(L->B[0].flags & GAL_BF_SCROLL))) { sc = q; break; }
+    f32 bx, by, px, py, sx0 = 0, sy0 = 0, sw = L->icbw, sh = L->icbh;
+    gal_relpos_(L, b, -1, &bx, &by);
+    gal_relpos_(L, p, -1, &px, &py);
+    if (sc >= 0) {
+        gal_box *y = &L->B[sc];
+        gal_relpos_(L, sc, -1, &sx0, &sy0);
+        // its content box (Chromium deflates the scrollport by the padding)
+        sx0 += y->border[3] + y->padding[3]; sy0 += y->border[0] + y->padding[0];
+        sw = y->w - gal_pbh_(y);
+        sh = y->h - gal_pbv_(y);
+    }
+    gal_box *y = &L->B[p];
+    // the containing block's content box, in page coordinates
+    f32 c0x = px + y->border[3] + y->padding[3], c1x = px + y->w - y->border[1] - y->padding[1];
+    f32 c0y = py + y->border[0] + y->padding[0], c1y = py + y->h - y->border[2] - y->padding[2];
+    f32 dx = 0, dy = 0;
+    if (s->inset[0].kind != GAL_L_AUTO) {
+        f32 lim = sy0 + gal_lenpx_(&s->inset[0], sh);
+        if (by < lim) dy = lim - by;
+        f32 room = c1y - (by + x->h + x->margin[2]);
+        if (dy > room) dy = room > 0 ? room : 0;
+    } else if (s->inset[2].kind != GAL_L_AUTO) {
+        f32 lim = sy0 + sh - gal_lenpx_(&s->inset[2], sh);
+        if (by + x->h > lim) dy = lim - (by + x->h);
+        f32 room = c0y - (by - x->margin[0]);
+        if (dy < room) dy = room < 0 ? room : 0;
+    }
+    if (s->inset[3].kind != GAL_L_AUTO) {
+        f32 lim = sx0 + gal_lenpx_(&s->inset[3], sw);
+        if (bx < lim) dx = lim - bx;
+        // (the specified right margin: a block's used one fills the line)
+        f32 mr = s->margin[1].kind == GAL_L_AUTO ? 0 : gal_lenpx_(&s->margin[1], c1x - c0x);
+        f32 room = c1x - (bx + x->w + mr);
+        if (dx > room) dx = room > 0 ? room : 0;
+    }
+    x->x += dx;
+    x->y += dy;
+}
+
+// Relative and sticky offsets (sticky: as at scroll 0).
 static void gal_reloffset_(gal_L *L, i32 b)
 {
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
+    if (s->position == GAL_POSITION_STICKY) { gal_stickyoffset_(L, b); return; }
     if (s->position != GAL_POSITION_RELATIVE) return;
     i32 p = x->parent;
     f32 cbw = p >= 0 ? L->B[p].w - gal_pbh_(&L->B[p]) : L->icbw;
@@ -1221,7 +1291,7 @@ int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_cstyle const *s = x->style;
-    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON) || !gal_hastransform_(s)) return 0;
+    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo) || !gal_hastransform_(s)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     if (s->transform_box == GAL_TRANSFORMBOX_CONTENT_BOX || s->transform_box == GAL_TRANSFORMBOX_FILL_BOX) {
@@ -1263,7 +1333,7 @@ int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_clippath const *c = x->style ? x->style->clip_path : 0;
-    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON)) return 0;
+    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     i32 bx = c->box;
@@ -1440,9 +1510,14 @@ static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_box *x = &L->B[b];
     f32 mn = 0, mx = 0;
     b32 row = x->style->flex_direction == GAL_FLEXDIR_ROW || x->style->flex_direction == GAL_FLEXDIR_ROW_REVERSE;
+    // the main-axis gap between items (a percentage gap counts as zero)
+    gal_len const *gl = &x->style->column_gap;
+    f32 gap = row && gl->kind != GAL_L_NORMAL && !gl->haspct ? gal_lenpx_(gl, 0) : 0;
+    i32 nitems = 0;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->flags & GAL_BF_ABS) continue;
+        if (row && nitems++) { mx += gap; if (x->style->flex_wrap == GAL_FLEXWRAP_NOWRAP) mn += gap; }
         f32 a, cc;
         gal_intrinsic_(L, c, &a, &cc);
         gal_edges_(y, 0);

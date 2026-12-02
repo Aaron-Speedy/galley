@@ -37,6 +37,16 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- `object-position` (computed, for hosts that paint `object-fit`).
+- Relative color syntax (CSS Color 5): `rgb(from <color> r g b / alpha)`
+  and the same for hsl, hwb, lab, lch, oklab, oklch and color(), with
+  channel keywords in calc(); currentcolor origins resolve per element.
+- `clip-path: path()` and `shape()` (CSS Shapes 2), flattened to
+  polygons (curves in 16 segments, arcs in 24).
+- SVG painting properties: `fill`, `stroke` (colors, `url()` with
+  fallback), their opacities, `stroke-width`, `-dasharray`, `-dashoffset`,
+  `-linecap`, `-linejoin`, `-miterlimit`, `fill-rule`, `clip-rule`; SVG
+  presentation attributes count as author declarations before the sheets.
 - Filter Effects and Compositing: `filter`, `backdrop-filter` (function
   lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,
@@ -57,6 +67,21 @@ The first release. Everything below is new.
   percentage table columns, cell heights as minimums, compressible
   replaced elements, `<img width height>` aspect ratios, `<body link>`
   and `background` attributes.
+- Selectors Chromium accepts are valid and never match instead of
+  voiding their whole list: `:-webkit-autofill`, `:-webkit-full-screen`,
+  scrollbar states after `::-webkit-scrollbar-*` (`:vertical`,
+  `:decrement`...), `::target-text` and other newer pseudo-elements,
+  `:state()`; `:-webkit-any-link` is `:any-link`.
+- Resolved URLs are cleaned as the URL parser does: surrounding white
+  space trimmed, tabs and newlines dropped, spaces, quotes and
+  non-ASCII bytes percent-encoded (an image named "Content Area.jpg").
+- Style sheets apply as in Chromium: none inside `<template>` contents
+  (declarative shadow roots' styles leaked into the page on stanford.edu),
+  none with a non-CSS `type`, no `rel="alternate stylesheet"`, and only
+  the preferred (first) title among titled sheets.
+- A `<template>`'s contents are a fragment of their own for selectors:
+  `:has()` no longer finds elements inside templates, and template
+  contents match no ancestor combinators.
 - Replaced natural sizes as Chromium: `<svg>` width and height are CSS
   presentation attributes and its viewBox gives the ratio (an svg with
   only a viewBox fills its line); `<canvas>` attributes are its natural
@@ -66,7 +91,8 @@ The first release. Everything below is new.
   a percentage-width image adds its natural width to a shrink-to-fit size.
 - `aspect-ratio` heights are definite for percentage heights inside, and
   grow to the content when min-height is auto; percentages skip anonymous
-  blocks.
+  blocks, and a block inside an inline box resolves them against its
+  block container.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
@@ -92,6 +118,8 @@ The first release. Everything below is new.
   without attributes take their table's `cellpadding`, and in quirks
   mode the body and cells drop default margins at their edges (lists
   and paragraphs in cells) and forms get a bottom margin.
+- A flex container's intrinsic width counts its gaps (a shrink-to-fit
+  wrapping flex row no longer wraps its own items, webflow.com).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
@@ -107,6 +135,9 @@ The first release. Everything below is new.
 - The static position of an absolutely positioned child of a flex or
   grid container is aligned as the sole item (justify-content,
   align-items, justify-self, align-self; reversed directions).
+- Sticky positioning is laid out as at scroll 0: a box nearer its
+  scrollport's edge than its inset moves away from it, within its
+  containing block.
 - Quirks mode as Chromium does it: the line height quirk (also in
   limited-quirks mode), quirky UA margins at the start of the body and
   table cells, `<html>` and `<body>` filling the viewport, percentage
@@ -115,6 +146,9 @@ The first release. Everything below is new.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
+- Absolutely positioned boxes: a block-level static position goes beside
+  floats (and at the right in rtl); an inline containing block (a
+  relative `<span>`) is found again for every absolute child.
 - Line ends: collapsible spaces hanging at a line's end are left out
   of the inline boxes closed there and put a `<br>` after the content;
   inline boxes closing right after a `<br>` end on its line; in quirks
