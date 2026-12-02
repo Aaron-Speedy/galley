@@ -13974,7 +13974,13 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         break;
     case GAL_PT_FSIZE: {
         f32 pf = c->parent->font_size;
-        if (v->kind == GAL_V_NUM) s->font_size = v->num > 0 ? gal_medium_(c->m) * v->num : pf * -v->num;
+        if (v->kind == GAL_V_NUM && v->num > 0 && gal_medium_(c->m) == 16) {
+            // the absolute keywords, as browsers size them for a 16px medium
+            static f32 const fac[] = {0.6f, 0.75f, 8.0f / 9, 1, 1.2f, 1.5f, 2, 3};
+            static f32 const px[] = {9, 10, 13, 16, 18, 24, 32, 48};
+            s->font_size = 16 * v->num;
+            for (i32 q = 0; q < 8; q++) if (v->num > fac[q] - 0.001f && v->num < fac[q] + 0.001f) s->font_size = px[q];
+        } else if (v->kind == GAL_V_NUM) s->font_size = v->num > 0 ? gal_medium_(c->m) * v->num : pf * -v->num;
         else if (v->kind == GAL_V_LEN && v->unit == GAL_U_PCT) s->font_size = pf * v->num / 100;
         else {
             // em and ex here are relative to the parent's font
@@ -17521,8 +17527,8 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     }
                     pc->w = pw;
                 }
-                if (pc->kind == GAL_PK_WORD && wnohang + pw > avail + 0.01f && any && brk.k >= 0) break;
-                if (pc->kind == GAL_PK_WORD && wnohang + pw > avail + 0.01f && !any) {
+                if (pc->kind == GAL_PK_WORD && w + pw > avail + 0.01f && any && brk.k >= 0) break;
+                if (pc->kind == GAL_PK_WORD && w + pw > avail + 0.01f && !any) {
                     // a word wider than the line: it overflows, unless
                     // overflow-wrap lets it break anywhere
                     gal_cstyle const *ts = L->B[it->box].style;
@@ -17887,6 +17893,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     i32 run0 = L->nrn, frag0 = L->nfr;
     started = 0;
     i32 lastcontentrun = -1;
+    f32 cend = cx;   // the end of the content placed so far (no hanging space)
     (void)lastcontentrun;
     (void)fragstart;
     // atomics placed on this line, for the vertical pass
@@ -17907,6 +17914,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 if (!started && pc->kind == GAL_PK_SPACE && pc->hang) continue;
                 started = 1;
                 f32 pw = pc->w + (pc->kind == GAL_PK_SPACE ? extra : 0);
+                // tabs are fragments of their own (as Blink makes them)
+                if (pc->kind == GAL_PK_TAB || (r && r->hyphen == 2)) r = 0;
                 if (!r) {
                     r = PUSH(L->t, L->rn, L->nrn, L->crn);
                     r->box = tb;
@@ -17922,7 +17931,9 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 r->len = pc->soff + pc->slen - r->off;
                 r->text.len = TX->text.data + pc->off + pc->len - r->text.data;
                 cx += pw;
-                if (!(pc->kind == GAL_PK_SPACE && pc->hang)) r->w = cx - rx;
+                r->w = cx - rx;
+                if (!(pc->kind == GAL_PK_SPACE && pc->hang)) cend = cx;
+                if (pc->kind == GAL_PK_TAB) r->hyphen = 2;   // (marks the run closed)
                 if (p + 1 < TX->npc && L->pc[TX->pc + p + 1].brk == GAL_BRK_HYPHEN && p + 1 == p1) r->hyphen = 1;
             }
             if (r && !r->w && !r->text.len) { L->nrn--; }
@@ -17947,6 +17958,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 vstk[nv++] = nvb++;
             }
             cx += gal_istart_(y);
+            cend = cx;
             continue;
         }
         if (it->kind == GAL_II_CLOSE) {
@@ -17965,6 +17977,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
                 nv--;
             }
             cx += y->margin[1];
+            cend = cx;
             continue;
         }
         if (it->kind == GAL_II_ATOMIC) {
@@ -17972,6 +17985,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             started = 1;
             y->x = cx + y->margin[3];
             cx += y->margin[3] + y->w + y->margin[1];
+            cend = cx;
             if (natom < 256) {
                 atom[natom] = it->box;
                 atomvb[natom] = vstk[nv - 1];
@@ -18001,9 +18015,40 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f->box = v->box;
         f->line = line;
         f->x = fx0[q];
-        f->w = cx - fx0[q];
+        f->w = (cend > fx0[q] ? cend : fx0[q]) - fx0[q];
         f->y = v->ctop - y->padding[0] - y->border[0];
         f->h = (v->cbot - v->ctop) + y->padding[0] + y->border[0] + y->padding[2] + y->border[2];
+    }
+    // trailing hanging spaces at the end of the line take no room; when
+    // preserved (pre-wrap) they keep their width as a fragment of their own
+    i32 nrn = L->nrn;
+    for (i32 r = run0; r < nrn; r++) {
+        gal_run *rn = &L->rn[r];
+        if (rn->hyphen == 2) rn->hyphen = 0;
+        if (rn->x + rn->w <= cend + 0.001f) continue;
+        b32 keep = L->B[rn->box].style->ws_collapse == GAL_WSCOLLAPSE_PRESERVE;
+        f32 tail = rn->x + rn->w - (cend > rn->x ? cend : rn->x);
+        if (!keep) { rn->w -= tail; continue; }
+        if (rn->x >= cend - 0.001f) continue;   // all trailing space: keep as is
+        // split: content, then the spaces
+        i32 cut = 0;
+        {
+            // bytes of trailing spaces in the run's text
+            iz k = rn->text.len;
+            while (k > 0 && rn->text.data[k-1] == ' ') k--;
+            cut = (i32)k;
+        }
+        gal_run sp = *rn;
+        sp.x = cend;
+        sp.w = tail;
+        sp.text.data = rn->text.data + cut;
+        sp.text.len = rn->text.len - cut;
+        sp.off = rn->off + (rn->len - (i32)sp.text.len > 0 ? rn->len - (i32)sp.text.len : rn->len);
+        sp.len = (i32)sp.text.len;
+        rn->w -= tail;
+        rn->text.len = cut;
+        rn->len -= sp.len;
+        *PUSH(L->t, L->rn, L->nrn, L->crn) = sp;
     }
     // atomic inlines: their extents around their baselines
     for (i32 q = 0; q < natom; q++) {
@@ -18119,7 +18164,10 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         rn->h = a + d;
         rn->baseline = basey + base;
     }
-    for (i32 f = frag0; f < L->nfr; f++) L->fr[f].y += basey;
+    for (i32 f = frag0; f < L->nfr; f++) {
+        if (mode == 3) { L->fr[f].y = 0; L->fr[f].h = 0; L->fr[f].w = 0; }   // an empty line: nothing has extent
+        L->fr[f].y += basey;
+    }
     for (i32 q = 0; q < natom; q++) L->B[atom[q]].y += basey;
     if (mode != 3) {
         if (I->firstbaseline < 0) I->firstbaseline = basey;
@@ -18626,7 +18674,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         cc.by = c->by + y->y;
         gal_lbox_(L, ch, &cc);
         y = &L->B[ch];
-        if (L->X[ch].empty && !cbfc && y->h == 0) {
+        if (!cbfc && y->h == 0 && gal_isempty_(L, ch, cw)) {
             // margins collapse through it
             pend = s;
             gal_sjoin_(&pend, ts);
@@ -18654,7 +18702,9 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     }
     X->lastbase = lastbase;
     b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
-    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset;
+    gal_len const *mnh = &x->style->min_height;
+    b32 minh = mnh->kind == GAL_L_LEN && (mnh->px != 0 || (mnh->haspct && mnh->pct != 0));
+    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset && !minh;
     *collapsebottom = cb;
     f32 end;
     if (cb && seen) {

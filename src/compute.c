@@ -487,7 +487,13 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         break;
     case GAL_PT_FSIZE: {
         f32 pf = c->parent->font_size;
-        if (v->kind == GAL_V_NUM) s->font_size = v->num > 0 ? gal_medium_(c->m) * v->num : pf * -v->num;
+        if (v->kind == GAL_V_NUM && v->num > 0 && gal_medium_(c->m) == 16) {
+            // the absolute keywords, as browsers size them for a 16px medium
+            static f32 const fac[] = {0.6f, 0.75f, 8.0f / 9, 1, 1.2f, 1.5f, 2, 3};
+            static f32 const px[] = {9, 10, 13, 16, 18, 24, 32, 48};
+            s->font_size = 16 * v->num;
+            for (i32 q = 0; q < 8; q++) if (v->num > fac[q] - 0.001f && v->num < fac[q] + 0.001f) s->font_size = px[q];
+        } else if (v->kind == GAL_V_NUM) s->font_size = v->num > 0 ? gal_medium_(c->m) * v->num : pf * -v->num;
         else if (v->kind == GAL_V_LEN && v->unit == GAL_U_PCT) s->font_size = pf * v->num / 100;
         else {
             // em and ex here are relative to the parent's font
