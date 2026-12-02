@@ -349,11 +349,64 @@ static void gal_urlpath_(gal_t *t, gal_buf *b, gal_str p)
 // Resolve reference r against absolute URL base (RFC 3986 5.2). r comes
 // back as written when base is not absolute, r is absolute, or r is
 // empty or a fragment ("#id": a reference into the document itself).
+static b32 gal_strieq_(gal_str a, gal_str b);
+
+// As the URL parser takes input: leading and trailing C0 controls and
+// spaces trimmed, tabs and newlines anywhere dropped (attribute values
+// often wrap). r itself when nothing changes.
+static gal_str gal_urlclean_(gal_t *t, gal_str r)
+{
+    while (r.len && (u8)r.data[0] <= ' ') { r.data++; r.len--; }
+    while (r.len && (u8)r.data[r.len - 1] <= ' ') r.len--;
+    iz i = 0;
+    while (i < r.len && r.data[i] != '\t' && r.data[i] != '\n' && r.data[i] != '\r') i++;
+    if (i == r.len) return r;
+    gal_buf b = {0, 0, 0};
+    for (i = 0; i < r.len; i++) if (r.data[i] != '\t' && r.data[i] != '\n' && r.data[i] != '\r') gal_bputc_(t, &b, r.data[i]);
+    return (gal_str){b.data ? b.data : "", b.len};
+}
+
+// A resolved URL percent-encoded as the URL parser leaves it: spaces,
+// controls, quotes, angle brackets, backticks and non-ASCII bytes (and
+// braces in the path); "\" is "/" in the path of a hierarchical URL.
+static gal_str gal_urlencode_(gal_t *t, gal_str u, iz pathstart)
+{
+    iz i = 0;
+    for (; i < u.len; i++) {
+        u8 c = (u8)u.data[i];
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '<' || c == '>' || c == '`' || c == '\\' || c == '{' || c == '}') break;
+    }
+    if (i == u.len) return u;
+    static char const hex[] = "0123456789ABCDEF";
+    gal_buf b = {0, 0, 0};
+    b32 inpath = 1;
+    for (i = 0; i < u.len; i++) {
+        u8 c = (u8)u.data[i];
+        if (c == '?' || c == '#') inpath = 0;
+        if (c == '\\' && inpath && i >= pathstart) c = '/';
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '<' || c == '>' || c == '`' ||
+            (inpath && i >= pathstart && (c == '{' || c == '}'))) {
+            gal_bputc_(t, &b, '%');
+            gal_bputc_(t, &b, hex[c >> 4]);
+            gal_bputc_(t, &b, hex[c & 15]);
+        } else gal_bputc_(t, &b, (char)c);
+    }
+    return (gal_str){b.data, b.len};
+}
+
 static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
 {
     iz bs = gal_urlscheme_(base);
-    while (r.len && (r.data[0] == ' ' || r.data[0] == '\t' || r.data[0] == '\n')) { r.data++; r.len--; }
-    if (!bs || !r.len || r.data[0] == '#' || gal_urlscheme_(r)) return r;
+    r = gal_urlclean_(t, r);
+    iz rs = gal_urlscheme_(r);
+    if (rs) {
+        // an absolute URL: only hierarchical (http, https, file) ones are
+        // normalised; data: and the like stay as written
+        gal_str sch = {r.data, rs};
+        b32 hier = gal_strieq_(sch, S("http:")) || gal_strieq_(sch, S("https:")) || gal_strieq_(sch, S("file:"));
+        return hier ? gal_urlencode_(t, r, rs) : r;
+    }
+    if (!bs || !r.len || r.data[0] == '#') return r;
     // base: scheme, authority, path, (query dropped)
     iz ae = bs, pe;
     b32 auth = bs + 1 < base.len && base.data[bs] == '/' && base.data[bs + 1] == '/';
@@ -390,7 +443,7 @@ static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
         }
         gal_bputs_(t, &b, rest);
     }
-    return (gal_str){b.data ? b.data : "", b.len};
+    return gal_urlencode_(t, (gal_str){b.data ? b.data : "", b.len}, bs);
 }
 
 // A url() value as parsed now: resolved against t->urlbase.

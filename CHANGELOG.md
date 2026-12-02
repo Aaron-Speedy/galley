@@ -48,6 +48,9 @@ The first release. Everything below is new.
   scrollbar states after `::-webkit-scrollbar-*` (`:vertical`,
   `:decrement`...), `::target-text` and other newer pseudo-elements,
   `:state()`; `:-webkit-any-link` is `:any-link`.
+- Resolved URLs are cleaned as the URL parser does: surrounding white
+  space trimmed, tabs and newlines dropped, spaces, quotes and
+  non-ASCII bytes percent-encoded (an image named "Content Area.jpg").
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
