@@ -25,6 +25,20 @@ The first release. Everything below is new.
   4, ranges), `@supports`, `@import`, `<link>`, `@property`,
   `@font-face` (reported to the host to load). `url()` values come back
   resolved against their sheet's URL.
+- Container queries: `container-type`, `container-name`, `container`,
+  `@container` (size features, named containers) and the `cq*` units.
+  `gal_layout` lays out, takes the containers' sizes, and styles and lays
+  out again while they change (at most three rounds); query containers
+  get layout containment and no content-based inline size.
+- `contain` (size, inline-size, layout, style, paint, strict, content):
+  layout and paint containment make a formatting context and a
+  containing block for absolute and fixed boxes; size containment sizes
+  as if empty. Filters also contain absolute and fixed boxes.
+- `color-mix()` (every rectangular and polar space, hue methods,
+  premultiplied alpha; currentcolor resolved per element), as Tailwind v4
+  uses for opacity modifiers.
+- Filter Effects and Compositing: `filter`, `backdrop-filter` (function
+  lists; `url()` left to the host), `mix-blend-mode`, `isolation`.
 - Transforms: `transform` (every 2D and 3D function), `transform-origin`,
   `transform-box`, `translate`, `rotate`, `scale`. A transformed box
   contains absolute and fixed descendants; `gal_box_transform` gives its
@@ -43,6 +57,16 @@ The first release. Everything below is new.
   percentage table columns, cell heights as minimums, compressible
   replaced elements, `<img width height>` aspect ratios, `<body link>`
   and `background` attributes.
+- Replaced natural sizes as Chromium: `<svg>` width and height are CSS
+  presentation attributes and its viewBox gives the ratio (an svg with
+  only a viewBox fills its line); `<canvas>` attributes are its natural
+  size; iframe, embed, object and video without a poster have no ratio.
+- A video's poster gives its natural size; a loaded image's natural size
+  wins over its width and height attributes when CSS sets the size auto;
+  a percentage-width image adds its natural width to a shrink-to-fit size.
+- `aspect-ratio` heights are definite for percentage heights inside, and
+  grow to the content when min-height is auto; percentages skip anonymous
+  blocks.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
@@ -60,6 +84,14 @@ The first release. Everything below is new.
 - Form controls sized as Chromium sizes them (text fields from the
   font's average character width, buttons and selects from their text),
   with their text baselines.
+- Min-content widths keep a `white-space: nowrap` inline's words
+  together inside a wrapping block (flex nav items no longer shrink
+  under their text, whitehouse.gov).
+- Legacy table pages: `<center>` and `align=center|right` on divs and
+  table parts move nested tables and blocks (`-webkit-center`), cells
+  without attributes take their table's `cellpadding`, and in quirks
+  mode the body and cells drop default margins at their edges (lists
+  and paragraphs in cells) and forms get a bottom margin.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
@@ -78,6 +110,14 @@ The first release. Everything below is new.
 - Sticky positioning is laid out as at scroll 0: a box nearer its
   scrollport's edge than its inset moves away from it, within its
   containing block.
+- Quirks mode as Chromium does it: the line height quirk (also in
+  limited-quirks mode), quirky UA margins at the start of the body and
+  table cells, `<html>` and `<body>` filling the viewport, percentage
+  heights through auto-height blocks, `form` bottom margins, floating
+  image margins and `box-sizing` of text fields.
+- `<center>` and `align` attributes centre (or right-align) block-level
+  children; `<nobr>`; hidden `<audio>` without controls; trailing
+  spaces no longer widen cells; `cellpadding` reaches plain cells.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

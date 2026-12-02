@@ -1,5 +1,7 @@
 <!doctype html>
 <title>flex/min-width-auto: min width auto</title>
 <link rel=stylesheet href=../ahem.css>
-<style>section{display:flex;width:300px;border:1px solid}div{flex:1 1 0;}</style>
+<style>section{display:flex;width:300px;border:1px solid}div{flex:1 1 0;}ul{display:flex;width:100px;margin:0;padding:0;list-style:none}a{white-space:nowrap;padding:0 5px}</style>
 <section><div>XXXXXXXXXXXXXXXXXXXXX</div><div>X</div></section>
+<!-- a nowrap inline in a wrapping item: its spaces are no break, so the item keeps its width -->
+<ul><li><a>XX XX</a></li><li><a>XXX XXX</a></li><li><a>X X</a></li></ul>

@@ -37,7 +37,17 @@ classes it has found so far, all fixed in Galley with tests:
 - relative `url()`s now resolve against their style sheet;
 - closed `<details>` showed their content;
 - a block inside an inline box (`<picture><img style=display:block>`,
-  every story image on npr.org) was laid out at 0x0.
+  every story image on npr.org) was laid out at 0x0;
+- missing features real pages use: `filter`, `backdrop-filter`,
+  `mix-blend-mode`, `isolation` (cdc.gov's hero), container queries and
+  `cq*` units (wired.com's headlines), `contain`.
+Scoreboard (galley column of the corpus: percent of 16 px cells matching
+scripts-off Chromium): 138 sites, the worst still below 20 (arcticcircle,
+wiki.archlinux.org, rei, lingscars, allbirds, mayoclinic, patagonia,
+nih.gov, allrecipes, wix, washingtonpost). Seven area agents are fixing
+real-site bugs in parallel on branches (tables, flex and grid, floats
+and positioning, inline text and fonts, the UA sheet and quirks, images,
+HTML parsing), merged through dev.
 The corpus run is not finished, and more classes are expected; this
 item stays open until the corpus is green or every difference is
 explained.

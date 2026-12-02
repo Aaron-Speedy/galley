@@ -123,6 +123,8 @@ typedef struct {
     int ok;                // a size is known
     void *svg;             // a parsed SVG (nanosvg), drawn at any size
     uint32_t *rpx; int rw, rh;   // the SVG's last rasterization
+    int stretch;           // an SVG without a viewBox: scaled to the box on each axis
+    float xs;              // the x scale applied to its paths so far (stretching)
 } gb_image;
 // Decode bytes into an image. Returns 1 when a size is known.
 int  image_decode(void const *data, ptrdiff_t len, char const *ctype, gb_image *out);
@@ -187,6 +189,9 @@ void     page_build(gb_page *, float w, float h, float scale, int dark);
 void     page_free(gb_page *);
 // The image for a URL as written in the document, or null.
 gb_image *page_image(gb_page *, char const *url);
+// An inline <svg> element rasterizable by nanosvg (serialized once, its
+// size set to w by h CSS px), or null.
+gb_image *page_inline_svg(gb_page *, int32_t node, float w, float h);
 // The element node of a link (<a href>, <area href>) at or above a node,
 // or 0, and its absolute URL (malloc) in *href.
 int32_t  page_link(gb_page *, int32_t node, char **href);
