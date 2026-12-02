@@ -73,6 +73,7 @@ enum {
     GAL_PT_STRLIST,     // a comma list of names (none: empty)
     GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
+    GAL_PT_CLIPPATH,    // a gal_sclip, or none
 };
 
 // Flags of GAL_PT_LP.
@@ -140,6 +141,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TRANSLATE, "translate", 0, TRANSLATE, 0, translate, translate_z) \
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
+    X(CLIP_PATH, "clip-path", 0, CLIPPATH, 0, clip_path, clip_path) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -319,7 +321,7 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
     {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
     {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
-    {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
@@ -1855,6 +1857,151 @@ static b32 gal_peasing_(gal_vp *p)
     return 0;
 }
 
+// A comma between arguments (when not the first).
+static b32 gal_pcomma_(gal_vp *p, i32 i)
+{
+    if (!i) return 1;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_COMMA) return 0;
+    p->i++;
+    return 1;
+}
+
+// ---- clip-path ----
+
+typedef struct {
+    u8 kind, box, evenodd, rkind[2];
+    gal_sval a[4], radius[4][2], center[2];
+    gal_sval *pts; i32 npts;
+    gal_str url;
+} gal_sclip;
+
+static b32 gal_pclipbox_(gal_vp *p, u8 *box)
+{
+    static char const *const kw[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+    gal_ctok const *k = gal_vpeek_(p);
+    for (i32 q = 0; q < 7; q++) if (gal_vident_(k, kw[q])) { *box = (u8)q; p->i++; return 1; }
+    return 0;
+}
+
+// circle and ellipse radii: <lp> | closest-side | farthest-side
+static b32 gal_pshaperadius_(gal_vp *p, gal_sval *v, u8 *kind)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "closest-side")) { *kind = GAL_SHAPER_CLOSEST_SIDE; p->i++; return 1; }
+    if (gal_vident_(k, "farthest-side")) { *kind = GAL_SHAPER_FARTHEST_SIDE; p->i++; return 1; }
+    *kind = GAL_SHAPER_LENGTH;
+    return gal_plp_(p, GAL_F_NONNEG, v) && v->kind != GAL_V_KW;
+}
+
+static b32 gal_pbasicshape_(gal_vp *p, gal_sclip *c)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_FUNCTION) return 0;
+    gal_str nm = k->s;
+    i32 close = k->match, end = p->end;
+    p->i++;
+    p->end = close;
+    b32 ok = 1;
+    for (i32 q = 0; q < 2; q++) { c->center[q].kind = GAL_V_LEN; c->center[q].unit = GAL_U_PCT; c->center[q].num = 50; }
+    if (gal_strieq_(nm, S("inset"))) {
+        c->kind = GAL_CLIP_INSET;
+        i32 n = 0;
+        while (n < 4 && gal_vpeek_(p) && !gal_vident_(gal_vpeek_(p), "round")) {
+            if (!gal_plp_(p, 0, &c->a[n]) || c->a[n].kind == GAL_V_KW) { ok = 0; break; }
+            n++;
+        }
+        if (!n) ok = 0;
+        if (ok) {
+            if (n == 1) c->a[1] = c->a[0];
+            if (n <= 2) c->a[2] = c->a[0];
+            if (n <= 3) c->a[3] = c->a[1];
+        }
+        for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) { c->radius[q][r].kind = GAL_V_LEN; c->radius[q][r].unit = GAL_U_PX; }
+        if (ok && gal_vident_(gal_vpeek_(p), "round")) {
+            p->i++;
+            gal_sval g[2][4];
+            i32 ng[2] = {0, 0}, grp = 0;
+            while (gal_vpeek_(p) && ok) {
+                if (gal_vdelim_(gal_vpeek_(p), '/')) { if (grp || !ng[0]) ok = 0; grp = 1; p->i++; continue; }
+                if (ng[grp] == 4 || !gal_plp_(p, GAL_F_NONNEG, &g[grp][ng[grp]]) || g[grp][ng[grp]].kind == GAL_V_KW) ok = 0;
+                else ng[grp]++;
+            }
+            if (!ng[0] || (grp && !ng[1])) ok = 0;
+            for (i32 gg = 0; gg < 2 && ok; gg++) {
+                i32 kk = ng[gg];
+                if (!kk) { for (i32 q = 0; q < 4; q++) g[1][q] = g[0][q]; continue; }
+                if (kk == 1) g[gg][1] = g[gg][0];
+                if (kk <= 2) g[gg][2] = g[gg][0];
+                if (kk <= 3) g[gg][3] = g[gg][1];
+            }
+            if (ok) for (i32 q = 0; q < 4; q++) { c->radius[q][0] = g[0][q]; c->radius[q][1] = g[1][q]; }
+        }
+    } else if (gal_strieq_(nm, S("circle")) || gal_strieq_(nm, S("ellipse"))) {
+        b32 el = gal_strieq_(nm, S("ellipse"));
+        c->kind = el ? GAL_CLIP_ELLIPSE : GAL_CLIP_CIRCLE;
+        c->rkind[0] = c->rkind[1] = GAL_SHAPER_CLOSEST_SIDE;
+        if (gal_vpeek_(p) && !gal_vident_(gal_vpeek_(p), "at")) {
+            ok = gal_pshaperadius_(p, &c->a[0], &c->rkind[0]);
+            if (ok && el) ok = gal_pshaperadius_(p, &c->a[1], &c->rkind[1]);
+            if (ok && !el && c->a[0].kind == GAL_V_LEN && c->a[0].unit == GAL_U_PCT) ok = 1;
+        }
+        if (ok && gal_vident_(gal_vpeek_(p), "at")) { p->i++; ok = gal_pposition_(p, c->center); }
+    } else if (gal_strieq_(nm, S("polygon"))) {
+        c->kind = GAL_CLIP_POLYGON;
+        gal_ctok const *f = gal_vpeek_(p);
+        if (gal_vident_(f, "evenodd") || gal_vident_(f, "nonzero")) {
+            c->evenodd = gal_vident_(f, "evenodd");
+            p->i++;
+            ok = gal_pcomma_(p, 1);
+        }
+        gal_sval *v = 0;
+        i32 n = 0, cap = 0;
+        while (ok) {
+            gal_sval x, y;
+            if (!gal_plp_(p, 0, &x) || x.kind == GAL_V_KW || !gal_plp_(p, 0, &y) || y.kind == GAL_V_KW) { ok = 0; break; }
+            if (n >= 2 * 4096) { ok = 0; break; }
+            *PUSH(p->t, v, n, cap) = x;
+            *PUSH(p->t, v, n, cap) = y;
+            if (!gal_vpeek_(p)) break;
+            ok = gal_pcomma_(p, 1);
+        }
+        c->pts = v;
+        c->npts = n / 2;
+    } else ok = 0;
+    ok = ok && gal_vdone_(p);
+    p->end = end;
+    p->i = close + 1;
+    return ok;
+}
+
+// clip-path: none | url() | [<basic-shape> || <geometry-box>]
+static b32 gal_pclippath_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sclip *c = NEW(p->t, 1, gal_sclip);
+    gal_sval u;
+    if (k && (k->type == GAL_T_URL || gal_isfn_(k, S("url")))) {
+        if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+        c->kind = GAL_CLIP_URL;
+        c->url = *(gal_str const *)u.p;
+    } else {
+        b32 shape = 0, box = 0;
+        while (gal_vpeek_(p)) {
+            if (!box && gal_pclipbox_(p, &c->box)) { box = 1; continue; }
+            if (!shape && gal_pbasicshape_(p, c)) { shape = 1; continue; }
+            return 0;
+        }
+        if (!shape && !box) return 0;
+        if (!shape) c->kind = GAL_CLIP_BOX;
+    }
+    out->kind = GAL_V_DATA;
+    out->p = c;
+    return 1;
+}
+
 // ---- transforms ----
 
 // A transform function as parsed: lengths are kept for computing (em,
@@ -1883,16 +2030,6 @@ static b32 gal_pangle_(gal_vp *p, b32 zerook, f64 *deg)
         return 1;
     }
     return 0;
-}
-
-// A comma between arguments (when not the first).
-static b32 gal_pcomma_(gal_vp *p, i32 i)
-{
-    if (!i) return 1;
-    gal_ctok const *k = gal_vpeek_(p);
-    if (!k || k->type != GAL_T_COMMA) return 0;
-    p->i++;
-    return 1;
 }
 
 // A number or a percentage (scale), as a number.
@@ -2212,6 +2349,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_TRANSLATE: ok = gal_ptranslate_(p, out); break;
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
+    case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;

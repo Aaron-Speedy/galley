@@ -11,7 +11,7 @@ static char const *const gal_uacss_[] = {
     " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
     " details, summary, fieldset, optgroup, frameset, frame { display: block }\n"
     "area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,"
-    " style, template, title { display: none }\n"
+    " style, template, title, source, track { display: none }\n"
     "[hidden]:not([hidden=until-found i]):not(embed) { display: none }\n"
     "embed[hidden] { display: inline; height: 0; width: 0 }\n"
     "input[type=hidden i] { display: none !important }\n"
@@ -465,6 +465,199 @@ static b32 gal_mqlist_(gal_mq *q, i32 beg, i32 end)
     }
     return 0;
 }
+
+// ---- image source selection (HTML "select an image source") ----
+
+static b32 gal_imgws_(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+// The source size from a sizes attribute: the first entry whose
+// condition holds (default 100vw).
+static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
+{
+    f64 dflt = m->width;
+    if (!sizes.len) return dflt;
+    gal_ctoks *ts = gal_ctokenize_(t, sizes, 0);
+    gal_mq q;
+    q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+    i32 n = ts->n - 1, a = 0;
+    while (a <= n) {
+        i32 e = a;
+        while (e < n && ts->t[e].type != GAL_T_COMMA) e = gal_cnext_(ts, e, n);
+        // the length is the last component value
+        for (i32 i = a; i < e; i = gal_cnext_(ts, i, e)) {
+            if (ts->t[i].type == GAL_T_WS) continue;
+            i32 j = i;
+            f64 v;
+            gal_str id;
+            if (gal_mqval_(&q, &j, e, &v, &id) != 1) continue;
+            while (j < e && ts->t[j].type == GAL_T_WS) j++;
+            if (j != e) continue;
+            if (ts->t[i].type == GAL_T_NUMBER && v != 0) break;   // unitless lengths are invalid
+            b32 cond = 1;
+            i32 c0 = a;
+            while (c0 < i && ts->t[c0].type == GAL_T_WS) c0++;
+            if (c0 < i) cond = gal_mqlist_(&q, c0, i);
+            if (cond) return v < 0 ? dflt : v;
+            break;
+        }
+        a = e + 1;
+    }
+    return dflt;
+}
+
+// Pick from a srcset (with src as a 1x candidate when given): the
+// smallest density at least the device's, else the largest.
+static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, gal_str src, gal_str *url, f32 *dens)
+{
+    f32 dpr = m->dpr > 0 ? m->dpr : 1;
+    f64 ssize = -1;
+    gal_str best = {0, 0};
+    f32 bestd = 0;
+    b32 have = 0, has1x = 0;
+    iz i = 0;
+    while (i < set.len) {
+        while (i < set.len && (gal_imgws_(set.data[i]) || set.data[i] == ',')) i++;
+        if (i >= set.len) break;
+        iz u0 = i;
+        while (i < set.len && !gal_imgws_(set.data[i])) i++;
+        gal_str u = {set.data + u0, i - u0};
+        b32 nodesc = 0;
+        while (u.len && u.data[u.len - 1] == ',') { u.len--; nodesc = 1; }
+        f32 d = 1;
+        b32 ok = u.len > 0, gotd = 0;
+        if (!nodesc) {
+            // descriptors up to a comma outside parentheses
+            i32 depth = 0;
+            while (i < set.len) {
+                while (i < set.len && gal_imgws_(set.data[i])) i++;
+                if (i >= set.len) break;
+                if (set.data[i] == ',' && !depth) { i++; break; }
+                iz d0 = i;
+                while (i < set.len && !gal_imgws_(set.data[i]) && !(set.data[i] == ',' && !depth)) {
+                    if (set.data[i] == '(') depth++;
+                    else if (set.data[i] == ')' && depth) depth--;
+                    i++;
+                }
+                gal_str dz = {set.data + d0, i - d0};
+                if (dz.len < 2) { ok = 0; continue; }
+                char unit = (char)(dz.data[dz.len - 1] | 32);
+                f64 v = 0, frac = 0, sc = 1;
+                b32 dot = 0, digits = 0;
+                for (iz z = 0; z < dz.len - 1; z++) {
+                    char c = dz.data[z];
+                    if (c >= '0' && c <= '9') { digits = 1; if (dot) { sc /= 10; frac += (c - '0') * sc; } else v = v * 10 + (c - '0'); }
+                    else if (c == '.' && !dot) dot = 1;
+                    else { digits = 0; break; }
+                }
+                v += frac;
+                if (!digits || v <= 0 || gotd) { ok = 0; continue; }
+                if (unit == 'x') { d = (f32)v; gotd = 1; }
+                else if (unit == 'w') {
+                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes);
+                    d = ssize > 0 ? (f32)(v / ssize) : 1;
+                    gotd = 1;
+                } else if (unit == 'h') { /* future-compat: ignored */ }
+                else ok = 0;
+            }
+        }
+        if (!ok) continue;
+        if (d == 1) has1x = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = u; bestd = d; have = 1; }
+    }
+    if (src.len && !has1x) {
+        f32 d = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = src; bestd = d; have = 1; }
+    }
+    if (!have) return 0;
+    *url = best;
+    *dens = bestd;
+    return 1;
+}
+
+// The image an element shows: <picture> sources by media and type, then
+// srcset with sizes, then src; a video's poster. 0 when none.
+static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_str *url, f32 *dens)
+{
+    gal_node const *n = &d->nodes[node];
+    *dens = 1;
+    url->data = ""; url->len = 0;
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    if (n->name == GAL_A_video) {
+        gal_str p = gal_attr_get(d, node, GAL_A_poster);
+        if (!p.len) return 0;
+        *url = p;
+        return 1;
+    }
+    if (n->name != GAL_A_img && !(n->name == GAL_A_input)) {
+        gal_str s = gal_attr_get(d, node, n->name == GAL_A_object ? GAL_A_data : GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    if (n->name == GAL_A_input) {
+        gal_str s = gal_attr_get(d, node, GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    i32 par = n->parent;
+    if (par > 0 && d->nodes[par].type == GAL_ELEMENT && d->nodes[par].name == GAL_A_picture && d->nodes[par].ns == GAL_NS_HTML) {
+        for (i32 c = d->nodes[par].first; c > 0 && c != node; c = d->nodes[c].next) {
+            gal_node const *sn = &d->nodes[c];
+            if (sn->type != GAL_ELEMENT || sn->name != GAL_A_source || sn->ns != GAL_NS_HTML) continue;
+            gal_str set = gal_attr_get(d, c, GAL_A_srcset);
+            if (!set.len) continue;
+            gal_str md = gal_attr_get(d, c, GAL_A_media);
+            if (md.len) {
+                gal_ctoks *ts = gal_ctokenize_(t, md, 0);
+                gal_mq q;
+                q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+                if (!gal_mqlist_(&q, 0, ts->n - 1)) continue;
+            }
+            gal_str ty = gal_trim_(gal_attr_get(d, c, GAL_A_type));
+            if (ty.len) {
+                static gal_str const ok[] = {{"image/png", 9}, {"image/jpeg", 10}, {"image/jpg", 9}, {"image/gif", 9},
+                                             {"image/webp", 10}, {"image/avif", 10}, {"image/svg+xml", 13}, {"image/bmp", 9},
+                                             {"image/x-icon", 12}, {"image/vnd.microsoft.icon", 24}};
+                iz semi = 0;
+                while (semi < ty.len && ty.data[semi] != ';') semi++;
+                gal_str base = gal_trim_((gal_str){ty.data, semi});
+                b32 good = 0;
+                for (i32 z = 0; z < (i32)countof(ok) && !good; z++) good = gal_strieq_(base, ok[z]);
+                if (!good) continue;
+            }
+            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), (gal_str){0, 0}, url, dens)) return 1;
+        }
+    }
+    gal_str src = gal_attr_get(d, node, GAL_A_src), set = gal_attr_get(d, node, GAL_A_srcset);
+    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
+    if (!src.data) return 0;
+    *url = src;
+    return 1;
+}
+
+typedef struct { gal_t *t; gal_doc *d; i32 node; gal_media const *m; gal_str *url; f32 *dens; b32 r; } gal_imgsrcarg;
+static void gal_imgsrcjob_(void *arg)
+{
+    gal_imgsrcarg *a = (gal_imgsrcarg *)arg;
+    a->r = gal_imgsrc_(a->t, a->d, a->node, a->m, a->url, a->dens);
+}
+
+int32_t gal_image_source(gal_doc *d, int32_t node, gal_media const *m, gal_str *url, float *density)
+{
+    url->data = ""; url->len = 0;
+    *density = 1;
+    if (!d || d->failed || !m || node <= 0 || node >= d->nnodes) return 0;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = d->cx;
+    t.arena = d->arena;
+    t.doc = d;
+    gal_imgsrcarg a = {&t, d, node, m, url, density, 0};
+    if (!gal_run_(&t, &d->cx->host, gal_imgsrcjob_, &a)) { url->data = ""; url->len = 0; *density = 1; return 0; }
+    return a.r;
+}
+
 
 // ---- @supports ----
 
@@ -2748,6 +2941,41 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             if (p == GAL_P_BOX_SHADOW) { gal_outz_(o, " "); gal_outnum_(o, v[q].spread); gal_outz_(o, "px"); }
             if (v[q].inset) gal_outz_(o, " inset");
         }
+        break;
+    }
+    case GAL_PT_CLIPPATH: {
+        gal_clippath const *c = s->clip_path;
+        static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+        if (!c) { gal_outz_(o, "none"); break; }
+        if (c->kind == GAL_CLIP_URL) { gal_outz_(o, "url(\""); gal_outs_(o, c->url); gal_outz_(o, "\")"); break; }
+        if (c->kind == GAL_CLIP_INSET) {
+            gal_outz_(o, "inset(");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->a[q]); }
+            gal_outz_(o, " round ");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][0]); }
+            gal_outz_(o, " /");
+            for (i32 q = 0; q < 4; q++) { gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][1]); }
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_CIRCLE || c->kind == GAL_CLIP_ELLIPSE) {
+            gal_outz_(o, c->kind == GAL_CLIP_CIRCLE ? "circle(" : "ellipse(");
+            for (i32 q = 0; q < (c->kind == GAL_CLIP_CIRCLE ? 1 : 2); q++) {
+                if (c->rkind[q] == GAL_SHAPER_CLOSEST_SIDE) gal_outz_(o, "closest-side");
+                else if (c->rkind[q] == GAL_SHAPER_FARTHEST_SIDE) gal_outz_(o, "farthest-side");
+                else gal_outlen_(o, &c->a[q]);
+                gal_outz_(o, " ");
+            }
+            gal_outz_(o, "at ");
+            gal_outlen_(o, &c->center[0]); gal_outz_(o, " "); gal_outlen_(o, &c->center[1]);
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_POLYGON) {
+            gal_outz_(o, c->evenodd ? "polygon(evenodd, " : "polygon(");
+            for (i32 q = 0; q < c->npts; q++) {
+                if (q) gal_outz_(o, ", ");
+                gal_outlen_(o, &c->pts[2*q]); gal_outz_(o, " "); gal_outlen_(o, &c->pts[2*q+1]);
+            }
+            gal_outz_(o, ")");
+        }
+        if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
         break;
     }
     case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {

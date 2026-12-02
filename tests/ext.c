@@ -184,6 +184,54 @@ int main(void)
             CHECK(f[1].family.len == 9 && f[1].display == 2 && f[1].weight[0] == 400, "second face");
         }
     }
+    // image source selection
+    {
+        gal_doc *d8 = gal_parse(cx, &a, GAL_S("<picture><source media=\"(max-width:500px)\" srcset=small.png>"
+            "<source type=image/jxl srcset=a.jxl><source type=\"image/webp\" srcset=\"a.webp 1x, a2.webp 2x\"><img id=a src=a.png></picture>"
+            "<img id=b srcset=\"w400.jpg 400w, w800.jpg 800w, w1600.jpg 1600w\" sizes=\"(min-width: 2000px) 10px, 50vw\">"
+            "<img id=c src=c1.png srcset=\"c2.png 2x,c3.png 3x\"><video id=d poster=p.jpg></video><img id=e>"));
+        gal_media m8 = gal_screen(800, 600), m9 = gal_screen(400, 600);
+        m8.dpr = 2;
+        int32_t ids[5] = {0, 0, 0, 0, 0};
+        for (int32_t n = 1; n < d8->nnodes; n++) {
+            gal_str v = gal_attr_get(d8, n, GAL_A_id);
+            if (v.len == 1 && v.data[0] >= 'a' && v.data[0] <= 'e') ids[v.data[0] - 'a'] = n;
+        }
+        gal_str u;
+        float dn;
+        CHECK(gal_image_source(d8, ids[0], &m8, &u, &dn) && seq(u, GAL_S("a2.webp")) && dn == 2, "picture: type and density");
+        CHECK(gal_image_source(d8, ids[0], &m9, &u, &dn) && seq(u, GAL_S("small.png")) && dn == 1, "picture: media");
+        // 50vw of 800 = 400px at dpr 2: 800w is density 2
+        CHECK(gal_image_source(d8, ids[1], &m8, &u, &dn) && seq(u, GAL_S("w800.jpg")) && dn == 2, "srcset w with sizes");
+        CHECK(gal_image_source(d8, ids[2], &m9, &u, &dn) && seq(u, GAL_S("c1.png")) && dn == 1, "src as the 1x candidate");
+        CHECK(gal_image_source(d8, ids[2], &m8, &u, &dn) && seq(u, GAL_S("c2.png")) && dn == 2, "2x at dpr 2");
+        CHECK(gal_image_source(d8, ids[3], &m8, &u, &dn) && seq(u, GAL_S("p.jpg")), "video poster");
+        CHECK(!gal_image_source(d8, ids[4], &m8, &u, &dn), "no source");
+    }
+    // clip-path shapes and transforms in page px
+    {
+        gal_doc *d7 = gal_parse(cx, &a, GAL_S("<style>body{margin:0}div{margin:100px;width:100px;height:50px}</style>"
+            "<div style=\"clip-path:inset(0 -100px round 10%)\"></div><div style=\"clip-path:polygon(0 0,100% 0,50% 100%)\"></div>"
+            "<div style=\"clip-path:circle(closest-side at 0 50%);transform:rotate(90deg) translate(10px)\"></div>"));
+        gal_media m7 = gal_screen(800, 600);
+        CHECK(gal_style(d7, &m7) && gal_layout(d7, &m7), "clip layout");
+        int32_t bx[3], nb = 0;
+        for (int32_t q = 0; q < d7->nboxes && nb < 3; q++)
+            if (d7->boxes[q].node > 0 && seq(gal_atom_name(d7, d7->nodes[d7->boxes[q].node].name), GAL_S("div"))) bx[nb++] = q;
+        gal_clipshape cs;
+        float pts[8], m[6];
+        CHECK(nb == 3, "three divs");
+        if (nb == 3) {
+            CHECK(gal_box_clip(d7, bx[0], &cs, 0, 0) == GAL_CLIP_INSET && cs.x == 0 && cs.y == 100 && cs.w == 300 && cs.h == 50 &&
+                  cs.radii[0][0] == 30 && cs.radii[0][1] == 5, "inset with negative sides and radii");
+            CHECK(gal_box_clip(d7, bx[1], &cs, pts, 4) == GAL_CLIP_POLYGON && cs.npts == 3 && pts[0] == 100 && pts[1] == 250 &&
+                  pts[2] == 200 && pts[4] == 150 && pts[5] == 300, "polygon points");
+            CHECK(gal_box_clip(d7, bx[2], &cs, 0, 0) == GAL_CLIP_CIRCLE && cs.rx == 0 && cs.cx == 100, "closest-side circle at the edge");
+            CHECK(gal_box_transform(d7, bx[2], m) == 1 && m[0] > -1e-6f && m[0] < 1e-6f && m[1] == 1, "rotation");
+            // translate(10px) after rotate(90deg): moves down by 10; origin at the center (150, 425)
+            CHECK(m[4] > 574.9f && m[4] < 575.1f && m[5] > 284.9f && m[5] < 285.1f, "transform origin and order");
+        }
+    }
     // url() values resolve against their sheet's URL
     {
         gal_doc *d6 = gal_parse(cx, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));

@@ -243,10 +243,13 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_atom a = n->name;
     f32 w = -1, h = -1;
     gal_host const *host = &d->cx->host;
-    gal_str src = gal_attr_get(d, node, a == GAL_A_object ? GAL_A_data : GAL_A_src);
-    if (host->image && src.data) {
+    gal_str src;
+    f32 dens = 1;
+    b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
+    if (host->image && hassrc && a != GAL_A_video) {
         f32 iw, ih;
-        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw; h = ih; }
+        if (dens <= 0) dens = 1;
+        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
     if (n->ns == GAL_NS_SVG) {

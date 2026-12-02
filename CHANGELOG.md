@@ -33,6 +33,16 @@ The first release. Everything below is new.
   Galley draws no frames; the computed style holds the settled end state
   of finite animations that fill forwards (on scripts-off pages, content
   faded in with CSS is visible).
+- `clip-path`: basic shapes (`inset()` with `round`, `circle()`,
+  `ellipse()`, `polygon()`), geometry boxes and `url()`; `gal_box_clip`
+  resolves the shape in page px.
+- Image source selection: `gal_image_source` (picture sources by media
+  and type, srcset with x and w descriptors and sizes, video posters);
+  layout divides natural sizes by the chosen density.
+- Real-site fixes: `:host` selectors are valid (never matching),
+  percentage table columns, cell heights as minimums, compressible
+  replaced elements, `<img width height>` aspect ratios, `<body link>`
+  and `background` attributes.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

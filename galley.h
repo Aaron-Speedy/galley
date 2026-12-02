@@ -1296,6 +1296,28 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// clip-path (CSS Masking 1): a basic shape and/or a geometry box, or a
+// url() for the host. Lengths keep their percentages for layout time;
+// see gal_box_clip for the shape in page px.
+enum { GAL_CLIP_NONE, GAL_CLIP_INSET, GAL_CLIP_CIRCLE, GAL_CLIP_ELLIPSE, GAL_CLIP_POLYGON, GAL_CLIP_BOX,
+       GAL_CLIP_URL };
+enum { GAL_CLIPBOX_BORDER_BOX, GAL_CLIPBOX_PADDING_BOX, GAL_CLIPBOX_CONTENT_BOX, GAL_CLIPBOX_MARGIN_BOX,
+       GAL_CLIPBOX_FILL_BOX, GAL_CLIPBOX_STROKE_BOX, GAL_CLIPBOX_VIEW_BOX };
+enum { GAL_SHAPER_LENGTH, GAL_SHAPER_CLOSEST_SIDE, GAL_SHAPER_FARTHEST_SIDE };
+typedef struct {
+    uint8_t kind;               // GAL_CLIP_
+    uint8_t box;                // GAL_CLIPBOX_ (border-box when not given)
+    uint8_t evenodd;            // polygon: the evenodd fill rule
+    uint8_t rkind[2];           // circle and ellipse radii: GAL_SHAPER_
+    uint8_t pad[3];
+    gal_len a[4];               // inset: top right bottom left; circle: a[0] the
+                                // radius; ellipse: a[0], a[1] the radii
+    gal_len radius[4][2];       // inset round: top-left, top-right, bottom-right, bottom-left
+    gal_len center[2];          // circle and ellipse (default 50% 50%)
+    gal_len const *pts; int32_t npts;   // polygon: x, y pairs
+    gal_str url;                // GAL_CLIP_URL
+} gal_clippath;
+
 // The computed style of an element. Lengths that are not percentages are
 // absolute (CSS px); colors are resolved. Lists point into the document's
 // memory and may be shared between elements.
@@ -1323,6 +1345,7 @@ struct gal_cstyle {
     float   rotate[5];               // axis x, y, z, angle (deg), set (1)
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
+    gal_clippath const *clip_path;   // none: null
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
     // state of finite animations that fill forwards is in this style.
@@ -1643,6 +1666,33 @@ int32_t gal_box_of(gal_doc *, int32_t node);
 // context and a containing block for absolute and fixed descendants).
 // Inline boxes and text are not transformable: 0.
 int32_t gal_box_transform(gal_doc const *, int32_t box, float out[6]);
+
+// The image an element shows, chosen as HTML's "select an image source"
+// does: for <img>, the first <source> of a <picture> parent whose media
+// and type (png, jpeg, gif, webp, avif, svg+xml, bmp, ico) fit, then its
+// own srcset (x and w descriptors, w through sizes, src as 1x), then
+// src; the smallest density at least media->dpr, else the largest. For
+// <video> its poster; other replaced elements their src (object: data).
+// url is as written; density divides the image's natural size (layout
+// does this before host.image's size is used). Returns 0 when none.
+int32_t gal_image_source(gal_doc *, int32_t node, gal_media const *, gal_str *url, float *density);
+
+// A box's clip-path as a shape in page px. Returns 0 when it has none (or
+// only a url(), which is the host's: see style->clip_path->url), else
+// the GAL_CLIP_ kind: GAL_CLIP_INSET and GAL_CLIP_BOX give a rectangle
+// with corner radii, GAL_CLIP_CIRCLE and GAL_CLIP_ELLIPSE a center and
+// radii, GAL_CLIP_POLYGON points (x, y pairs: up to cap of them written
+// to pts; npts is the full count). In the box's untransformed space:
+// apply gal_box_transform as for the box itself.
+typedef struct {
+    float x, y, w, h;          // rectangles
+    float radii[4][2];         // top-left, top-right, bottom-right, bottom-left: x, y
+    float cx, cy, rx, ry;      // circles (rx == ry) and ellipses
+    int32_t npts;              // polygons
+    uint8_t evenodd;
+    uint8_t pad[3];
+} gal_clipshape;
+int32_t gal_box_clip(gal_doc const *, int32_t box, gal_clipshape *out, float *pts, int32_t cap);
 
 // The node at a point (page coordinates): the deepest element (or text)
 // whose box contains it, in painting order (transforms applied); 0 when
@@ -11929,6 +11979,7 @@ enum {
     GAL_PT_STRLIST,     // a comma list of names (none: empty)
     GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
+    GAL_PT_CLIPPATH,    // a gal_sclip, or none
 };
 
 // Flags of GAL_PT_LP.
@@ -11996,6 +12047,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TRANSLATE, "translate", 0, TRANSLATE, 0, translate, translate_z) \
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
+    X(CLIP_PATH, "clip-path", 0, CLIPPATH, 0, clip_path, clip_path) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -12175,7 +12227,7 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
     {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
     {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
-    {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
@@ -13711,6 +13763,151 @@ static b32 gal_peasing_(gal_vp *p)
     return 0;
 }
 
+// A comma between arguments (when not the first).
+static b32 gal_pcomma_(gal_vp *p, i32 i)
+{
+    if (!i) return 1;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_COMMA) return 0;
+    p->i++;
+    return 1;
+}
+
+// ---- clip-path ----
+
+typedef struct {
+    u8 kind, box, evenodd, rkind[2];
+    gal_sval a[4], radius[4][2], center[2];
+    gal_sval *pts; i32 npts;
+    gal_str url;
+} gal_sclip;
+
+static b32 gal_pclipbox_(gal_vp *p, u8 *box)
+{
+    static char const *const kw[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+    gal_ctok const *k = gal_vpeek_(p);
+    for (i32 q = 0; q < 7; q++) if (gal_vident_(k, kw[q])) { *box = (u8)q; p->i++; return 1; }
+    return 0;
+}
+
+// circle and ellipse radii: <lp> | closest-side | farthest-side
+static b32 gal_pshaperadius_(gal_vp *p, gal_sval *v, u8 *kind)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "closest-side")) { *kind = GAL_SHAPER_CLOSEST_SIDE; p->i++; return 1; }
+    if (gal_vident_(k, "farthest-side")) { *kind = GAL_SHAPER_FARTHEST_SIDE; p->i++; return 1; }
+    *kind = GAL_SHAPER_LENGTH;
+    return gal_plp_(p, GAL_F_NONNEG, v) && v->kind != GAL_V_KW;
+}
+
+static b32 gal_pbasicshape_(gal_vp *p, gal_sclip *c)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_FUNCTION) return 0;
+    gal_str nm = k->s;
+    i32 close = k->match, end = p->end;
+    p->i++;
+    p->end = close;
+    b32 ok = 1;
+    for (i32 q = 0; q < 2; q++) { c->center[q].kind = GAL_V_LEN; c->center[q].unit = GAL_U_PCT; c->center[q].num = 50; }
+    if (gal_strieq_(nm, S("inset"))) {
+        c->kind = GAL_CLIP_INSET;
+        i32 n = 0;
+        while (n < 4 && gal_vpeek_(p) && !gal_vident_(gal_vpeek_(p), "round")) {
+            if (!gal_plp_(p, 0, &c->a[n]) || c->a[n].kind == GAL_V_KW) { ok = 0; break; }
+            n++;
+        }
+        if (!n) ok = 0;
+        if (ok) {
+            if (n == 1) c->a[1] = c->a[0];
+            if (n <= 2) c->a[2] = c->a[0];
+            if (n <= 3) c->a[3] = c->a[1];
+        }
+        for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) { c->radius[q][r].kind = GAL_V_LEN; c->radius[q][r].unit = GAL_U_PX; }
+        if (ok && gal_vident_(gal_vpeek_(p), "round")) {
+            p->i++;
+            gal_sval g[2][4];
+            i32 ng[2] = {0, 0}, grp = 0;
+            while (gal_vpeek_(p) && ok) {
+                if (gal_vdelim_(gal_vpeek_(p), '/')) { if (grp || !ng[0]) ok = 0; grp = 1; p->i++; continue; }
+                if (ng[grp] == 4 || !gal_plp_(p, GAL_F_NONNEG, &g[grp][ng[grp]]) || g[grp][ng[grp]].kind == GAL_V_KW) ok = 0;
+                else ng[grp]++;
+            }
+            if (!ng[0] || (grp && !ng[1])) ok = 0;
+            for (i32 gg = 0; gg < 2 && ok; gg++) {
+                i32 kk = ng[gg];
+                if (!kk) { for (i32 q = 0; q < 4; q++) g[1][q] = g[0][q]; continue; }
+                if (kk == 1) g[gg][1] = g[gg][0];
+                if (kk <= 2) g[gg][2] = g[gg][0];
+                if (kk <= 3) g[gg][3] = g[gg][1];
+            }
+            if (ok) for (i32 q = 0; q < 4; q++) { c->radius[q][0] = g[0][q]; c->radius[q][1] = g[1][q]; }
+        }
+    } else if (gal_strieq_(nm, S("circle")) || gal_strieq_(nm, S("ellipse"))) {
+        b32 el = gal_strieq_(nm, S("ellipse"));
+        c->kind = el ? GAL_CLIP_ELLIPSE : GAL_CLIP_CIRCLE;
+        c->rkind[0] = c->rkind[1] = GAL_SHAPER_CLOSEST_SIDE;
+        if (gal_vpeek_(p) && !gal_vident_(gal_vpeek_(p), "at")) {
+            ok = gal_pshaperadius_(p, &c->a[0], &c->rkind[0]);
+            if (ok && el) ok = gal_pshaperadius_(p, &c->a[1], &c->rkind[1]);
+            if (ok && !el && c->a[0].kind == GAL_V_LEN && c->a[0].unit == GAL_U_PCT) ok = 1;
+        }
+        if (ok && gal_vident_(gal_vpeek_(p), "at")) { p->i++; ok = gal_pposition_(p, c->center); }
+    } else if (gal_strieq_(nm, S("polygon"))) {
+        c->kind = GAL_CLIP_POLYGON;
+        gal_ctok const *f = gal_vpeek_(p);
+        if (gal_vident_(f, "evenodd") || gal_vident_(f, "nonzero")) {
+            c->evenodd = gal_vident_(f, "evenodd");
+            p->i++;
+            ok = gal_pcomma_(p, 1);
+        }
+        gal_sval *v = 0;
+        i32 n = 0, cap = 0;
+        while (ok) {
+            gal_sval x, y;
+            if (!gal_plp_(p, 0, &x) || x.kind == GAL_V_KW || !gal_plp_(p, 0, &y) || y.kind == GAL_V_KW) { ok = 0; break; }
+            if (n >= 2 * 4096) { ok = 0; break; }
+            *PUSH(p->t, v, n, cap) = x;
+            *PUSH(p->t, v, n, cap) = y;
+            if (!gal_vpeek_(p)) break;
+            ok = gal_pcomma_(p, 1);
+        }
+        c->pts = v;
+        c->npts = n / 2;
+    } else ok = 0;
+    ok = ok && gal_vdone_(p);
+    p->end = end;
+    p->i = close + 1;
+    return ok;
+}
+
+// clip-path: none | url() | [<basic-shape> || <geometry-box>]
+static b32 gal_pclippath_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sclip *c = NEW(p->t, 1, gal_sclip);
+    gal_sval u;
+    if (k && (k->type == GAL_T_URL || gal_isfn_(k, S("url")))) {
+        if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+        c->kind = GAL_CLIP_URL;
+        c->url = *(gal_str const *)u.p;
+    } else {
+        b32 shape = 0, box = 0;
+        while (gal_vpeek_(p)) {
+            if (!box && gal_pclipbox_(p, &c->box)) { box = 1; continue; }
+            if (!shape && gal_pbasicshape_(p, c)) { shape = 1; continue; }
+            return 0;
+        }
+        if (!shape && !box) return 0;
+        if (!shape) c->kind = GAL_CLIP_BOX;
+    }
+    out->kind = GAL_V_DATA;
+    out->p = c;
+    return 1;
+}
+
 // ---- transforms ----
 
 // A transform function as parsed: lengths are kept for computing (em,
@@ -13739,16 +13936,6 @@ static b32 gal_pangle_(gal_vp *p, b32 zerook, f64 *deg)
         return 1;
     }
     return 0;
-}
-
-// A comma between arguments (when not the first).
-static b32 gal_pcomma_(gal_vp *p, i32 i)
-{
-    if (!i) return 1;
-    gal_ctok const *k = gal_vpeek_(p);
-    if (!k || k->type != GAL_T_COMMA) return 0;
-    p->i++;
-    return 1;
 }
 
 // A number or a percentage (scale), as a number.
@@ -14068,6 +14255,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_TRANSLATE: ok = gal_ptranslate_(p, out); break;
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
+    case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -15800,6 +15988,27 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CLIPPATH: {
+        if (v->kind == GAL_V_KW) { s->clip_path = 0; break; }
+        gal_sclip const *sc = (gal_sclip const *)v->p;
+        gal_clippath *o = NEW(c->t, 1, gal_clippath);
+        o->kind = sc->kind; o->box = sc->box; o->evenodd = sc->evenodd;
+        o->rkind[0] = sc->rkind[0]; o->rkind[1] = sc->rkind[1];
+        o->url = sc->url;
+        if (sc->kind == GAL_CLIP_INSET || sc->kind == GAL_CLIP_CIRCLE || sc->kind == GAL_CLIP_ELLIPSE) {
+            for (i32 q = 0; q < 4; q++) if (sc->kind == GAL_CLIP_INSET || (q < 2 && sc->rkind[q] == GAL_SHAPER_LENGTH)) o->a[q] = gal_cclen_(c, &sc->a[q]);
+            for (i32 q = 0; q < 4 && sc->kind == GAL_CLIP_INSET; q++) for (i32 r = 0; r < 2; r++) o->radius[q][r] = gal_cclen_(c, &sc->radius[q][r]);
+            for (i32 q = 0; q < 2; q++) o->center[q] = gal_cclen_(c, &sc->center[q]);
+        }
+        if (sc->kind == GAL_CLIP_POLYGON) {
+            gal_len *pt = NEW(c->t, 2 * sc->npts + 1, gal_len);
+            for (i32 q = 0; q < 2 * sc->npts; q++) pt[q] = gal_cclen_(c, &sc->pts[q]);
+            o->pts = pt;
+            o->npts = sc->npts;
+        }
+        s->clip_path = o;
+        break;
+    }
     case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST:
         *GAL_LISTP_(s, &gal_props_[prop], void) = v->p;
         *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
@@ -16174,7 +16383,7 @@ static char const *const gal_uacss_[] = {
     " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
     " details, summary, fieldset, optgroup, frameset, frame { display: block }\n"
     "area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,"
-    " style, template, title { display: none }\n"
+    " style, template, title, source, track { display: none }\n"
     "[hidden]:not([hidden=until-found i]):not(embed) { display: none }\n"
     "embed[hidden] { display: inline; height: 0; width: 0 }\n"
     "input[type=hidden i] { display: none !important }\n"
@@ -16628,6 +16837,199 @@ static b32 gal_mqlist_(gal_mq *q, i32 beg, i32 end)
     }
     return 0;
 }
+
+// ---- image source selection (HTML "select an image source") ----
+
+static b32 gal_imgws_(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+// The source size from a sizes attribute: the first entry whose
+// condition holds (default 100vw).
+static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
+{
+    f64 dflt = m->width;
+    if (!sizes.len) return dflt;
+    gal_ctoks *ts = gal_ctokenize_(t, sizes, 0);
+    gal_mq q;
+    q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+    i32 n = ts->n - 1, a = 0;
+    while (a <= n) {
+        i32 e = a;
+        while (e < n && ts->t[e].type != GAL_T_COMMA) e = gal_cnext_(ts, e, n);
+        // the length is the last component value
+        for (i32 i = a; i < e; i = gal_cnext_(ts, i, e)) {
+            if (ts->t[i].type == GAL_T_WS) continue;
+            i32 j = i;
+            f64 v;
+            gal_str id;
+            if (gal_mqval_(&q, &j, e, &v, &id) != 1) continue;
+            while (j < e && ts->t[j].type == GAL_T_WS) j++;
+            if (j != e) continue;
+            if (ts->t[i].type == GAL_T_NUMBER && v != 0) break;   // unitless lengths are invalid
+            b32 cond = 1;
+            i32 c0 = a;
+            while (c0 < i && ts->t[c0].type == GAL_T_WS) c0++;
+            if (c0 < i) cond = gal_mqlist_(&q, c0, i);
+            if (cond) return v < 0 ? dflt : v;
+            break;
+        }
+        a = e + 1;
+    }
+    return dflt;
+}
+
+// Pick from a srcset (with src as a 1x candidate when given): the
+// smallest density at least the device's, else the largest.
+static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, gal_str src, gal_str *url, f32 *dens)
+{
+    f32 dpr = m->dpr > 0 ? m->dpr : 1;
+    f64 ssize = -1;
+    gal_str best = {0, 0};
+    f32 bestd = 0;
+    b32 have = 0, has1x = 0;
+    iz i = 0;
+    while (i < set.len) {
+        while (i < set.len && (gal_imgws_(set.data[i]) || set.data[i] == ',')) i++;
+        if (i >= set.len) break;
+        iz u0 = i;
+        while (i < set.len && !gal_imgws_(set.data[i])) i++;
+        gal_str u = {set.data + u0, i - u0};
+        b32 nodesc = 0;
+        while (u.len && u.data[u.len - 1] == ',') { u.len--; nodesc = 1; }
+        f32 d = 1;
+        b32 ok = u.len > 0, gotd = 0;
+        if (!nodesc) {
+            // descriptors up to a comma outside parentheses
+            i32 depth = 0;
+            while (i < set.len) {
+                while (i < set.len && gal_imgws_(set.data[i])) i++;
+                if (i >= set.len) break;
+                if (set.data[i] == ',' && !depth) { i++; break; }
+                iz d0 = i;
+                while (i < set.len && !gal_imgws_(set.data[i]) && !(set.data[i] == ',' && !depth)) {
+                    if (set.data[i] == '(') depth++;
+                    else if (set.data[i] == ')' && depth) depth--;
+                    i++;
+                }
+                gal_str dz = {set.data + d0, i - d0};
+                if (dz.len < 2) { ok = 0; continue; }
+                char unit = (char)(dz.data[dz.len - 1] | 32);
+                f64 v = 0, frac = 0, sc = 1;
+                b32 dot = 0, digits = 0;
+                for (iz z = 0; z < dz.len - 1; z++) {
+                    char c = dz.data[z];
+                    if (c >= '0' && c <= '9') { digits = 1; if (dot) { sc /= 10; frac += (c - '0') * sc; } else v = v * 10 + (c - '0'); }
+                    else if (c == '.' && !dot) dot = 1;
+                    else { digits = 0; break; }
+                }
+                v += frac;
+                if (!digits || v <= 0 || gotd) { ok = 0; continue; }
+                if (unit == 'x') { d = (f32)v; gotd = 1; }
+                else if (unit == 'w') {
+                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes);
+                    d = ssize > 0 ? (f32)(v / ssize) : 1;
+                    gotd = 1;
+                } else if (unit == 'h') { /* future-compat: ignored */ }
+                else ok = 0;
+            }
+        }
+        if (!ok) continue;
+        if (d == 1) has1x = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = u; bestd = d; have = 1; }
+    }
+    if (src.len && !has1x) {
+        f32 d = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = src; bestd = d; have = 1; }
+    }
+    if (!have) return 0;
+    *url = best;
+    *dens = bestd;
+    return 1;
+}
+
+// The image an element shows: <picture> sources by media and type, then
+// srcset with sizes, then src; a video's poster. 0 when none.
+static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_str *url, f32 *dens)
+{
+    gal_node const *n = &d->nodes[node];
+    *dens = 1;
+    url->data = ""; url->len = 0;
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    if (n->name == GAL_A_video) {
+        gal_str p = gal_attr_get(d, node, GAL_A_poster);
+        if (!p.len) return 0;
+        *url = p;
+        return 1;
+    }
+    if (n->name != GAL_A_img && !(n->name == GAL_A_input)) {
+        gal_str s = gal_attr_get(d, node, n->name == GAL_A_object ? GAL_A_data : GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    if (n->name == GAL_A_input) {
+        gal_str s = gal_attr_get(d, node, GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    i32 par = n->parent;
+    if (par > 0 && d->nodes[par].type == GAL_ELEMENT && d->nodes[par].name == GAL_A_picture && d->nodes[par].ns == GAL_NS_HTML) {
+        for (i32 c = d->nodes[par].first; c > 0 && c != node; c = d->nodes[c].next) {
+            gal_node const *sn = &d->nodes[c];
+            if (sn->type != GAL_ELEMENT || sn->name != GAL_A_source || sn->ns != GAL_NS_HTML) continue;
+            gal_str set = gal_attr_get(d, c, GAL_A_srcset);
+            if (!set.len) continue;
+            gal_str md = gal_attr_get(d, c, GAL_A_media);
+            if (md.len) {
+                gal_ctoks *ts = gal_ctokenize_(t, md, 0);
+                gal_mq q;
+                q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+                if (!gal_mqlist_(&q, 0, ts->n - 1)) continue;
+            }
+            gal_str ty = gal_trim_(gal_attr_get(d, c, GAL_A_type));
+            if (ty.len) {
+                static gal_str const ok[] = {{"image/png", 9}, {"image/jpeg", 10}, {"image/jpg", 9}, {"image/gif", 9},
+                                             {"image/webp", 10}, {"image/avif", 10}, {"image/svg+xml", 13}, {"image/bmp", 9},
+                                             {"image/x-icon", 12}, {"image/vnd.microsoft.icon", 24}};
+                iz semi = 0;
+                while (semi < ty.len && ty.data[semi] != ';') semi++;
+                gal_str base = gal_trim_((gal_str){ty.data, semi});
+                b32 good = 0;
+                for (i32 z = 0; z < (i32)countof(ok) && !good; z++) good = gal_strieq_(base, ok[z]);
+                if (!good) continue;
+            }
+            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), (gal_str){0, 0}, url, dens)) return 1;
+        }
+    }
+    gal_str src = gal_attr_get(d, node, GAL_A_src), set = gal_attr_get(d, node, GAL_A_srcset);
+    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
+    if (!src.data) return 0;
+    *url = src;
+    return 1;
+}
+
+typedef struct { gal_t *t; gal_doc *d; i32 node; gal_media const *m; gal_str *url; f32 *dens; b32 r; } gal_imgsrcarg;
+static void gal_imgsrcjob_(void *arg)
+{
+    gal_imgsrcarg *a = (gal_imgsrcarg *)arg;
+    a->r = gal_imgsrc_(a->t, a->d, a->node, a->m, a->url, a->dens);
+}
+
+int32_t gal_image_source(gal_doc *d, int32_t node, gal_media const *m, gal_str *url, float *density)
+{
+    url->data = ""; url->len = 0;
+    *density = 1;
+    if (!d || d->failed || !m || node <= 0 || node >= d->nnodes) return 0;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = d->cx;
+    t.arena = d->arena;
+    t.doc = d;
+    gal_imgsrcarg a = {&t, d, node, m, url, density, 0};
+    if (!gal_run_(&t, &d->cx->host, gal_imgsrcjob_, &a)) { url->data = ""; url->len = 0; *density = 1; return 0; }
+    return a.r;
+}
+
 
 // ---- @supports ----
 
@@ -18913,6 +19315,41 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     }
+    case GAL_PT_CLIPPATH: {
+        gal_clippath const *c = s->clip_path;
+        static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+        if (!c) { gal_outz_(o, "none"); break; }
+        if (c->kind == GAL_CLIP_URL) { gal_outz_(o, "url(\""); gal_outs_(o, c->url); gal_outz_(o, "\")"); break; }
+        if (c->kind == GAL_CLIP_INSET) {
+            gal_outz_(o, "inset(");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->a[q]); }
+            gal_outz_(o, " round ");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][0]); }
+            gal_outz_(o, " /");
+            for (i32 q = 0; q < 4; q++) { gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][1]); }
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_CIRCLE || c->kind == GAL_CLIP_ELLIPSE) {
+            gal_outz_(o, c->kind == GAL_CLIP_CIRCLE ? "circle(" : "ellipse(");
+            for (i32 q = 0; q < (c->kind == GAL_CLIP_CIRCLE ? 1 : 2); q++) {
+                if (c->rkind[q] == GAL_SHAPER_CLOSEST_SIDE) gal_outz_(o, "closest-side");
+                else if (c->rkind[q] == GAL_SHAPER_FARTHEST_SIDE) gal_outz_(o, "farthest-side");
+                else gal_outlen_(o, &c->a[q]);
+                gal_outz_(o, " ");
+            }
+            gal_outz_(o, "at ");
+            gal_outlen_(o, &c->center[0]); gal_outz_(o, " "); gal_outlen_(o, &c->center[1]);
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_POLYGON) {
+            gal_outz_(o, c->evenodd ? "polygon(evenodd, " : "polygon(");
+            for (i32 q = 0; q < c->npts; q++) {
+                if (q) gal_outz_(o, ", ");
+                gal_outlen_(o, &c->pts[2*q]); gal_outz_(o, " "); gal_outlen_(o, &c->pts[2*q+1]);
+            }
+            gal_outz_(o, ")");
+        }
+        if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
+        break;
+    }
     case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {
         i32 n = *GAL_LISTN_(s, pd);
         for (i32 q = 0; q < n; q++) {
@@ -19351,10 +19788,13 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_atom a = n->name;
     f32 w = -1, h = -1;
     gal_host const *host = &d->cx->host;
-    gal_str src = gal_attr_get(d, node, a == GAL_A_object ? GAL_A_data : GAL_A_src);
-    if (host->image && src.data) {
+    gal_str src;
+    f32 dens = 1;
+    b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
+    if (host->image && hassrc && a != GAL_A_video) {
         f32 iw, ih;
-        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw; h = ih; }
+        if (dens <= 0) dens = 1;
+        if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
     if (n->ns == GAL_NS_SVG) {
@@ -22893,6 +23333,99 @@ int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
     out[0] = m[0]; out[1] = m[1]; out[2] = m[4]; out[3] = m[5]; out[4] = m[12]; out[5] = m[13];
     for (i32 q = 0; q < 6; q++) if (!(out[q] == out[q])) out[q] = q == 0 || q == 3 ? 1 : 0;   // NaN
     return !(out[0] == 1 && out[1] == 0 && out[2] == 0 && out[3] == 1 && out[4] == 0 && out[5] == 0) ? 1 : 2;
+}
+
+int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts, int32_t cap)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
+    gal_box const *x = &d->boxes[b];
+    gal_clippath const *c = x->style ? x->style->clip_path : 0;
+    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON)) return 0;
+    // the reference box
+    f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
+    i32 bx = c->box;
+    if (bx == GAL_CLIPBOX_MARGIN_BOX) {
+        rx -= x->margin[3]; ry -= x->margin[0];
+        rw += x->margin[1] + x->margin[3]; rh += x->margin[0] + x->margin[2];
+    } else if (bx == GAL_CLIPBOX_PADDING_BOX || bx == GAL_CLIPBOX_CONTENT_BOX || bx == GAL_CLIPBOX_FILL_BOX) {
+        rx += x->border[3]; ry += x->border[0];
+        rw -= x->border[1] + x->border[3]; rh -= x->border[0] + x->border[2];
+        if (bx != GAL_CLIPBOX_PADDING_BOX) {
+            rx += x->padding[3]; ry += x->padding[0];
+            rw -= x->padding[1] + x->padding[3]; rh -= x->padding[0] + x->padding[2];
+        }
+    }
+    if (rw < 0) rw = 0;
+    if (rh < 0) rh = 0;
+#define CL_(l, base) ((l).kind == GAL_L_CALC ? (f32)gal_calceval_((l).calc, 0, (base)) : (l).px + (l).pct * (base) / 100)
+    switch (c->kind) {
+    case GAL_CLIP_BOX:
+        out->x = rx; out->y = ry; out->w = rw; out->h = rh;
+        if (bx == GAL_CLIPBOX_BORDER_BOX || bx == GAL_CLIPBOX_STROKE_BOX || bx == GAL_CLIPBOX_VIEW_BOX) {
+            for (i32 q = 0; q < 4; q++) {
+                out->radii[q][0] = CL_(x->style->border_radius[q][0], x->w);
+                out->radii[q][1] = CL_(x->style->border_radius[q][1], x->h);
+            }
+        }
+        break;
+    case GAL_CLIP_INSET: {
+        f32 t = CL_(c->a[0], rh), r = CL_(c->a[1], rw), bo = CL_(c->a[2], rh), l = CL_(c->a[3], rw);
+        out->x = rx + l; out->y = ry + t;
+        out->w = rw - l - r; out->h = rh - t - bo;
+        if (out->w < 0) { out->x += out->w / 2; out->w = 0; }
+        if (out->h < 0) { out->y += out->h / 2; out->h = 0; }
+        for (i32 q = 0; q < 4; q++) {
+            out->radii[q][0] = CL_(c->radius[q][0], out->w);
+            out->radii[q][1] = CL_(c->radius[q][1], out->h);
+        }
+        // overlapping radii scale down together (CSS Backgrounds 5.5)
+        f32 f = 1, sw = out->radii[0][0] + out->radii[1][0], sb = out->radii[3][0] + out->radii[2][0];
+        f32 sl = out->radii[0][1] + out->radii[3][1], sr = out->radii[1][1] + out->radii[2][1];
+        if (sw > out->w && sw > 0) f = f < out->w / sw ? f : out->w / sw;
+        if (sb > out->w && sb > 0) f = f < out->w / sb ? f : out->w / sb;
+        if (sl > out->h && sl > 0) f = f < out->h / sl ? f : out->h / sl;
+        if (sr > out->h && sr > 0) f = f < out->h / sr ? f : out->h / sr;
+        if (f < 1) for (i32 q = 0; q < 4; q++) { out->radii[q][0] *= f; out->radii[q][1] *= f; }
+        break;
+    }
+    case GAL_CLIP_CIRCLE: case GAL_CLIP_ELLIPSE: {
+        f32 cx = CL_(c->center[0], rw), cy = CL_(c->center[1], rh);
+        out->cx = rx + cx; out->cy = ry + cy;
+        f32 dx0 = cx < 0 ? -cx : cx, dx1 = rw - cx < 0 ? cx - rw : rw - cx;
+        f32 dy0 = cy < 0 ? -cy : cy, dy1 = rh - cy < 0 ? cy - rh : rh - cy;
+        f32 cxs = dx0 < dx1 ? dx0 : dx1, fxs = dx0 > dx1 ? dx0 : dx1, cys = dy0 < dy1 ? dy0 : dy1, fys = dy0 > dy1 ? dy0 : dy1;
+        if (c->kind == GAL_CLIP_CIRCLE) {
+            f32 r;
+            if (c->rkind[0] == GAL_SHAPER_CLOSEST_SIDE) r = cxs < cys ? cxs : cys;
+            else if (c->rkind[0] == GAL_SHAPER_FARTHEST_SIDE) r = fxs > fys ? fxs : fys;
+            else r = CL_(c->a[0], (f32)gal_sqrt_((f64)rw * rw + (f64)rh * rh) / 1.41421356f);
+            out->rx = out->ry = r;
+        } else {
+            out->rx = c->rkind[0] == GAL_SHAPER_CLOSEST_SIDE ? cxs : c->rkind[0] == GAL_SHAPER_FARTHEST_SIDE ? fxs : CL_(c->a[0], rw);
+            out->ry = c->rkind[1] == GAL_SHAPER_CLOSEST_SIDE ? cys : c->rkind[1] == GAL_SHAPER_FARTHEST_SIDE ? fys : CL_(c->a[1], rh);
+        }
+        out->x = out->cx - out->rx; out->y = out->cy - out->ry; out->w = 2 * out->rx; out->h = 2 * out->ry;
+        break;
+    }
+    case GAL_CLIP_POLYGON: {
+        out->npts = c->npts;
+        out->evenodd = c->evenodd;
+        f32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (i32 q = 0; q < c->npts; q++) {
+            f32 px = rx + CL_(c->pts[2*q], rw), py = ry + CL_(c->pts[2*q+1], rh);
+            if (pts && q < cap) { pts[2*q] = px; pts[2*q+1] = py; }
+            if (!q || px < x0) x0 = px;
+            if (!q || px > x1) x1 = px;
+            if (!q || py < y0) y0 = py;
+            if (!q || py > y1) y1 = py;
+        }
+        out->x = x0; out->y = y0; out->w = x1 - x0; out->h = y1 - y0;
+        break;
+    }
+    }
+#undef CL_
+    return c->kind;
 }
 
 ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
