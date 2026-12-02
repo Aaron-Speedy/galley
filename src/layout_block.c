@@ -1370,6 +1370,11 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
     } else if (w < 0) {
         w = ratio > 0 ? h * ratio : X->hasiw ? X->iw : 300;
     } else if (h < 0) {
+        // the used width (min and max applied), then the height from it
+        f32 mxw = gal_boxsize_(x, &s->max_width, cbw, 1), mnw = gal_boxsize_(x, &s->min_width, cbw, 1);
+        if (mxw >= 0 && w > mxw - pbh) w = mxw - pbh;
+        if (mnw > 0 && w < mnw - pbh) w = mnw - pbh;
+        if (w < 0) w = 0;
         h = ratio > 0 ? w / ratio : X->hasih ? X->ih : 150;
     }
     *ow = w + pbh;
@@ -1498,6 +1503,9 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         if (v < 0) v = 0;
         mn = mx = v;
     }
+    // compressible replaced elements (css-sizing-3 5.2.2): a percentage
+    // width or max-width counts as zero for the min-content contribution
+    if (X->replaced && ((w->kind == GAL_L_LEN && w->haspct) || (s->max_width.kind == GAL_L_LEN && s->max_width.haspct))) mn = 0;
     mn += pb;
     mx += pb;
     // min-width and max-width (lengths only)

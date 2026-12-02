@@ -703,7 +703,7 @@ static b32 gal_pimage_(gal_vp *p, gal_sval *out)
     if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
     if (k && k->type == GAL_T_URL) {
         gal_str *s = NEW(p->t, 1, gal_str);
-        *s = k->s;
+        *s = gal_urlres_(p->t, k->s);
         out->kind = GAL_V_DATA;
         out->p = s;
         p->i++;
@@ -716,7 +716,7 @@ static b32 gal_pimage_(gal_vp *p, gal_sval *out)
         gal_ctok const *a = gal_vpeek_(p);
         b32 ok = a && a->type == GAL_T_STRING;
         gal_str *s = NEW(p->t, 1, gal_str);
-        if (ok) { *s = a->s; p->i++; ok = gal_vdone_(p); }
+        if (ok) { *s = gal_urlres_(p->t, a->s); p->i++; ok = gal_vdone_(p); }
         p->end = end;
         if (!ok) return 0;
         p->i = close + 1;
@@ -755,7 +755,7 @@ static b32 gal_pcontent_(gal_vp *p, gal_sval *out)
         gal_content c;
         gal_zero_(&c, (iz)sizeof(c));
         if (k->type == GAL_T_STRING) { c.kind = GAL_CONTENT_STRING; c.s = k->s; p->i++; }
-        else if (k->type == GAL_T_URL) { c.kind = GAL_CONTENT_URL; c.s = k->s; p->i++; }
+        else if (k->type == GAL_T_URL) { c.kind = GAL_CONTENT_URL; c.s = gal_urlres_(p->t, k->s); p->i++; }
         else if (gal_vident_(k, "open-quote")) { c.kind = GAL_CONTENT_OPEN_QUOTE; p->i++; }
         else if (gal_vident_(k, "close-quote")) { c.kind = GAL_CONTENT_CLOSE_QUOTE; p->i++; }
         else if (gal_vident_(k, "no-open-quote")) { c.kind = GAL_CONTENT_NO_OPEN_QUOTE; p->i++; }
@@ -798,7 +798,7 @@ static b32 gal_pcontent_(gal_vp *p, gal_sval *out)
             } else if (gal_isfn_(k, S("url"))) {
                 if (!a || a->type != GAL_T_STRING) return 0;
                 c.kind = GAL_CONTENT_URL;
-                c.s = a->s;
+                c.s = gal_urlres_(p->t, a->s);
             } else return 0;
             p->i = k->match + 1;
         } else return 0;
@@ -1496,7 +1496,7 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
     gal_zero_(im, (iz)sizeof(*im));
     if (!k) return 0;
     if (gal_vident_(k, "none")) { p->i++; return 1; }
-    if (k->type == GAL_T_URL) { im->kind = GAL_IMAGE_URL; im->url = k->s; p->i++; return 1; }
+    if (k->type == GAL_T_URL) { im->kind = GAL_IMAGE_URL; im->url = gal_urlres_(p->t, k->s); p->i++; return 1; }
     if (k->type != GAL_T_FUNCTION) return 0;
     gal_vp q = gal_vsub_(p, k);
     gal_str fn = k->s;
@@ -1504,7 +1504,7 @@ static b32 gal_pimage1_(gal_vp *p, gal_simage *im)
         gal_ctok const *a = gal_vpeek_(&q);
         if (!a || a->type != GAL_T_STRING) return 0;
         im->kind = GAL_IMAGE_URL;
-        im->url = a->s;
+        im->url = gal_urlres_(p->t, a->s);
         q.i++;
         if (!gal_vdone_(&q)) return 0;
         p->i = k->match + 1;

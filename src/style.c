@@ -773,12 +773,12 @@ static b32 gal_fontface_(gal_t *t, gal_ctoks const *ts, gal_cssnode const *n, ga
                 gal_zero_(&fs, (iz)sizeof(fs));
                 b32 ok = 0;
                 gal_ctok const *k = &ts->t[i];
-                if (k->type == GAL_T_URL) { fs.url = k->s; ok = 1; i++; }
+                if (k->type == GAL_T_URL) { fs.url = gal_urlres_(t, k->s); ok = 1; i++; }
                 else if (k->type == GAL_T_FUNCTION && (gal_strieq_(k->s, S("url")) || gal_strieq_(k->s, S("local")))) {
                     b32 loc = gal_strieq_(k->s, S("local"));
                     i32 j = i + 1, end = k->match > i ? k->match : e;
                     while (j < end && ts->t[j].type == GAL_T_WS) j++;
-                    if (j < end && ts->t[j].type == GAL_T_STRING) { if (loc) fs.local = ts->t[j].s; else fs.url = ts->t[j].s; ok = 1; }
+                    if (j < end && ts->t[j].type == GAL_T_STRING) { if (loc) fs.local = ts->t[j].s; else fs.url = gal_urlres_(t, ts->t[j].s); ok = 1; }
                     else if (loc && j < end) { i32 z = end; while (z > j && ts->t[z-1].type == GAL_T_WS) z--; fs.local = gal_tokstext_(ts, j, z); ok = fs.local.len > 0; }
                     i = end + 1;
                 } else { i++; continue; }
@@ -843,6 +843,11 @@ static b32 gal_fontface_(gal_t *t, gal_ctoks const *ts, gal_cssnode const *n, ga
 static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
 {
     gal_t *t = C->t;
+    gal_str base0 = t->urlbase;
+    // url() in this sheet resolves against the sheet's URL (a <style>:
+    // the document's; the UA sheet: left as written)
+    if (src->origin == GAL_ORIGIN_UA) t->urlbase = S("");
+    else if (src->url.len) t->urlbase = src->url;
     gal_ctoks *ts = gal_ctokenize_(t, src->css, 0);
     i32 cond0 = src->cond;
     if (src->media.data) {
@@ -923,7 +928,7 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             gal_sheetsrc in;
             gal_zero_(&in, (iz)sizeof(in));
             in.css = body;
-            in.url = url;
+            in.url = gal_urljoin_(t, src->url, url);
             in.origin = src->origin;
             in.depth = src->depth + 1;
             in.cond = icond;
@@ -1033,6 +1038,7 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             stack[sp].cond = cond; stack[sp].layer = layer;
         }
     }
+    t->urlbase = base0;
 }
 
 // gal_compsheet_ as a job (for tools that compile one sheet).
@@ -1871,6 +1877,21 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
         if (a != GAL_A_hr && a != GAL_A_col && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
     }
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas ||
+        (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
+        // width and height map to aspect-ratio: auto w / h (both numbers)
+        gal_str aw = gal_trim_(gal_attr_get(d, node, GAL_A_width)), ah = gal_trim_(gal_attr_get(d, node, GAL_A_height));
+        iz i = 0, j = 0;
+        while (i < aw.len && (gal_isdigit_((u8)aw.data[i]) || aw.data[i] == '.')) i++;
+        while (j < ah.len && (gal_isdigit_((u8)ah.data[j]) || ah.data[j] == '.')) j++;
+        if (i && j && !(i < aw.len && aw.data[i] == '%') && !(j < ah.len && ah.data[j] == '%')) {
+            gal_bputs_(t, &b, S("aspect-ratio:auto "));
+            gal_bput_(t, &b, aw.data, i);
+            gal_bputs_(t, &b, S("/"));
+            gal_bput_(t, &b, ah.data, j);
+            gal_bputc_(t, &b, ';');
+        }
+    }
     if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
     if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
         if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
@@ -1927,6 +1948,23 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     if (a == GAL_A_body || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr ||
         a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
         if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+        if ((v = gal_trim_(gal_attr_get(d, node, GAL_A_background))).len) {
+            gal_bputs_(t, &b, S("background-image:url(\""));
+            for (iz i = 0; i < v.len; i++) {
+                char c = v.data[i];
+                if (c == '"' || c == '\\') { gal_bputc_(t, &b, '\\'); gal_bputc_(t, &b, c); }
+                else if (c == '\n' || c == '\r' || c == '\f') gal_bputs_(t, &b, S("\\a "));
+                else gal_bputc_(t, &b, c);
+            }
+            gal_bputs_(t, &b, S("\");"));
+        }
+    }
+    if (a == GAL_A_a && gal_attr_get(d, node, GAL_A_href).data) {
+        // <body link>: the color of unvisited links (galley has no visited)
+        i32 bd = n->parent;
+        while (bd > 0 && !(d->nodes[bd].type == GAL_ELEMENT && d->nodes[bd].name == GAL_A_body && d->nodes[bd].ns == GAL_NS_HTML))
+            bd = d->nodes[bd].parent;
+        if (bd > 0 && (v = gal_attr_get(d, bd, GAL_A_link)).data) gal_hintcolor_(t, &b, "color", v);
     }
     if (a == GAL_A_body) {
         if ((v = gal_attr_get(d, node, GAL_A_text)).data) gal_hintcolor_(t, &b, "color", v);
@@ -2090,7 +2128,7 @@ static void gal_style_job_(void *arg)
                 gal_diag_(t, GAL_D_LOAD, href, d->url, -1);
                 continue;
             }
-            url = href;
+            url = gal_urljoin_(t, d->url, href);
             media = gal_attr_get(d, node, GAL_A_media);
         } else continue;
         if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
@@ -2152,6 +2190,7 @@ static void gal_style_job_(void *arg)
         j->t.cx = cx;
         j->t.doc = d;
         j->t.worker = par ? 1 : 0;
+        j->t.urlbase = d->url;
         if (par) {
             j->arena.grow = d->arena->grow;
             j->arena.drop = d->arena->drop;
@@ -2259,6 +2298,7 @@ static void gal_style_job_(void *arg)
         W->t.cx = cx;
         W->t.doc = d;
         W->t.worker = threads ? 1 + w : 0;
+        W->t.urlbase = d->url;
         if (threads) {
             W->arena.grow = d->arena->grow;
             W->arena.drop = d->arena->drop;
@@ -2289,6 +2329,7 @@ int32_t gal_style(gal_doc *d, gal_media const *m)
     t.cx = d->cx;
     t.arena = d->arena;
     t.doc = d;
+    t.urlbase = d->url;
     gal_stylearg a = {&t, d, m};
     if (!gal_run_(&t, &d->cx->host, gal_style_job_, &a)) {
         d->failed = 1;

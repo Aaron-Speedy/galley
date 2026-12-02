@@ -1,0 +1,8 @@
+<!doctype html>
+<title>flex/compressible-img: percentage-sized replaced elements shrink</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.w{display:flex;width:600px}.i{flex:1 1 60%}.b{flex:1 1 40%;background:#cce}img{max-width:100%;height:auto;display:block}
+.g{display:grid;grid-template-columns:auto 1fr;width:500px}.g img{width:100%}</style>
+<div class="w"><div class="i"><img width="1081" height="720"></div><div class="b">body text here</div></div>
+<div class="g"><div><img width="900" height="300"></div><div>x</div></div>
+<div class="w"><div><img width="700" height="100" style="max-width:50%"></div><div>y</div></div>

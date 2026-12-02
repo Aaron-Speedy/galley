@@ -289,7 +289,7 @@ typedef struct {
     uint8_t repeating;        // repeating-*-gradient
     uint8_t circle;           // radial: a circle (else an ellipse)
     uint8_t extent;           // radial: GAL_RADIAL_
-    gal_str url;              // GAL_IMAGE_URL
+    gal_str url;              // GAL_IMAGE_URL: resolved (see gal_doc.url)
     float angle;              // linear: degrees (0 up, 90 right); conic: from angle
     gal_len size[2];          // radial, GAL_RADIAL_EXPLICIT: radii
     gal_len center[2];        // radial and conic: the center (x, y)
@@ -380,7 +380,7 @@ struct gal_cstyle {
     // lists and generated content
     gal_str list_style_type;         // keyword or string ("disc", "\"-\""); "none"
     uint8_t list_style_position, list_style_type_isstr, pad4[2];
-    gal_str list_style_image;        // url, or empty
+    gal_str list_style_image;        // url (resolved: see gal_doc.url), or empty
     int32_t content_kind;            // GAL_CONTENT_
     gal_content const *content; int32_t ncontent;
     gal_counter const *counter_reset;     int32_t ncounter_reset;

@@ -78,6 +78,16 @@ static int has(gal_doc *d, char const *id, char const *line)
     return 0;
 }
 
+static int seq(gal_str a, gal_str b) { return a.len == b.len && (!a.len || !memcmp(a.data, b.data, (size_t)a.len)); }
+static int32_t urlfetch(void *ctx, gal_str base, gal_str url, gal_arena *ar, gal_str *out)
+{
+    (void)ctx; (void)ar; (void)base; (void)url;
+    static char const css[] = "p{background:url(../img/x.png)}@font-face{font-family:F;src:url(//cdn.ex.com/f.woff2),url(\"/f/../f.ttf#x\")}";
+    out->data = css;
+    out->len = (int32_t)sizeof(css) - 1;
+    return 1;
+}
+
 int main(void)
 {
     gal_arena a = gal_newarena(1 << 20);
@@ -173,6 +183,23 @@ int main(void)
                   f[0].nrange == 2 && f[0].range[1] == 0x7f && f[0].range[2] == 0x400 && f[0].range[3] == 0x4ff, "first face's descriptors");
             CHECK(f[1].family.len == 9 && f[1].display == 2 && f[1].weight[0] == 400, "second face");
         }
+    }
+    // url() values resolve against their sheet's URL
+    {
+        gal_doc *d6 = gal_parse(cx, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));
+        d6->url = GAL_S("https://ex.com/a/b/page.html?q=1");
+        gal_host h0 = cx->host;
+        cx->host.fetch = urlfetch;
+        gal_media m6 = gal_screen(800, 600);
+        CHECK(gal_style(d6, &m6), "style with relative urls");
+        cx->host = h0;
+        gal_cstyle const *s6 = 0;
+        for (int32_t q = 0; q < 16 && !s6; q++) { gal_cstyle const *z = gal_style_of(d6, q); if (z && z->list_style_image.len) s6 = z; }
+        CHECK(s6 && s6->nbackground_image == 1 && seq(s6->background_image[0].url, GAL_S("https://ex.com/a/img/x.png")), "sheet-relative background url");
+        CHECK(s6 && seq(s6->list_style_image, GAL_S("https://ex.com/a/b/i/l.png")), "inline style url against the document");
+        CHECK(d6->nfontfaces == 1 && seq(d6->fontfaces[0].src[0].url, GAL_S("https://cdn.ex.com/f.woff2")) &&
+              seq(d6->fontfaces[0].src[1].url, GAL_S("https://ex.com/f/../f.ttf#x") ) == 0 &&
+              seq(d6->fontfaces[0].src[1].url, GAL_S("https://ex.com/f.ttf#x")), "font urls: network-path and dot segments");
     }
     // out of memory at every stage: fixed arenas of growing sizes; each
     // run unwinds to the entry point and reports failure, or succeeds

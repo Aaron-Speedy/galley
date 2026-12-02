@@ -34,7 +34,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(READ_WRITE, "read-write") X(PLACEHOLDER_SHOWN, "placeholder-shown") \
     X(DEFAULT, "default") X(INDETERMINATE, "indeterminate") X(LANG, "lang") \
     X(DIR, "dir") X(SCOPE, "scope") X(DEFINED, "defined") X(HOVER, "hover") \
-    X(INTERNAL_QUIRKS, "-internal-quirks") \
+    X(INTERNAL_QUIRKS, "-internal-quirks") X(HOST, "host") X(HOST_CONTEXT, "host-context") \
     X(ACTIVE, "active") X(FOCUS, "focus") X(FOCUS_VISIBLE, "focus-visible") \
     X(FOCUS_WITHIN, "focus-within") X(TARGET, "target") X(OPEN, "open") \
     X(POPOVER_OPEN, "popover-open") X(MODAL, "modal") X(FULLSCREEN, "fullscreen") \
@@ -348,6 +348,16 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             b32 fn = n->type == GAL_T_FUNCTION;
+            if (pc == GAL_PC_HOST || pc == GAL_PC_HOST_CONTEXT) {
+                // shadow hosts: valid, but galley has no shadow trees, so
+                // they never match (and do not void a selector list)
+                if (pc == GAL_PC_HOST_CONTEXT && !fn) { p->bad = 1; return 0; }
+                gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
+                s->op = (u8)pc;
+                *spec += fn ? 2u << 10 : 1u << 10;
+                i = fn ? (n->match > end ? end : n->match) + 1 : j + 1;
+                continue;
+            }
             b32 wantfn = pc == GAL_PC_NTH_CHILD || pc == GAL_PC_NTH_LAST_CHILD || pc == GAL_PC_NTH_OF_TYPE ||
                          pc == GAL_PC_NTH_LAST_OF_TYPE || pc == GAL_PC_NOT || pc == GAL_PC_IS ||
                          pc == GAL_PC_WHERE || pc == GAL_PC_HAS || pc == GAL_PC_LANG || pc == GAL_PC_DIR;
@@ -812,6 +822,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
     case GAL_PC_OPEN:
         return html && (n->name == GAL_A_details || n->name == GAL_A_dialog) && gal_hasattr_(d, n, GAL_A_open);
     case GAL_PC_DEFINED: return 1;
+    case GAL_PC_HOST: case GAL_PC_HOST_CONTEXT: return 0;
     case GAL_PC_LANG: {
         gal_str l = gal_langof_(d, E, e), w = s->value;
         if (w.len == 1 && w.data[0] == '*') return l.len > 0;

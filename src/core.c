@@ -177,6 +177,7 @@ struct gal_t {
     b32        oom;
     i32        limit;     // a GAL_D_LIMIT was reported (once per entry)
     i32        worker;    // worker number, 0 on the calling thread
+    gal_str    urlbase;   // url() values parsed now resolve against this (empty: as written)
 };
 
 #if defined(GALLEY_SETJMP)
@@ -302,6 +303,98 @@ static void gal_bputc_(gal_t *t, gal_buf *b, char c)
     else gal_bput_(t, b, &c, 1);
 }
 static void gal_bputs_(gal_t *t, gal_buf *b, gal_str s) { gal_bput_(t, b, s.data, s.len); }
+
+// The scheme of an absolute URL ("https:"), 0 when s has none.
+static iz gal_urlscheme_(gal_str s)
+{
+    iz i = 0;
+    if (!s.len || !((s.data[0] | 32) >= 'a' && (s.data[0] | 32) <= 'z')) return 0;
+    while (i < s.len) {
+        char c = s.data[i];
+        if (c == ':') return i >= 1 ? i + 1 : 0;
+        if (!((c | 32) >= 'a' && (c | 32) <= 'z') && !(c >= '0' && c <= '9') && c != '+' && c != '-' && c != '.') return 0;
+        i++;
+    }
+    return 0;
+}
+
+// Append path p to b with dot segments removed (RFC 3986 5.2.4).
+static void gal_urlpath_(gal_t *t, gal_buf *b, gal_str p)
+{
+    iz root = b->len;
+    iz i = 0;
+    while (i < p.len) {
+        iz e = i + 1;
+        while (e < p.len && p.data[e] != '/') e++;
+        if (p.data[i] != '/') {     // a relative path's first segment
+            while (e < p.len && p.data[e] != '/') e++;
+        }
+        gal_str seg = {p.data + i, e - i};   // "/name" (or "name" first)
+        gal_str nm = seg.len && seg.data[0] == '/' ? (gal_str){seg.data + 1, seg.len - 1} : seg;
+        b32 last = e >= p.len;
+        if (nm.len == 1 && nm.data[0] == '.') {
+            if (last) gal_bputc_(t, b, '/');
+        } else if (nm.len == 2 && nm.data[0] == '.' && nm.data[1] == '.') {
+            while (b->len > root && b->data[b->len - 1] != '/') b->len--;
+            if (b->len > root) b->len--;
+            if (last) gal_bputc_(t, b, '/');
+        } else {
+            if (seg.data[0] != '/' && b->len > root) gal_bputc_(t, b, '/');
+            gal_bputs_(t, b, seg);
+        }
+        i = e;
+    }
+}
+
+// Resolve reference r against absolute URL base (RFC 3986 5.2). r comes
+// back as written when base is not absolute, r is absolute, or r is
+// empty or a fragment ("#id": a reference into the document itself).
+static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
+{
+    iz bs = gal_urlscheme_(base);
+    while (r.len && (r.data[0] == ' ' || r.data[0] == '\t' || r.data[0] == '\n')) { r.data++; r.len--; }
+    if (!bs || !r.len || r.data[0] == '#' || gal_urlscheme_(r)) return r;
+    // base: scheme, authority, path, (query dropped)
+    iz ae = bs, pe;
+    b32 auth = bs + 1 < base.len && base.data[bs] == '/' && base.data[bs + 1] == '/';
+    if (auth) { ae = bs + 2; while (ae < base.len && base.data[ae] != '/' && base.data[ae] != '?' && base.data[ae] != '#') ae++; }
+    pe = ae;
+    while (pe < base.len && base.data[pe] != '?' && base.data[pe] != '#') pe++;
+    gal_buf b = {0, 0, 0};
+    if (r.len >= 2 && r.data[0] == '/' && r.data[1] == '/') {          // network-path
+        gal_bput_(t, &b, base.data, bs);
+        gal_bputs_(t, &b, r);
+    } else {
+        iz rq = 0;     // r's path ends at ? or #
+        while (rq < r.len && r.data[rq] != '?' && r.data[rq] != '#') rq++;
+        gal_str rp = {r.data, rq}, rest = {r.data + rq, r.len - rq};
+        gal_bput_(t, &b, base.data, ae);
+        if (!rp.len) {
+            gal_bput_(t, &b, base.data + ae, pe - ae);
+            if (rest.len && rest.data[0] == '#') {   // keep the base's query
+                iz qe = pe;
+                while (qe < base.len && base.data[qe] != '#') qe++;
+                gal_bput_(t, &b, base.data + pe, qe - pe);
+            }
+        } else if (rp.data[0] == '/') {
+            gal_urlpath_(t, &b, rp);
+        } else {
+            // merge: the base path up to its last slash, then r's path
+            gal_buf m = {0, 0, 0};
+            iz ls = pe;
+            while (ls > ae && base.data[ls - 1] != '/') ls--;
+            if (ls == ae) gal_bputc_(t, &m, '/');
+            else gal_bput_(t, &m, base.data + ae, ls - ae);
+            gal_bputs_(t, &m, rp);
+            gal_urlpath_(t, &b, (gal_str){m.data, m.len});
+        }
+        gal_bputs_(t, &b, rest);
+    }
+    return (gal_str){b.data ? b.data : "", b.len};
+}
+
+// A url() value as parsed now: resolved against t->urlbase.
+static gal_str gal_urlres_(gal_t *t, gal_str r) { return t->urlbase.len ? gal_urljoin_(t, t->urlbase, r) : r; }
 
 static gal_str gal_strdup_(gal_t *t, gal_str s)
 {

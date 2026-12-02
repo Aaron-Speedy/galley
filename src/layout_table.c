@@ -99,6 +99,7 @@ typedef struct {
     gal_tcell *cells; i32 ncells;
     i32 ncols;
     f32 *colmin, *colmax, *colfix;   // colfix: a specified width (-1 none)
+    f32 *colpct;                     // a percentage width (0 none)
     f32 hs, vs;                      // border spacing
     b32 collapse;
 } gal_tgrid;
@@ -164,6 +165,7 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
     G->colmin = NEW(L->t, nc + 1, f32);
     G->colmax = NEW(L->t, nc + 1, f32);
     G->colfix = NEW(L->t, nc + 1, f32);
+    G->colpct = NEW(L->t, nc + 1, f32);
     for (i32 k = 0; k < nc; k++) G->colfix[k] = -1;
     // col and colgroup widths
     i32 ci = 0;
@@ -177,14 +179,18 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
             for (i32 cc = first; cc >= 0 && ci < nc; cc = L->B[cc].next) {
                 gal_box *z = &L->B[cc];
                 i32 span = gal_attrint_(L->d, z->node, GAL_A_span, 1, 1, 1000);
-                f32 w = z->style->width.kind == GAL_L_LEN && !z->style->width.haspct ? z->style->width.px : -1;
-                for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+                gal_len const *zw = &z->style->width;
+                f32 w = zw->kind == GAL_L_LEN && !zw->haspct ? zw->px : -1;
+                f32 pc = zw->kind == GAL_L_LEN && zw->haspct && zw->px == 0 && zw->pct > 0 ? zw->pct : 0;
+                for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) { G->colfix[ci] = w; G->colpct[ci] = pc; }
             }
             continue;
         }
         i32 span = gal_attrint_(L->d, y->node, GAL_A_span, 1, 1, 1000);
-        f32 w = y->style->width.kind == GAL_L_LEN && !y->style->width.haspct ? y->style->width.px : -1;
-        for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) G->colfix[ci] = w;
+        gal_len const *yw = &y->style->width;
+        f32 w = yw->kind == GAL_L_LEN && !yw->haspct ? yw->px : -1;
+        f32 pc = yw->kind == GAL_L_LEN && yw->haspct && yw->px == 0 && yw->pct > 0 ? yw->pct : 0;
+        for (i32 s2 = 0; s2 < span && ci < nc; s2++, ci++) { G->colfix[ci] = w; G->colpct[ci] = pc; }
     }
     // single-column cells first, then spanning cells add what they need
     for (i32 pass = 0; pass < 2; pass++) {
@@ -203,6 +209,18 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
             }
             tc->minw = mn;
             tc->maxw = mx;
+            gal_len const *yw = &y->style->width;
+            if (yw->kind == GAL_L_LEN && yw->haspct && yw->px == 0 && yw->pct > 0) {
+                if (tc->cs == 1) { if (yw->pct > G->colpct[tc->col]) G->colpct[tc->col] = yw->pct; }
+                else {
+                    // a spanning cell's percentage: to its columns without one
+                    f32 have = 0;
+                    i32 nfree = 0;
+                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) { have += G->colpct[k]; nfree += G->colpct[k] <= 0; }
+                    if (yw->pct > have && nfree)
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) if (G->colpct[k] <= 0) G->colpct[k] = (yw->pct - have) / (f32)nfree;
+                }
+            }
             if (tc->cs == 1) {
                 if (mn > G->colmin[tc->col]) G->colmin[tc->col] = mn;
                 if (mx > G->colmax[tc->col]) G->colmax[tc->col] = mx;
@@ -223,6 +241,14 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
                 }
             }
         }
+    }
+    // percentages add up to at most 100%; they beat fixed widths
+    f32 tp = 0;
+    for (i32 k = 0; k < nc; k++) {
+        if (G->colpct[k] <= 0) continue;
+        if (tp + G->colpct[k] > 100) G->colpct[k] = 100 - tp;
+        tp += G->colpct[k];
+        if (G->colpct[k] > 0) G->colfix[k] = -1;
     }
     for (i32 k = 0; k < nc; k++) {
         if (G->colfix[k] >= 0) {
@@ -246,6 +272,20 @@ static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     f32 mn = G.hs * (f32)(G.ncols + 1), mx = mn;
     if (!G.ncols) mn = mx = 0;
     for (i32 k = 0; k < G.ncols; k++) { mn += G.colmin[k]; mx += G.colmax[k]; }
+    {
+        // percentage columns: the width at which each gets its share
+        f32 tp = 0, rest = 0, need = 0;
+        for (i32 k = 0; k < G.ncols; k++) {
+            if (G.colpct[k] > 0) { tp += G.colpct[k]; f32 w = G.colmax[k] * 100 / G.colpct[k]; if (w > need) need = w; }
+            else rest += G.colmax[k];
+        }
+        if (tp > 0) {
+            if (tp < 100) { f32 w = rest * 100 / (100 - tp); if (w > need) need = w; }
+            need += G.hs * (f32)(G.ncols + 1);
+            if (need > mx) mx = need;
+            if (mx > GAL_MAX_PX) mx = GAL_MAX_PX;
+        }
+    }
     // captions widen the table
     for (i32 c = L->B[b].first; c >= 0; c = L->B[c].next) {
         if (L->B[c].style->display != GAL_DISPLAY_TABLE_CAPTION) continue;
@@ -280,7 +320,7 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
     gal_box *x = &L->B[b];
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
-        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & GAL_BF_INLINE && 0)) continue;
+        if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT) continue;
         y->y += dy;
     }
     for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
@@ -300,6 +340,63 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
     if (x->baseline >= 0) x->baseline += dy;
     if (L->X[b].lastbase >= 0) L->X[b].lastbase += dy;
     // atomic inlines and floats on its lines are children with y set
+}
+
+// Column widths when some columns have percentages (as browsers do it):
+// those get their share of the available width (at least their minimum),
+// the others share what is left as in the plain algorithm, and space
+// left when every column has a percentage goes to them in proportion.
+// 0 when no column has a percentage.
+static b32 gal_tablepctdist_(gal_tgrid const *G, f32 *cw, f32 avail)
+{
+    i32 nc = G->ncols;
+    b32 any = 0;
+    for (i32 k = 0; k < nc; k++) any |= G->colpct[k] > 0;
+    if (!any) return 0;
+    f32 usedp = 0, restmin = 0, restmax = 0, pmin = 0;
+    for (i32 k = 0; k < nc; k++) {
+        if (G->colpct[k] > 0) {
+            f32 w = G->colpct[k] * avail / 100;
+            cw[k] = w > G->colmin[k] ? w : G->colmin[k];
+            usedp += cw[k];
+            pmin += G->colmin[k];
+        } else { restmin += G->colmin[k]; restmax += G->colmax[k]; }
+    }
+    // too wide: percentage columns give way down to their minimums
+    if (usedp > avail - restmin) {
+        f32 room = avail - restmin - pmin;
+        if (room < 0) room = 0;
+        f32 over = usedp - pmin;
+        usedp = 0;
+        for (i32 k = 0; k < nc; k++) {
+            if (G->colpct[k] <= 0) continue;
+            cw[k] = G->colmin[k] + (over > 0 ? (cw[k] - G->colmin[k]) * room / over : 0);
+            usedp += cw[k];
+        }
+    }
+    f32 rest = avail - usedp;
+    if (rest < 0) rest = 0;
+    i32 nrest = 0, nauto = 0;
+    f32 sumauto = 0;
+    for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) { nrest++; if (G->colfix[k] < 0) { nauto++; sumauto += G->colmax[k]; } }
+    if (!nrest) {
+        if (rest > 0 && usedp > 0) for (i32 k = 0; k < nc; k++) cw[k] += rest * cw[k] / usedp;
+        return 1;
+    }
+    if (rest >= restmax) {
+        f32 extra = rest - restmax;
+        for (i32 k = 0; k < nc; k++) {
+            if (G->colpct[k] > 0) continue;
+            cw[k] = G->colmax[k];
+            if (nauto) { if (G->colfix[k] < 0) cw[k] += sumauto > 0 ? extra * G->colmax[k] / sumauto : extra / (f32)nauto; }
+            else cw[k] += restmax > 0 ? extra * G->colmax[k] / restmax : extra / (f32)nrest;
+        }
+    } else {
+        f32 f = restmax > restmin ? (rest - restmin) / (restmax - restmin) : 0;
+        if (f < 0) f = 0;
+        for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) cw[k] = G->colmin[k] + (G->colmax[k] - G->colmin[k]) * f;
+    }
+    return 1;
 }
 
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
@@ -335,6 +432,8 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 rest = avail - used;
         for (i32 k = 0; k < nc; k++) if (cw[k] < 0) cw[k] = nfree ? (rest > 0 ? rest / (f32)nfree : 0) : 0;
         if (!nfree && rest > 0 && nc) for (i32 k = 0; k < nc; k++) cw[k] += used > 0 ? rest * cw[k] / used : rest / (f32)nc;
+    } else if (gal_tablepctdist_(&G, cw, avail)) {
+        // percentage columns: done
     } else if (avail >= summax) {
         // extra space: to the columns without a fixed width first, in
         // proportion to their max widths
@@ -393,6 +492,8 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_box *cb = &L->B[tc->box];
         f32 hspec = gal_boxsize_(cb, &cb->style->height, -1, 0);
         if (hspec > cb->h) cb->h = hspec;
+        f32 ext = gal_contentextent_(L, tc->box);   // a cell's height is a minimum
+        if (ext > cb->h) cb->h = ext;
         if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
             f32 bl = cb->baseline >= 0 ? cb->baseline : cb->h - cb->border[2] - cb->padding[2];
             if (bl > rbase[tc->row]) rbase[tc->row] = bl;
