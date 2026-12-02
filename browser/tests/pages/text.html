@@ -1,0 +1,36 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Text: fonts, decorations, spacing, lists, fallback</title>
+<style>
+body { margin: 10px; font: 15px/1.4 serif; columns: auto }
+.sans { font-family: sans-serif } .mono { font-family: monospace } .w3 { font-weight: 300 } .w7 { font-weight: 700 } .w9 { font-weight: 900 }
+p { margin: 4px 0 }
+.u { text-decoration: underline } .o { text-decoration: overline } .t { text-decoration: line-through }
+.dd { text-decoration: underline double #c00 } .dt { text-decoration: underline dotted #06c } .ds { text-decoration: underline dashed #090 }
+.wv { text-decoration: underline wavy #e60 } .th { text-decoration: underline 3px #888 }
+.ls { letter-spacing: 3px } .ws { word-spacing: 12px } .up { text-transform: uppercase }
+.j { text-align: justify; width: 330px; float: right; margin: 0 0 6px 10px; border-left: 3px solid #ccc; padding-left: 8px }
+.sh { text-shadow: 2px 2px 0 #fc0; font: bold 22px sans-serif } .sh2 { text-shadow: 0 0 4px #09f; font: bold 22px sans-serif }
+ul, ol { margin: 4px 0; padding-left: 28px } .in { list-style-position: inside } .sq { list-style-type: square } .ci { list-style-type: circle }
+.lr { list-style-type: lower-roman } .ua { list-style-type: upper-alpha }
+pre { background: #f4f4f4; padding: 6px; margin: 4px 0 }
+.c { text-align: center } .r { text-align: right } .big { font-size: 30px } .sm { font-size: 11px }
+</style>
+<p class=j>Justified text: the quick brown fox jumps over the lazy dog, and the five boxing wizards jump quickly while a wizard's job is to vex chumps quickly in fog.</p>
+<p>Serif regular, <i>italic</i>, <b>bold</b>, <b><i>bold italic</i></b>. <span class=sans>Sans <i>italic</i> <b>bold</b> <span class=w3>light 300</span> <span class=w9>black 900</span>.</span> <span class=mono>Mono <b>bold</b> 0O1lI</span></p>
+<p class=sans><span class=u>underline</span> <span class=o>overline</span> <span class=t>line-through</span> <span class=dd>double</span> <span class=dt>dotted</span> <span class=ds>dashed</span> <span class=wv>wavy</span> <span class=th>thick 3px</span> <a href="#">a link</a> <u>u element</u> <s>s element</s></p>
+<p class=sans><span class=ls>letter spacing</span> · <span class=ws>word spacing here</span> · <span class=up>uppercase text</span> · x<sup>2</sup> H<sub>2</sub>O</p>
+<p class=sh>Text shadow <span class=sh2>glow</span></p>
+<p class="sans big">Big 30px <span class=sm>small 11px</span> AVAWAY Tolerance ffi fl</p>
+<p class=sans>Fallback: 漢字かな 한국어 Ελληνικά Кириллица עברית ← → ✓ ★ ∑ ∞ 😀 🎉</p>
+<div style="display:flex;gap:16px" class=sans>
+<ul><li>disc<li>items<ul><li>circle<ul><li>square</ul></ul></ul>
+<ol><li>one<li>two<li>three</ol>
+<ol class=lr><li>roman<li>ii<li>iii</ol>
+<ol class=ua><li>alpha<li>B</ol>
+<ul class="in sq"><li>inside square<li>two</ul>
+</div>
+<pre>pre   keeps   spaces
+	and a tab, and
+long lines that do not wrap at all because pre does not wrap them anywhere at all</pre>
+<p class="sans c">centered line</p><p class="sans r">right aligned line</p>

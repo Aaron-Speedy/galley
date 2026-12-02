@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset=utf-8>
+<title>Media: images, backgrounds, tables, forms</title>
+<style>
+body { margin: 10px; font: 13px/1.3 sans-serif }
+img { vertical-align: middle; margin-right: 6px }
+.fit img { width: 80px; height: 40px; border: 1px solid #999; background: #eee }
+.bg { display: inline-block; width: 120px; height: 60px; margin: 0 6px 6px 0; border: 1px solid #999; vertical-align: top }
+table { border-collapse: collapse; margin: 8px 0 } td, th { border: 1px solid #888; padding: 3px 8px } th { background: #eef }
+tr:nth-child(even) td { background: #f7f7f7 }
+.sep { border-collapse: separate; border-spacing: 4px; border: 2px solid #c60 } .sep td { border: 1px solid #c60 }
+</style>
+<p><img src="img/g.png" alt=png> <img src="img/p.jpg" alt=jpg> <img src="img/w.webp" alt=webp> <img src="img/dot.gif" alt=gif> <img src="img/s.svg" alt=svg> <img src="img/s.svg" width=96 alt="svg 96"> <img src="img/g.png" width=128 alt=scaled>
+<img src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='30' height='30'%3E%3Crect width='30' height='30' rx='6' fill='%23396'/%3E%3C/svg%3E" alt=data> <img src="missing.png" alt="missing image"></p>
+<p class=fit><img src="img/p.jpg" style="object-fit:fill"> <img src="img/p.jpg" style="object-fit:contain"> <img src="img/p.jpg" style="object-fit:cover"> <img src="img/p.jpg" style="object-fit:none"></p>
+<div class=bg style="background:url(img/tile.png)">repeat</div><div class=bg style="background:url(img/tile.png) repeat-x center">repeat-x</div><div class=bg style="background:#ddf url(img/s.svg) no-repeat right 6px bottom 6px">positioned</div><div class=bg style="background:url(img/g.png) center/cover">cover</div><div class=bg style="background:url(img/g.png) no-repeat center/contain #333">contain</div><div class=bg style="background:url(img/tile.png) space">space</div>
+<table><tr><th>Format<th>Decoder<th>Notes<tr><td>PNG, JPEG, GIF<td>stb_image<td>first GIF frame<tr><td>WebP<td>libwebp<td><tr><td>SVG<td>nanosvg<td rowspan=2>no text<tr><td colspan=2>spanning two columns</table>
+<table class=sep><tr><td>separate<td>borders<td>spacing 4px</table>
+<p><input value="text input"> <input placeholder="placeholder"> <input type=checkbox checked> <input type=checkbox> <input type=radio checked> <input type=radio> <button>Button</button> <input type=submit value=Send> <select><option>one<option selected>two</select></p>
+<p><textarea>textarea</textarea></p>
