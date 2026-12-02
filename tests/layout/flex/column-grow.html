@@ -1,5 +1,10 @@
 <!doctype html>
 <title>flex/column-grow: column grow</title>
 <link rel=stylesheet href=../ahem.css>
-<style>section{display:flex;flex-direction:column;height:200px;width:100px}div{flex:1}.b{flex:3}</style>
+<style>section{display:flex;flex-direction:column;height:200px;width:100px}div{flex:1}.b{flex:3}
+.m{height:auto;min-height:120px;padding:10px 0}.m>div{flex:1 1 0%;display:flex;align-items:center}
+.x{height:auto;max-height:30px}.x>div{flex:1 1 auto;min-height:0}</style>
 <section><div>X</div><div class=b>X</div></section>
+<!-- an auto height clamped by min-height or max-height: the items flex into it -->
+<section class=m><div><p>X</p></div><div>Y</div></section>
+<section class=x><div>X<br>X<br>X</div><div>Y<br>Y</div></section>
