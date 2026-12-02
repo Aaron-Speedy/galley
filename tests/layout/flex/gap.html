@@ -1,5 +1,9 @@
 <!doctype html>
 <title>flex/gap: gap</title>
 <link rel=stylesheet href=../ahem.css>
-<style>section{display:flex;width:300px;border:1px solid}section{gap:10px 20px;flex-wrap:wrap}div{width:80px;height:20px}</style>
+<style>section{display:flex;width:300px;border:1px solid}section{gap:10px 20px;flex-wrap:wrap}section div{width:80px;height:20px}
+.o{display:flex}.c{flex:0 auto;border:1px solid}.p{display:flex;flex-wrap:wrap;column-gap:7px}</style>
 <section><div></div><div></div><div></div><div></div></section>
+<!-- gaps count in a flex container's max-content width (a shrink-to-fit item, a float) -->
+<div class=o><div class=c><div class=p><div>XX</div><div>XXX X</div><div>X</div></div></div></div>
+<div style="float:left"><div style="display:flex;gap:10px"><div>XX</div><div>XX</div></div></div>

@@ -116,6 +116,8 @@ The first release. Everything below is new.
   without attributes take their table's `cellpadding`, and in quirks
   mode the body and cells drop default margins at their edges (lists
   and paragraphs in cells) and forms get a bottom margin.
+- A flex container's intrinsic width counts its gaps (a shrink-to-fit
+  wrapping flex row no longer wraps its own items, webflow.com).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
