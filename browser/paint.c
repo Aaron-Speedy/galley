@@ -1217,12 +1217,17 @@ static void paint_replaced(P *P_, int32_t b, float op)
              x->h - x->border[0] - x->border[2] - x->padding[0] - x->padding[2], cb);
     gal_node const *n = &d->nodes[x->node];
     gb_canvas *c = P_->c;
-    if (n->name == GAL_A_img || (n->name == GAL_A_input && gal_attr_get(d, x->node, GAL_A_src).data)) {
-        gal_str src = gal_attr_get(d, x->node, GAL_A_src);
-        if (!src.data) return;
-        char *u = gb_strndup(src.data, src.len);
-        gb_image *im = page_image(P_->p, u);
-        free(u);
+    int isvg = n->ns == GAL_NS_SVG && n->name == GAL_A_svg;
+    if (isvg || n->name == GAL_A_img || (n->name == GAL_A_input && gal_attr_get(d, x->node, GAL_A_src).data)) {
+        gb_image *im;
+        if (isvg) im = page_inline_svg(P_->p, x->node, (cb[2] - cb[0]) / sc, (cb[3] - cb[1]) / sc);
+        else {
+            gal_str src = gal_attr_get(d, x->node, GAL_A_src);
+            if (!src.data) return;
+            char *u = gb_strndup(src.data, src.len);
+            im = page_image(P_->p, u);
+            free(u);
+        }
         if (!im || (!im->px && !im->svg)) return;
         float W = cb[2] - cb[0], H = cb[3] - cb[1], iw = (float)im->w * sc, ih = (float)im->h * sc;
         float dw = W, dh = H;
