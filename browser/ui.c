@@ -174,7 +174,7 @@ char const *ui_about(char const *name)
                 "(listed), <code>data:</code> URLs, <code>view-source:</code>URL, <code>about:help</code>, "
                 "<code>about:blank</code>. A name without a scheme gets <code>https://</code>.</p>"
                 "<h2>What it does not do</h2><p>No JavaScript (Galley has none), no forms, no text selection, "
-                "no scrolling inside scrollable boxes, no SVG rendering, no transforms.</p>");
+                "no scrolling inside scrollable boxes, no transforms, no text inside SVG images.</p>");
     return b->data;
 }
 

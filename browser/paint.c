@@ -1239,7 +1239,7 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     if (op <= 0.003f) return;
     items flow = {0}, floats = {0}, inl = {0}, pos = {0};
     collect(P_, b, &flow, &floats, &inl, &pos);
-    qsort(pos.v, (size_t)pos.n, sizeof *pos.v, zcmp);
+    if (pos.n > 1) qsort(pos.v, (size_t)pos.n, sizeof *pos.v, zcmp);
     // the box itself
     if (x->kind == GAL_BOX_INLINE) paint_frags(P_, b, op);
     else if (x->kind == GAL_BOX_TEXT || x->kind == GAL_BOX_MARKER) { item it = {b, 0, IT_TEXT}; paint_item(P_, &it, op, depth); }

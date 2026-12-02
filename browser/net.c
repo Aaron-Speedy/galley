@@ -224,14 +224,13 @@ char *url_resolve(char const *base, char const *ref)
     (void)scheme;
     if (R.hasfrag) { buf_puts(&o, "#"); buf_put(&o, R.frag.s, R.frag.n); }
     buf_put(&o, "", 0);
-    buf_free(&r);
-    // data: and about: URLs are opaque: return them as given
+    // data:, about:, javascript: and mailto: URLs are opaque: kept as given
     if (R.scheme.n && (!strncasecmp(R.scheme.s, "data", 4) || !strncasecmp(R.scheme.s, "about", 5) ||
                        !strncasecmp(R.scheme.s, "javascript", 10) || !strncasecmp(R.scheme.s, "mailto", 6))) {
         buf_free(&o);
-        char const *t = ref;
-        return gb_strdup(t);
+        o.data = gb_strdup(r.data);
     }
+    buf_free(&r);
     return o.data;
 }
 

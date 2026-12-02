@@ -1,0 +1,42 @@
+# The browser driven headless by run_tests.sh (galley-browser --script).
+# Coordinates are UI px. Shots go to ../.work/browser-tests/.
+size 900 600
+open tests/pages/text.html
+wait
+shot ../.work/browser-tests/ui-page.png
+# the palette, filtered
+key ctrl+k
+type insp
+shot ../.work/browser-tests/ui-palette.png
+key enter
+move 120 80
+shot ../.work/browser-tests/ui-inspector.png
+key f12
+# find in page
+key ctrl+f
+type quick
+key enter
+shot ../.work/browser-tests/ui-find.png
+key esc
+# zoom, outlines, timings
+key ctrl+=
+key ctrl+=
+command Box outlines
+shot ../.work/browser-tests/ui-zoom-outlines.png
+key ctrl+0
+command Box outlines
+# a link to a fragment, then another page, back and forward
+open tests/pages/boxes.html
+wait
+key alt+left
+wait
+key alt+right
+wait
+title
+key ctrl+u
+wait
+shot ../.work/browser-tests/ui-source.png
+open about:help
+wait
+key end
+shot ../.work/browser-tests/ui-help.png
