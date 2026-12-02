@@ -11,7 +11,7 @@
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
     X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
-    X(BGATTACH) X(CURSOR)
+    X(BGATTACH) X(CURSOR) X(COLUMNFILL) X(COLUMNSPAN)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
 #undef X
@@ -83,6 +83,7 @@ enum {
     GAL_PT_PAINT,       // a gal_spaint
     GAL_PT_DASH,        // none, or a list of gal_sval lengths
     GAL_PT_SVGLEN,      // length-percentage or a number (px), as gal_len; flags arg
+    GAL_PT_COLCOUNT,    // auto | positive integer, as i32 (auto: 0)
 };
 
 // Flags of GAL_PT_LP.
@@ -270,7 +271,14 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TEXT_DECORATION_LINE, "text-decoration-line", 0, DECOLINE, 0, text_decoration_line, text_decoration_line) \
     X(TEXT_DECORATION_STYLE, "text-decoration-style", 0, KW, GAL_KS_DECOSTYLE, text_decoration_style, text_decoration_style) \
     X(TEXT_DECORATION_COLOR, "text-decoration-color", 0, COLOR, 0, text_decoration_color, text_decoration_color) \
-    X(TEXT_DECORATION_THICKNESS, "text-decoration-thickness", 0, LP, GAL_F_AUTO, text_decoration_thickness, text_decoration_thickness)
+    X(TEXT_DECORATION_THICKNESS, "text-decoration-thickness", 0, LP, GAL_F_AUTO, text_decoration_thickness, text_decoration_thickness) \
+    X(COLUMN_COUNT, "column-count", 0, COLCOUNT, 0, column_count, column_count) \
+    X(COLUMN_WIDTH, "column-width", 0, LP, GAL_F_AUTO | GAL_F_NONNEG | GAL_F_NOPCT, column_width, column_width) \
+    X(COLUMN_FILL, "column-fill", 0, KW, GAL_KS_COLUMNFILL, column_fill, column_fill) \
+    X(COLUMN_SPAN, "column-span", 0, KW, GAL_KS_COLUMNSPAN, column_span, column_span) \
+    X(COLUMN_RULE_STYLE, "column-rule-style", 0, KW, GAL_KS_BORDERSTYLE, column_rule_style, column_rule_style) \
+    X(COLUMN_RULE_WIDTH, "column-rule-width", 0, BWIDTH, 0, column_rule_width, column_rule_width) \
+    X(COLUMN_RULE_COLOR, "column-rule-color", 0, COLOR, 0, column_rule_color, column_rule_color)
 
 enum {
 #define X(id, name, inh, ty, arg, f0, f1) GAL_P_##id,
@@ -312,7 +320,9 @@ static gal_propdef const gal_props_[] = {
     X(GRID_ROW_GAP, "grid-row-gap") X(GRID_COLUMN_GAP, "grid-column-gap") \
     X(OUTLINE, "outline") X(TEXT_DECORATION, "text-decoration") \
     X(MASK, "mask") X(WEBKIT_MASK, "-webkit-mask") X(ANIMATION, "animation") \
-    X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container")
+    X(WEBKIT_ANIMATION, "-webkit-animation") X(CONTAINER, "container") \
+    X(COLUMNS, "columns") X(WEBKIT_COLUMNS, "-webkit-columns") \
+    X(COLUMN_RULE, "column-rule") X(WEBKIT_COLUMN_RULE, "-webkit-column-rule")
 enum {
 #define X(id, s) GAL_SH_##id,
     GAL_SHORTHANDS(X)
@@ -357,6 +367,10 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-backdrop-filter", GAL_P_BACKDROP_FILTER}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
+    {"-webkit-column-count", GAL_P_COLUMN_COUNT}, {"-webkit-column-width", GAL_P_COLUMN_WIDTH},
+    {"-webkit-column-gap", GAL_P_COLUMN_GAP}, {"-webkit-column-fill", GAL_P_COLUMN_FILL},
+    {"-webkit-column-span", GAL_P_COLUMN_SPAN}, {"-webkit-column-rule-style", GAL_P_COLUMN_RULE_STYLE},
+    {"-webkit-column-rule-width", GAL_P_COLUMN_RULE_WIDTH}, {"-webkit-column-rule-color", GAL_P_COLUMN_RULE_COLOR},
 };
 
 // List-valued properties are a pointer and an int32_t count, adjacent in
@@ -2928,6 +2942,15 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
         out->num = (f32)v;
         break;
     }
+    case GAL_PT_COLCOUNT: {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (gal_vident_(k, "auto")) { out->kind = GAL_V_KW; out->kw = GAL_L_AUTO; p->i++; ok = 1; break; }
+        f64 v;
+        ok = gal_pnum_(p, 0, 1, &v) && v >= 1;
+        out->kind = GAL_V_NUM;
+        out->num = (f32)v;
+        break;
+    }
     case GAL_PT_ZINDEX: {
         gal_ctok const *k = gal_vpeek_(p);
         if (gal_vident_(k, "auto")) { out->kind = GAL_V_KW; out->kw = GAL_L_AUTO; p->i++; ok = 1; }
@@ -3120,6 +3143,9 @@ static i32 gal_shlong_(i32 sh, i32 *out)
         out[n++] = GAL_P_ANIMATION_NAME; out[n++] = GAL_P_ANIMATION_DURATION; out[n++] = GAL_P_ANIMATION_DELAY;
         out[n++] = GAL_P_ANIMATION_ITERATION_COUNT; out[n++] = GAL_P_ANIMATION_DIRECTION; out[n++] = GAL_P_ANIMATION_FILL_MODE;
         break;
+    case GAL_SH_COLUMNS: case GAL_SH_WEBKIT_COLUMNS: out[n++] = GAL_P_COLUMN_COUNT; out[n++] = GAL_P_COLUMN_WIDTH; break;
+    case GAL_SH_COLUMN_RULE: case GAL_SH_WEBKIT_COLUMN_RULE:
+        out[n++] = GAL_P_COLUMN_RULE_WIDTH; out[n++] = GAL_P_COLUMN_RULE_STYLE; out[n++] = GAL_P_COLUMN_RULE_COLOR; break;
     case GAL_SH_OUTLINE: out[n++] = GAL_P_OUTLINE_WIDTH; out[n++] = GAL_P_OUTLINE_STYLE; out[n++] = GAL_P_OUTLINE_COLOR; break;
     case GAL_SH_TEXT_DECORATION: out[n++] = GAL_P_TEXT_DECORATION_LINE; out[n++] = GAL_P_TEXT_DECORATION_STYLE;
                                  out[n++] = GAL_P_TEXT_DECORATION_COLOR; out[n++] = GAL_P_TEXT_DECORATION_THICKNESS; break;
@@ -3676,7 +3702,13 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         ok = 1;
         break;
     }
-    case GAL_SH_OUTLINE: {
+    case GAL_SH_COLUMNS: case GAL_SH_WEBKIT_COLUMNS:
+        // [column-count || column-width]: a lone auto is the count's
+        if (!gal_pany_(p, lh, 2, v, got)) break;
+        for (i32 q = 0; q < 2; q++) gal_dpush_(p->t, o, lh[q], imp, got[q] ? v[q] : gal_pinitial_(lh[q]));
+        ok = 1;
+        break;
+    case GAL_SH_OUTLINE: case GAL_SH_COLUMN_RULE: case GAL_SH_WEBKIT_COLUMN_RULE: {
         if (!gal_pany_(p, lh, 3, v, got)) break;
         for (i32 q = 0; q < 3; q++) gal_dpush_(p->t, o, lh[q], imp, got[q] ? v[q] : gal_pinitial_(lh[q]));
         ok = 1;
@@ -3921,7 +3953,88 @@ static i32 gal_wide_(gal_ctoks const *ts, i32 beg, i32 end)
 
 // Parse one declaration node into longhand declarations. Returns 0 when
 // it is invalid or unknown (nothing added).
+// Quirks mode: the hashless hex color quirk and the unitless length quirk
+// (quirks.spec.whatwg.org), for the properties listed there. 1: colors
+// only, 2: lengths, 3: both (shorthands mixing them).
+static gal_str gal_qz_(char const *z)
+{
+    iz n = 0;
+    while (z[n]) n++;
+    gal_str r = {z, n};
+    return r;
+}
+static i32 gal_quirkprop_(gal_str name)
+{
+    static char const *const col[] = {"color", "background-color", "border-color", "border-top-color",
+        "border-right-color", "border-bottom-color", "border-left-color"};
+    static char const *const both[] = {"background", "border", "border-top", "border-right", "border-bottom", "border-left"};
+    static char const *const len[] = {"background-position", "border-spacing", "border-width", "border-top-width",
+        "border-right-width", "border-bottom-width", "border-left-width", "bottom", "clip", "font-size", "height",
+        "left", "letter-spacing", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "max-height", "max-width", "min-height", "min-width", "padding", "padding-top", "padding-right",
+        "padding-bottom", "padding-left", "right", "text-indent", "top", "vertical-align", "width", "word-spacing"};
+    for (iz q = 0; q < (iz)(sizeof(col) / sizeof(col[0])); q++) if (gal_strieq_(name, gal_qz_(col[q]))) return 1;
+    for (iz q = 0; q < (iz)(sizeof(len) / sizeof(len[0])); q++) if (gal_strieq_(name, gal_qz_(len[q]))) return 2;
+    for (iz q = 0; q < (iz)(sizeof(both) / sizeof(both[0])); q++) if (gal_strieq_(name, gal_qz_(both[q]))) return 3;
+    return 0;
+}
+
+// The declaration's tokens [beg, end) with the quirks applied (top level
+// only): a number becomes px; 3 or 6 hex digits written without "#" (an
+// ident, a number or a dimension) become a hash. Null: nothing changed.
+static gal_ctoks *gal_quirktoks_(gal_t *t, gal_ctoks const *ts, i32 beg, i32 end, i32 kind)
+{
+    i32 n = end - beg;
+    gal_ctoks *q = NEW(t, 1, gal_ctoks);
+    q->src = ts->src;
+    q->n = n + 1;
+    q->t = NEW(t, n + 1, gal_ctok);
+    b32 changed = 0;
+    i32 depth = 0, close = -1;
+    for (i32 k = 0; k < n; k++) {
+        gal_ctok z = ts->t[beg + k];
+        b32 opener = z.type == GAL_T_FUNCTION || z.type == GAL_T_LPAREN || z.type == GAL_T_LBRACKET || z.type == GAL_T_LBRACE;
+        if (opener) z.match -= beg;
+        if (depth == 0 && !opener) {
+            gal_str raw = {ts->src.data + z.pos, z.len};
+            b32 hex = (raw.len == 3 || raw.len == 6);
+            for (iz i = 0; i < raw.len && hex; i++) hex = gal_ishex_((u8)raw.data[i]);
+            b32 num = z.type == GAL_T_NUMBER;
+            if ((kind & 1) && hex && (z.type == GAL_T_IDENT || z.type == GAL_T_DIMENSION || (num && kind == 1))) {
+                z.type = GAL_T_HASH;
+                z.flags = 0;
+                z.s = raw;
+                changed = 1;
+            } else if ((kind & 2) && num) {
+                z.type = GAL_T_DIMENSION;
+                z.s = S("px");
+                changed = 1;
+            }
+        }
+        if (opener && depth == 0) { depth = 1; close = z.match; }
+        else if (depth && k == close) depth = 0;
+        q->t[k] = z;
+    }
+    q->t[n].type = GAL_T_EOF;
+    q->t[n].pos = n ? q->t[n - 1].pos + q->t[n - 1].len : 0;
+    return changed ? q : 0;
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o);
 static b32 gal_parsedecl_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
+{
+    if (gal_parsedecl1_(t, cx, ts, c, o)) return 1;
+    if (!t->doc || t->doc->mode != GAL_QUIRKS) return 0;
+    i32 kind = gal_quirkprop_(c->name);
+    if (!kind) return 0;
+    gal_ctoks *q = gal_quirktoks_(t, ts, c->pre, c->pre + c->npre, kind);
+    if (!q) return 0;
+    gal_cssnode c2 = *c;
+    c2.pre = 0;
+    return gal_parsedecl1_(t, cx, q, &c2, o);
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
 {
     gal_str name = c->name;
     i32 beg = c->pre, end = c->pre + c->npre;

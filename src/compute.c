@@ -313,6 +313,8 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->object_position[0].kind = s->object_position[1].kind = GAL_L_LEN;
     s->object_position[0].haspct = s->object_position[1].haspct = 1;
     s->object_position[0].pct = s->object_position[1].pct = 50;
+    s->column_rule_width = 3;
+    s->column_width.kind = GAL_L_AUTO;
     s->transform_origin[0].kind = s->transform_origin[1].kind = GAL_L_LEN;
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
@@ -332,6 +334,7 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     // currentcolor initial values: a marker resolved after color is known
     for (i32 q = 0; q < 4; q++) s->border_color[q] = gal_curcolor_;
     s->outline_color = gal_curcolor_;
+    s->column_rule_color = gal_curcolor_;
     s->text_decoration_color = gal_curcolor_;
 }
 
@@ -652,6 +655,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
     }
     case GAL_PT_NUM: *(f32 *)f = v->num; break;
     case GAL_PT_INT: case GAL_PT_CLAMP: *(i32 *)f = (i32)v->num; break;
+    case GAL_PT_COLCOUNT: *(i32 *)f = v->kind == GAL_V_KW ? 0 : (i32)v->num; break;
     case GAL_PT_ZINDEX:
         if (v->kind == GAL_V_KW) { s->z_auto = 1; s->z_index = 0; }
         else { s->z_auto = 0; s->z_index = (i32)v->num; }
@@ -1092,6 +1096,9 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
     if (gal_iscurcolor_(s->text_decoration_color)) s->text_decoration_color = s->color;
     if (s->outline_style == GAL_BORDERSTYLE_NONE || s->outline_style == GAL_BORDERSTYLE_HIDDEN) s->outline_width = 0;
     else s->outline_width = gal_snapborder_(s->outline_width, c->m->dpr);
+    if (gal_iscurcolor_(s->column_rule_color)) s->column_rule_color = s->color;
+    if (s->column_rule_style == GAL_BORDERSTYLE_NONE || s->column_rule_style == GAL_BORDERSTYLE_HIDDEN) s->column_rule_width = 0;
+    else s->column_rule_width = gal_snapborder_(s->column_rule_width, c->m->dpr);
     // borders: none and hidden have zero width
     for (i32 q = 0; q < 4; q++) {
         if (s->border_style[q] == GAL_BORDERSTYLE_NONE || s->border_style[q] == GAL_BORDERSTYLE_HIDDEN) s->border_width[q] = 0;
