@@ -1,0 +1,20 @@
+<!doctype html>
+<title>transform/basic: transforms as drawn</title>
+<link rel=stylesheet href=../ahem.css>
+<style>div{width:100px;height:50px;margin:10px}
+#a{transform:translate(20px,10px)}
+#b{transform:translate(-50%,50%) scale(2)}
+#c{transform:rotate(90deg);transform-origin:0 0}
+#d{transform:scale(.5);transform-origin:left top}
+#e{translate:10% 4px;rotate:180deg;scale:1.5}
+#f{transform:skewX(45deg)}
+#g{transform:matrix(1,0,0,2,5,5)}
+#h{position:relative;transform:rotate(45deg)}
+#h span{display:inline-block;width:20px;height:20px}
+#i{transform:perspective(100px) translateZ(0) translateX(5px)}
+#j{transform:translate(10px) translateY(1em)}
+#k{transform:translate(10px)}#k #k2{transform:scale(2);width:20px;height:20px;margin:0}
+#l{transform:rotate(45deg);transform-box:content-box;padding:20px;transform-origin:0 0}
+</style>
+<div id=a>a</div><div id=b>b</div><div id=c>c</div><div id=d>d</div><div id=e>e</div><div id=f>f</div>
+<div id=g>g</div><div id=h><span></span>x</div><div id=i>i</div><div id=j>j</div><div id=k><div id=k2></div></div><div id=l>l</div>

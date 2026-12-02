@@ -26,7 +26,9 @@ Progress:
       replaced elements, lists and generated content.
 - [x] Painting values as data for renderers (backgrounds, gradients,
       shadows, outlines, decorations, radii, cursor).
-- [x] Out of scope for 1.0, stated in README and GUIDE: transforms,
+- [x] Transforms (2D, 3D flattened): computed values, containing blocks
+      for absolute and fixed boxes, `gal_box_transform`, hit testing.
+- [x] Out of scope for 1.0, stated in README and GUIDE:
       multi-column layout, vertical writing modes, bidi reordering,
       @container/@scope, sticky positioning (laid out as at scroll 0).
 - [x] No stubs, TODOs or demo-only paths in shipped code.
@@ -128,7 +130,6 @@ outside the 1.0 scope:
   for `<pre>` and `<code>` (Ahem metrics cannot match it).
 - `generated/list-inside`: the disc bullet is a glyph Ahem lacks; Chromium
   falls back to another font.
-- `position/abs-transform-cb`: transforms are out of scope.
 - WPT grid: 11 pages use baseline alignment or position: sticky inside
   grids; others use writing modes (vertical-lr/rl, out of scope) or
   Chromium's default serif font on the line around inline grids (1px
@@ -195,7 +196,7 @@ so far.
 
 - Sticky positioning is laid out as at scroll 0, as relative with no
   offset (documented).
-- Transforms, multi-column layout, writing modes other than
+- Multi-column layout, writing modes other than
   horizontal-tb, and bidi reordering are not implemented. Logical
   properties map to physical ones for horizontal-tb ltr.
 - @container, @scope and @starting-style rules never apply.

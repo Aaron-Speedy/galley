@@ -23,7 +23,12 @@ The first release. Everything below is new.
 - The cascade: origins, `!important`, cascade layers, `revert`, style
   attributes, presentational hints, CSS Nesting, `@media` (levels 3 and
   4, ranges), `@supports`, `@import`, `<link>`, `@property`,
-  `@font-face` (reported to the host to load).
+  `@font-face` (reported to the host to load). `url()` values come back
+  resolved against their sheet's URL.
+- Transforms: `transform` (every 2D and 3D function), `transform-origin`,
+  `transform-box`, `translate`, `rotate`, `scale`. A transformed box
+  contains absolute and fixed descendants; `gal_box_transform` gives its
+  matrix (3D flattened) and `gal_hit` hits through transforms.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

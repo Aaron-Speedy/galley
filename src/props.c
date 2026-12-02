@@ -10,7 +10,7 @@
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -65,6 +65,11 @@ enum {
     GAL_PT_KWLIST,      // a comma list of keywords of set arg
     GAL_PT_SHADOW,      // arg 1: box-shadow (inset, spread), 0: text-shadow
     GAL_PT_DECOLINE,
+    GAL_PT_TRANSFORM,   // a list of gal_stfn
+    GAL_PT_TORIGIN,     // 3 gal_sval: x, y, z
+    GAL_PT_TRANSLATE,   // 3 gal_sval, or none
+    GAL_PT_ROTATE,      // 4 numbers (axis, deg), or none
+    GAL_PT_SCALE,       // 3 numbers, or none
 };
 
 // Flags of GAL_PT_LP.
@@ -126,6 +131,12 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(ASPECT_RATIO, "aspect-ratio", 0, ASPECT, 0, aspect_ratio, aspect_auto) \
     X(Z_INDEX, "z-index", 0, ZINDEX, 0, z_index, z_auto) \
     X(OPACITY, "opacity", 0, OPACITY, 0, opacity, opacity) \
+    X(TRANSFORM, "transform", 0, TRANSFORM, 0, transform, ntransform) \
+    X(TRANSFORM_ORIGIN, "transform-origin", 0, TORIGIN, 0, transform_origin, transform_origin_z) \
+    X(TRANSFORM_BOX, "transform-box", 0, KW, GAL_KS_TRANSFORMBOX, transform_box, transform_box) \
+    X(TRANSLATE, "translate", 0, TRANSLATE, 0, translate, translate_z) \
+    X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
+    X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
     X(BACKGROUND_COLOR, "background-color", 0, COLOR, 0, background_color, background_color) \
     X(BORDER_TOP_LEFT_RADIUS, "border-top-left-radius", 0, RADIUS, 0, border_radius[0], border_radius[0]) \
     X(BORDER_TOP_RIGHT_RADIUS, "border-top-right-radius", 0, RADIUS, 0, border_radius[1], border_radius[1]) \
@@ -1764,6 +1775,263 @@ static b32 gal_pcursor_(gal_vp *p, gal_sval *out)
     }
 }
 
+
+// ---- transforms ----
+
+// A transform function as parsed: lengths are kept for computing (em,
+// percentages), everything else is numbers (angles in degrees).
+enum { GAL_TFP_MATRIX, GAL_TFP_MATRIX3D, GAL_TFP_TRANSLATE, GAL_TFP_SCALE, GAL_TFP_ROTATE, GAL_TFP_ROTATE3D,
+       GAL_TFP_SKEW, GAL_TFP_PERSPECTIVE };
+typedef struct { u8 fn; gal_sval l[3]; f32 n[16]; } gal_stfn;
+
+// An angle in degrees (a unitless 0 when zerook).
+static b32 gal_pangle_(gal_vp *p, b32 zerook, f64 *deg)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k) return 0;
+    if (k->type == GAL_T_DIMENSION) {
+        i32 u = gal_unitfind2_(p->cx, k->s);
+        if (u < 0 || u >= GAL_U_COUNT || gal_units_[u].type != GAL_TY_ANGLE) return 0;
+        *deg = gal_tocanon_(k->num, u, 0);
+        p->i++;
+        return 1;
+    }
+    if (k->type == GAL_T_NUMBER && k->num == 0 && zerook) { *deg = 0; p->i++; return 1; }
+    if (k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+        gal_calc *c = gal_calcparse_(p, GAL_TY_ANGLE, -1);
+        if (!c) return 0;
+        *deg = gal_calceval_(c, 0, 0);
+        return 1;
+    }
+    return 0;
+}
+
+// A comma between arguments (when not the first).
+static b32 gal_pcomma_(gal_vp *p, i32 i)
+{
+    if (!i) return 1;
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_COMMA) return 0;
+    p->i++;
+    return 1;
+}
+
+// A number or a percentage (scale), as a number.
+static b32 gal_pnumpct_(gal_vp *p, f64 *v)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (k && k->type == GAL_T_PERCENTAGE) { *v = k->num / 100; p->i++; return 1; }
+    return gal_pnum_(p, 0, 0, v);
+}
+
+static b32 gal_ptfn_(gal_vp *p, gal_stfn *f)
+{
+    gal_ctok const *k = gal_vpeek_(p);
+    if (!k || k->type != GAL_T_FUNCTION) return 0;
+    gal_zero_(f, (iz)sizeof(*f));
+    gal_str nm = k->s;
+    i32 close = k->match, end = p->end;
+    p->i++;
+    p->end = close;
+    b32 ok = 1;
+    f64 v[16];
+    i32 n = 0;
+#define NM_(z) gal_strieq_(nm, S(z))
+    if (NM_("matrix") || NM_("matrix3d")) {
+        i32 want = NM_("matrix") ? 6 : 16;
+        for (; n < want && ok; n++) ok = gal_pcomma_(p, n) && gal_pnum_(p, 0, 0, &v[n]);
+        f->fn = want == 6 ? GAL_TFP_MATRIX : GAL_TFP_MATRIX3D;
+        for (i32 q = 0; q < n; q++) f->n[q] = (f32)v[q];
+    } else if (NM_("translate") || NM_("translatex") || NM_("translatey") || NM_("translatez") || NM_("translate3d")) {
+        f->fn = GAL_TFP_TRANSLATE;
+        for (i32 q = 0; q < 3; q++) { f->l[q].kind = GAL_V_LEN; f->l[q].unit = GAL_U_PX; }
+        if (NM_("translatez")) ok = gal_plp_(p, GAL_F_NOPCT, &f->l[2]);
+        else if (NM_("translatey")) ok = gal_plp_(p, 0, &f->l[1]);
+        else {
+            ok = gal_plp_(p, 0, &f->l[0]);
+            if (ok && NM_("translate3d")) ok = gal_pcomma_(p, 1) && gal_plp_(p, 0, &f->l[1]) && gal_pcomma_(p, 1) && gal_plp_(p, GAL_F_NOPCT, &f->l[2]);
+            else if (ok && NM_("translate") && gal_vpeek_(p)) ok = gal_pcomma_(p, 1) && gal_plp_(p, 0, &f->l[1]);
+        }
+    } else if (NM_("scale") || NM_("scalex") || NM_("scaley") || NM_("scalez") || NM_("scale3d")) {
+        f->fn = GAL_TFP_SCALE;
+        f->n[0] = f->n[1] = f->n[2] = 1;
+        if (NM_("scale3d")) { for (; n < 3 && ok; n++) ok = gal_pcomma_(p, n) && gal_pnumpct_(p, &v[n]); if (ok) for (i32 q = 0; q < 3; q++) f->n[q] = (f32)v[q]; }
+        else if (NM_("scale")) {
+            ok = gal_pnumpct_(p, &v[0]);
+            v[1] = v[0];
+            if (ok && gal_vpeek_(p)) ok = gal_pcomma_(p, 1) && gal_pnumpct_(p, &v[1]);
+            f->n[0] = (f32)v[0]; f->n[1] = (f32)v[1];
+        } else {
+            ok = gal_pnumpct_(p, &v[0]);
+            f->n[NM_("scalex") ? 0 : NM_("scaley") ? 1 : 2] = (f32)v[0];
+        }
+    } else if (NM_("rotate") || NM_("rotatez") || NM_("rotatex") || NM_("rotatey")) {
+        f->fn = GAL_TFP_ROTATE3D;
+        ok = gal_pangle_(p, 1, &v[0]);
+        f->n[NM_("rotatex") ? 0 : NM_("rotatey") ? 1 : 2] = 1;
+        f->n[3] = (f32)v[0];
+    } else if (NM_("rotate3d")) {
+        f->fn = GAL_TFP_ROTATE3D;
+        for (; n < 3 && ok; n++) ok = gal_pcomma_(p, n) && gal_pnum_(p, 0, 0, &v[n]);
+        ok = ok && gal_pcomma_(p, 1) && gal_pangle_(p, 1, &v[3]);
+        if (ok) for (i32 q = 0; q < 4; q++) f->n[q] = (f32)v[q];
+    } else if (NM_("skew") || NM_("skewx") || NM_("skewy")) {
+        f->fn = GAL_TFP_SKEW;
+        ok = gal_pangle_(p, 1, &v[0]);
+        v[1] = 0;
+        if (ok && NM_("skew") && gal_vpeek_(p)) ok = gal_pcomma_(p, 1) && gal_pangle_(p, 1, &v[1]);
+        if (NM_("skewy")) { v[1] = v[0]; v[0] = 0; }
+        f->n[0] = (f32)v[0]; f->n[1] = (f32)v[1];
+    } else if (NM_("perspective")) {
+        f->fn = GAL_TFP_PERSPECTIVE;
+        gal_ctok const *a = gal_vpeek_(p);
+        if (gal_vident_(a, "none")) { p->i++; f->l[0].kind = GAL_V_KW; }
+        else ok = gal_plp_(p, GAL_F_NOPCT | GAL_F_NONNEG, &f->l[0]);
+    } else ok = 0;
+#undef NM_
+    ok = ok && gal_vdone_(p);
+    p->end = end;
+    p->i = close + 1;
+    return ok;
+}
+
+// transform: none | <transform-function>+
+static b32 gal_ptransform_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_stfn *v = 0;
+    i32 n = 0, cap = 0;
+    while (gal_vpeek_(p)) {
+        if (n >= 256) return 0;   // a sanity bound
+        gal_stfn f;
+        if (!gal_ptfn_(p, &f)) return 0;
+        *PUSH(p->t, v, n, cap) = f;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
+// transform-origin: a position (one or two values, keywords or
+// lengths) and an optional z length.
+static b32 gal_ptorigin_(gal_vp *p, gal_sval *out)
+{
+    gal_sval *v = NEW(p->t, 3, gal_sval);
+    for (i32 q = 0; q < 3; q++) { v[q].kind = GAL_V_LEN; v[q].unit = GAL_U_PCT; v[q].num = 50; }
+    v[2].unit = GAL_U_PX; v[2].num = 0;
+    // keywords and lengths, x then y, or y keyword first
+    i32 nv = 0;
+    b32 sawx = 0, sawy = 0;
+    gal_sval xy[2];
+    i32 axis[2] = {-1, -1};
+    while (nv < 2) {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (!k) break;
+        gal_sval s;
+        gal_zero_(&s, (iz)sizeof(s));
+        s.kind = GAL_V_LEN;
+        s.unit = GAL_U_PCT;
+        i32 ax = -1;   // 0 x only, 1 y only, 2 either
+        if (gal_vident_(k, "left")) { s.num = 0; ax = 0; }
+        else if (gal_vident_(k, "right")) { s.num = 100; ax = 0; }
+        else if (gal_vident_(k, "top")) { s.num = 0; ax = 1; }
+        else if (gal_vident_(k, "bottom")) { s.num = 100; ax = 1; }
+        else if (gal_vident_(k, "center")) { s.num = 50; ax = 2; }
+        if (ax >= 0) p->i++;
+        else if (gal_plp_(p, 0, &s)) ax = 3;   // a length: by position
+        else break;
+        xy[nv] = s;
+        axis[nv] = ax;
+        nv++;
+    }
+    if (!nv) return 0;
+    if (nv == 1) {
+        if (axis[0] == 1) { v[1] = xy[0]; sawy = 1; }
+        else { v[0] = xy[0]; sawx = 1; }
+    } else {
+        b32 swap = axis[0] == 1 || axis[1] == 0;
+        if (swap && (axis[0] == 3 || axis[1] == 3 || axis[0] == 0 || axis[1] == 1)) return 0;   // "10px top", "left right"
+        if (!swap && (axis[0] == 1 || axis[1] == 0)) return 0;
+        v[0] = swap ? xy[1] : xy[0];
+        v[1] = swap ? xy[0] : xy[1];
+        sawx = sawy = 1;
+        gal_sval z;
+        if (gal_vpeek_(p) && gal_plp_(p, GAL_F_NOPCT, &z)) v[2] = z;
+    }
+    (void)sawx; (void)sawy;
+    gal_zero_(out, (iz)sizeof(*out));
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// translate: none | <lp> [<lp> <length>?]?
+static b32 gal_ptranslate_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    if (gal_vident_(gal_vpeek_(p), "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sval *v = NEW(p->t, 3, gal_sval);
+    for (i32 q = 0; q < 3; q++) { v[q].kind = GAL_V_LEN; v[q].unit = GAL_U_PX; }
+    if (!gal_plp_(p, 0, &v[0])) return 0;
+    if (gal_vpeek_(p) && !gal_plp_(p, 0, &v[1])) return 0;
+    if (gal_vpeek_(p) && !gal_plp_(p, GAL_F_NOPCT, &v[2])) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// rotate: none | <angle> | [x | y | z | <number>{3}] && <angle>
+static b32 gal_protate_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    if (gal_vident_(gal_vpeek_(p), "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    f32 *v = NEW(p->t, 4, f32);
+    v[2] = 1;
+    f64 a = 0, n3[3];
+    b32 hasa = 0, hasaxis = 0;
+    for (i32 round = 0; round < 2; round++) {
+        gal_ctok const *k = gal_vpeek_(p);
+        if (!k) break;
+        if (!hasa && gal_pangle_(p, 0, &a)) { hasa = 1; continue; }
+        if (hasaxis) return 0;
+        if (gal_vident_(k, "x")) { v[0] = 1; v[1] = v[2] = 0; p->i++; }
+        else if (gal_vident_(k, "y")) { v[1] = 1; v[0] = v[2] = 0; p->i++; }
+        else if (gal_vident_(k, "z")) { p->i++; }
+        else {
+            for (i32 q = 0; q < 3; q++) if (!gal_pnum_(p, 0, 0, &n3[q])) return 0;
+            for (i32 q = 0; q < 3; q++) v[q] = (f32)n3[q];
+        }
+        hasaxis = 1;
+    }
+    if (!hasa) return 0;
+    v[3] = (f32)a;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
+// scale: none | [<number> | <percentage>]{1,3}
+static b32 gal_pscale_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    if (gal_vident_(gal_vpeek_(p), "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    f32 *v = NEW(p->t, 3, f32);
+    f64 a[3];
+    i32 n = 0;
+    while (n < 3 && gal_vpeek_(p) && gal_pnumpct_(p, &a[n])) n++;
+    if (!n) return 0;
+    v[0] = (f32)a[0];
+    v[1] = (f32)(n > 1 ? a[1] : a[0]);
+    v[2] = (f32)(n > 2 ? a[2] : 1);
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    return 1;
+}
+
 // Parse a longhand's value from the parser's tokens; 1 if it is valid
 // and uses all of them.
 static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
@@ -1860,6 +2128,11 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
         break;
     }
     case GAL_PT_DECOLINE: ok = gal_pdecoline_(p, out); break;
+    case GAL_PT_TRANSFORM: ok = gal_ptransform_(p, out); break;
+    case GAL_PT_TORIGIN: ok = gal_ptorigin_(p, out); break;
+    case GAL_PT_TRANSLATE: ok = gal_ptranslate_(p, out); break;
+    case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
+    case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
     }
     return ok && gal_vdone_(p);
 }
