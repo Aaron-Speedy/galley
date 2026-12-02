@@ -202,7 +202,8 @@ typedef struct {
     // them: the font's average character width (OS/2 xAvgCharWidth; 0:
     // use zero) and its widest character (single-line fields add
     // maxchar - avgchar, as Chromium does for fonts with a valid average;
-    // 0: add nothing)
+    // 0: add nothing). Chromium rounds both to whole px (maxchar from the
+    // font's bounding box, xMax - xMin); hosts matching it should too.
     float avgchar, maxchar;
 } gal_metrics;
 
