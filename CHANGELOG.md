@@ -87,6 +87,13 @@ The first release. Everything below is new.
   boxes span them); relative, absolute and fixed positioning; flexbox;
   grid; tables (automatic and fixed layout, collapsing borders);
   replaced elements; list markers, counters and generated content.
+- Multi-column layout (css-multicol-1): `column-count`, `column-width`,
+  `columns`, `column-gap` (normal is 1em), `column-fill`, `column-span:
+  all`, `column-rule` and its longhands (and `-webkit-` names). Content
+  is balanced across columns (or fills them to a definite height), cut
+  between lines and blocks with orphans and widows of 2; a block that
+  spans columns keeps its first fragment as its box. Column rules are in
+  `doc->colrules` (`gal_colrule`).
 - Form controls sized as Chromium sizes them (text fields from the
   font's average character width, buttons and selects from their text),
   with their text baselines.

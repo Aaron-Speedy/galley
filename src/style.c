@@ -3238,6 +3238,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
+    case GAL_PT_COLCOUNT: if (!s->column_count) gal_outz_(o, "auto"); else gal_outnum_(o, s->column_count); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
     case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_PAINT: {
@@ -3364,6 +3365,7 @@ ptrdiff_t gal_dump_style(gal_doc *d, int32_t node, int32_t all, char *buf, ptrdi
     gal_cstyle init = st->init;
     for (i32 q = 0; q < 4; q++) init.border_width[q] = 0;
     init.outline_width = 0;
+    init.column_rule_width = 0;
     for (i32 p = 0; p < GAL_P_COUNT; p++) {
         gal_propdef const *pd = &gal_props_[p];
         if (pd->type != GAL_PT_COLOR || pd->size != (u16)sizeof(gal_color)) continue;

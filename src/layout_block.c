@@ -1221,6 +1221,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
 
 // ---- block layout ----
 
+static b32 gal_ismulticol_(gal_L *L, i32 b);
 static b32 gal_isbfc_(gal_L *L, i32 b)
 {
     gal_box *x = &L->B[b];
@@ -1234,6 +1235,8 @@ static b32 gal_isbfc_(gal_L *L, i32 b)
         s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE) return 1;
     i32 p = x->parent;
     if (p >= 0 && (L->B[p].kind == GAL_BOX_FLEX || L->B[p].kind == GAL_BOX_GRID)) return 1;
+    // multicol containers and their spanners
+    if (gal_ismulticol_(L, b) || (s->column_span == GAL_COLUMNSPAN_ALL && p >= 0 && gal_ismulticol_(L, p))) return 1;
     if (s->overflow_x == GAL_OVERFLOW_CLIP || s->overflow_y == GAL_OVERFLOW_CLIP) return 0;
     return 0;
 }
@@ -1557,6 +1560,7 @@ static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_tableintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
 static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+static void gal_mcintrinsic_(gal_L *L, i32 b, f32 *mn, f32 *mx);
 
 // The min-content and max-content border-box widths of a box. Memoized;
 // recursion is bounded by the tree depth.
@@ -1615,6 +1619,7 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
             }
         }
     }
+    if (gal_ismulticol_(L, b)) gal_mcintrinsic_(L, b, &mn, &mx);
     X->cminc = mn + pb;
     X->cmaxc = mx + pb;
     // a definite width is the intrinsic size

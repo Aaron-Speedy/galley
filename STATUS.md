@@ -66,7 +66,7 @@ explained.
       end state, `@font-face`, image source selection
       (`gal_image_source`).
 - [x] Out of scope for 1.0, stated in README and GUIDE:
-      multi-column layout, vertical writing modes, bidi reordering,
+      vertical writing modes, bidi reordering,
       @container/@scope, sticky positioning (laid out as at scroll 0).
 - [x] No stubs, TODOs or demo-only paths in shipped code.
 
@@ -239,8 +239,12 @@ so far.
 
 - Sticky positioning is laid out as at scroll 0, as relative with no
   offset (documented).
-- Multi-column layout, writing modes other than
-  horizontal-tb, and bidi reordering are not implemented. Logical
+- Writing modes other than horizontal-tb, and bidi reordering, are not
+  implemented.
+- Multi-column layout cuts content between lines and boxes only; a
+  block that spans columns is one box (its first fragment), with no
+  per-fragment rectangles. No nested fragmentation (a multicol inside a
+  column moves whole), no `break-*` properties. Logical
   properties map to physical ones for horizontal-tb ltr.
 - @container, @scope and @starting-style rules never apply.
 - text-transform maps ASCII and Latin-1 only.
