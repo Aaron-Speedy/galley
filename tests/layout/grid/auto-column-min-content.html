@@ -1,0 +1,11 @@
+<!doctype html>
+<title>grid/auto-column-min-content: min-width:min-content counts in a track's contribution</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.p{display:grid;gap:24px;grid-template-columns:minmax(0,1200px) auto;width:800px}
+#ad{margin:0 16px 0 0;padding:0;border:0;float:left;box-sizing:border-box;width:160px;min-width:min-content}
+.d{min-width:300px;height:60px}.f{display:flex;width:700px}.f>div:first-child{flex:1}
+.k{width:160px;min-width:min-content}.w{width:300px;height:10px}</style>
+<!-- timeanddate.com: the ad column holds a float with width:160px; min-width:min-content -->
+<div class=p><div>main</div><aside><fieldset id=ad><div class=d></div></fieldset></aside></div>
+<div class=f><div>x</div><div><div class=k><div class=w></div></div></div></div>
+<div style="width:500px"><div style="float:left"><div class=k><div class=w></div></div></div></div>

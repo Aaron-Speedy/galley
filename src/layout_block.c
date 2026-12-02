@@ -1710,6 +1710,16 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         if (mx < v) mx = v;
         if (mn < v) mn = v;
     }
+    // content keywords in min-width and max-width: the content's sizes
+    // (a width:160px; min-width:min-content box contributes its content)
+    for (i32 k = 0; k < 2; k++) {
+        gal_len const *l = k ? nw : mw;
+        if (l->kind != GAL_L_MIN_CONTENT && l->kind != GAL_L_MAX_CONTENT && l->kind != GAL_L_FIT_CONTENT) continue;
+        f32 vn = l->kind == GAL_L_MAX_CONTENT ? X->cmaxc : X->cminc;
+        f32 vx = l->kind == GAL_L_MIN_CONTENT ? X->cminc : X->cmaxc;
+        if (k) { if (mn < vn) mn = vn; if (mx < vx) mx = vx; }
+        else { if (mn > vn) mn = vn; if (mx > vx) mx = vx; }
+    }
     if (mx < mn) mx = mn;
     X->minc = mn;
     X->maxc = mx;
