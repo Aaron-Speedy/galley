@@ -25,6 +25,7 @@
 #include <fontconfig/fontconfig.h>
 #include <hb.h>
 #include <hb-ot.h>
+#include <hb-ft.h>
 
 typedef struct {
     char    *path;
@@ -39,16 +40,31 @@ typedef struct {
     char     name[96];
 } gb_face;
 
+#define GB_SETFACES 16
 typedef struct {
-    int32_t faces[8]; int nfaces;
+    int32_t faces[GB_SETFACES]; int nfaces;
+    // a web face's unicode-range (lo, hi pairs), or none: every code point
+    uint32_t const *rng[GB_SETFACES]; int nrng[GB_SETFACES];
     int     weight, italic;
     float   stretch;
 } gb_fontset;
+
+// An @font-face the pages declared: the font file is fetched when a
+// request first names its family, and kept for the process.
+typedef struct {
+    char    *family, *url;
+    int      wlo, whi, style;   // weight range; 0 normal, 1 italic, 2 oblique
+    uint32_t *range; int nrange;
+    int      state;             // 0 not loaded, 1 loaded, -1 failed
+    char    *data; ptrdiff_t len;
+} gb_webface;
 
 static pthread_mutex_t F_lock = PTHREAD_MUTEX_INITIALIZER;
 static FT_Library F_ft;
 static gb_face   *F_faces;  static int F_nfaces, F_capfaces;
 static gb_fontset *F_sets;  static int F_nsets, F_capsets;
+static gb_webface *F_web;   static int F_nweb, F_capweb;
+static pthread_mutex_t F_webload = PTHREAD_MUTEX_INITIALIZER;   // one web font fetch at a time
 
 void font_lock(void)   { pthread_mutex_lock(&F_lock); }
 void font_unlock(void) { pthread_mutex_unlock(&F_lock); }
@@ -103,13 +119,17 @@ static gb_map F_widths;     // text measurements
 
 static int fc_css_weight(int fcw) { return (int)FcWeightToOpenType(fcw); }
 
-static int32_t face_open(char const *path, int index, int weight, int wanted, int italic, int slanted)
+// A face from a file (path), or from a loaded web font (web >= 0, whose
+// bytes FreeType reads, WOFF and WOFF2 included; HarfBuzz then reads the
+// tables through FreeType).
+static int32_t face_open_(char const *path, int web, int index, int weight, int wanted, int italic, int slanted)
 {
     // Variable weight: when the face has a wght axis, set it to the request.
     int boldify = 0, slant = italic && !slanted, wvar = 0;
     FT_Face ft;
     // check variation support before keying the face
-    if (FT_New_Face(F_ft, path, index, &ft)) return -1;
+    if (web >= 0 ? FT_New_Memory_Face(F_ft, (FT_Byte const *)F_web[web].data, (FT_Long)F_web[web].len, index, &ft)
+                 : FT_New_Face(F_ft, path, index, &ft)) return -1;
     FT_MM_Var *mm = 0;
     if ((ft->face_flags & FT_FACE_FLAG_MULTIPLE_MASTERS) && !FT_Get_MM_Var(ft, &mm)) {
         for (FT_UInt a = 0; a < mm->num_axis; a++)
@@ -120,6 +140,7 @@ static int32_t face_open(char const *path, int index, int weight, int wanted, in
             }
     }
     if (!wvar && wanted >= 600 && weight < 600) boldify = 1;
+    if (web >= 0) path = F_web[web].url;
     uint64_t key = gb_hash(path, (ptrdiff_t)strlen(path), (uint64_t)index * 1000003u + (uint64_t)boldify * 7 + (uint64_t)slant * 13 + (uint64_t)wvar * 31);
     int64_t s = map_find(&F_facemap, key);
     if (s >= 0) { if (mm) FT_Done_MM_Var(F_ft, mm); FT_Done_Face(ft); return F_facemap.vals[s]; }
@@ -136,10 +157,14 @@ static int32_t face_open(char const *path, int index, int weight, int wanted, in
     f->slant = slant;
     f->wvar = wvar;
     f->ft = ft;
-    hb_blob_t *blob = hb_blob_create_from_file_or_fail(path);
-    if (!blob) { FT_Done_Face(ft); if (mm) FT_Done_MM_Var(F_ft, mm); return -1; }
-    hb_face_t *hf = hb_face_create(blob, (unsigned)(index & 0xffff));
-    hb_blob_destroy(blob);
+    hb_face_t *hf;
+    if (web >= 0) hf = hb_ft_face_create_referenced(ft);
+    else {
+        hb_blob_t *blob = hb_blob_create_from_file_or_fail(path);
+        if (!blob) { FT_Done_Face(ft); if (mm) FT_Done_MM_Var(F_ft, mm); return -1; }
+        hf = hb_face_create(blob, (unsigned)(index & 0xffff));
+        hb_blob_destroy(blob);
+    }
     f->hb = hb_font_create(hf);
     f->upem = (float)hb_face_get_upem(hf);
     hb_face_destroy(hf);
@@ -182,6 +207,11 @@ static int32_t face_open(char const *path, int index, int weight, int wanted, in
     int32_t id = F_nfaces++;
     map_set(&F_facemap, key, id);
     return id;
+}
+
+static int32_t face_open(char const *path, int index, int weight, int wanted, int italic, int slanted)
+{
+    return face_open_(path, -1, index, weight, wanted, italic, slanted);
 }
 
 // Match one family through fontconfig. Returns a face, or -1 when the
@@ -258,18 +288,175 @@ void font_init(void)
     FT_Init_FreeType(&F_ft);
 }
 
+// ------------------------------------------------------------ web fonts
+
+int32_t font_web_add(gal_fontface const *ff, char const *url)
+{
+    char fam[256];
+    snprintf(fam, sizeof fam, "%.*s", (int)ff->family.len, ff->family.data);
+    int style = ff->style == GAL_FONTSTYLE_ITALIC ? 1 : ff->style == GAL_FONTSTYLE_OBLIQUE ? 2 : 0;
+    int wlo = ff->weight[0] ? ff->weight[0] : 1, whi = ff->weight[1] ? ff->weight[1] : 1000;
+    font_lock();
+    for (int i = 0; i < F_nweb; i++) {
+        gb_webface *w = &F_web[i];
+        if (!strcasecmp(w->family, fam) && !strcmp(w->url, url) && w->wlo == wlo && w->whi == whi &&
+            w->style == style && w->nrange == ff->nrange &&
+            (!ff->nrange || !memcmp(w->range, ff->range, (size_t)ff->nrange * 2 * sizeof *ff->range))) {
+            font_unlock();
+            return i;
+        }
+    }
+    if (F_nweb == F_capweb) {
+        F_capweb = F_capweb ? 2 * F_capweb : 32;
+        F_web = realloc(F_web, (size_t)F_capweb * sizeof *F_web);
+    }
+    gb_webface *w = &F_web[F_nweb];
+    memset(w, 0, sizeof *w);
+    w->family = gb_strdup(fam);
+    w->url = gb_strdup(url);
+    w->wlo = wlo; w->whi = whi; w->style = style;
+    if (ff->nrange) {
+        w->range = malloc((size_t)ff->nrange * 2 * sizeof *w->range);
+        memcpy(w->range, ff->range, (size_t)ff->nrange * 2 * sizeof *w->range);
+        w->nrange = ff->nrange;
+    }
+    int32_t id = F_nweb++;
+    font_unlock();
+    return id;
+}
+
+// Fetch the faces of a family the page declared that are not loaded yet,
+// in parallel. Not under the font lock: other threads go on measuring.
+static void web_load(gal_str fam, int32_t const *web, int nweb, int canfetch)
+{
+    if (!canfetch) return;
+    pthread_mutex_lock(&F_webload);
+    char const *urls[64]; int n = 0;
+    font_lock();
+    for (int i = 0; i < nweb && n < 64; i++) {
+        gb_webface *w = &F_web[web[i]];
+        if (w->state || (ptrdiff_t)strlen(w->family) != fam.len || strncasecmp(w->family, fam.data, (size_t)fam.len)) continue;
+        int dup = 0;
+        for (int k = 0; k < n; k++) dup |= !strcmp(urls[k], w->url);
+        if (!dup) urls[n++] = w->url;
+    }
+    font_unlock();
+    if (n) {
+        gb_fetch *out = gb_xalloc((ptrdiff_t)n * (ptrdiff_t)sizeof *out);
+        net_get_many(urls, n, out, 32 << 20);
+        font_lock();
+        for (int k = 0; k < n; k++) {
+            int ok = out[k].status >= 200 && out[k].status < 300 && out[k].body.len > 12;
+            // every entry with this URL shares the bytes
+            for (int i = 0; i < F_nweb; i++) {
+                gb_webface *w = &F_web[i];
+                if (w->state || strcmp(w->url, urls[k])) continue;
+                if (ok) {
+                    FT_Face t;
+                    ok = !FT_New_Memory_Face(F_ft, (FT_Byte const *)out[k].body.data, (FT_Long)out[k].body.len, 0, &t);
+                    if (ok) FT_Done_Face(t);
+                }
+                if (ok) {
+                    w->data = malloc((size_t)out[k].body.len);
+                    memcpy(w->data, out[k].body.data, (size_t)out[k].body.len);
+                    w->len = out[k].body.len;
+                }
+                w->state = ok ? 1 : -1;
+            }
+            net_free(&out[k]);
+        }
+        font_unlock();
+        free(out);
+    }
+    pthread_mutex_unlock(&F_webload);
+}
+
+// How well a declared weight range serves a wanted weight (CSS Fonts 4
+// font matching): lower is better.
+static int weight_cost(int lo, int hi, int want)
+{
+    if (want >= lo && want <= hi) return 0;
+    int d = want < lo ? lo - want : want - hi;
+    int up = want < lo;   // the face is heavier
+    if (want >= 400 && want <= 500) {
+        if (up && lo <= 500) return d;              // up to 500 first
+        if (!up) return 1000 + d;                   // then lighter
+        return 2000 + d;                            // then heavier
+    }
+    if (want < 400) return up ? 1000 + d : d;
+    return up ? d : 1000 + d;
+}
+
+// Add the faces of a declared family to a set: the best weight and style
+// (with every face sharing them, each with its unicode-range). Returns
+// 1 when the family is a web family, loaded or not.
+static int web_family(gb_fontset *set, gal_str fam, int32_t const *web, int nweb, int weight, int italic)
+{
+    int best = -1, bestcost = 1 << 30, any = 0;
+    for (int i = 0; i < nweb; i++) {
+        gb_webface *w = &F_web[web[i]];
+        if ((ptrdiff_t)strlen(w->family) != fam.len || strncasecmp(w->family, fam.data, (size_t)fam.len)) continue;
+        any = 1;
+        if (w->state != 1) continue;
+        // style first: italic wants italic, then oblique, then normal
+        int sc = italic ? (w->style == italic ? 0 : w->style ? 1 : 2) : (w->style ? 2 : 0);
+        int cost = sc * 4000 + weight_cost(w->wlo, w->whi, weight);
+        if (cost < bestcost) { bestcost = cost; best = web[i]; }
+    }
+    if (best < 0) return any;
+    gb_webface *b = &F_web[best];
+    for (int i = 0; i < nweb && set->nfaces < GB_SETFACES; i++) {
+        gb_webface *w = &F_web[web[i]];
+        if (w->state != 1 || strcasecmp(w->family, b->family) || w->wlo != b->wlo || w->whi != b->whi || w->style != b->style) continue;
+        int fw = weight < w->wlo ? w->wlo : weight > w->whi ? w->whi : weight;
+        int32_t f = face_open_(0, web[i], 0, fw, weight, italic != 0, w->style != 0);
+        if (f < 0) continue;
+        int dup = 0;
+        for (int k = 0; k < set->nfaces; k++) dup |= set->faces[k] == f && set->rng[k] == w->range;
+        if (dup) continue;
+        set->rng[set->nfaces] = w->range;
+        set->nrng[set->nfaces] = w->nrange;
+        set->faces[set->nfaces++] = f;
+    }
+    return 1;
+}
+
 int32_t font_match(void *ctx, gal_fontreq const *q)
 {
     (void)ctx;
+    return font_match_web(q, 0, 0, 0, 0);
+}
+
+int32_t font_match_web(gal_fontreq const *q, int32_t const *web, int nweb, uint64_t webhash, int canfetch)
+{
     uint64_t h = (uint64_t)q->weight * 31 + (uint64_t)q->style * 7 + (uint64_t)(q->stretch * 10);
     for (int i = 0; i < q->nfamilies; i++) h = gb_hash(q->families[i].data, q->families[i].len, h + 1);
+    // the same names mean other faces on a page that declares web fonts
+    int isweb = 0;
+    if (nweb) {
+        font_lock();
+        for (int i = 0; i < q->nfamilies && !isweb; i++)
+            for (int k = 0; k < nweb && !isweb; k++) {
+                gb_webface *w = &F_web[web[k]];
+                isweb = (ptrdiff_t)strlen(w->family) == q->families[i].len &&
+                        !strncasecmp(w->family, q->families[i].data, (size_t)q->families[i].len);
+            }
+        font_unlock();
+        if (isweb) {
+            h ^= webhash * 0x9e3779b97f4a7c15u;
+            for (int i = 0; i < q->nfamilies; i++) web_load(q->families[i], web, nweb, canfetch);
+        }
+    }
     font_lock();
     int64_t s = map_find(&F_setmap, h);
     if (s >= 0) { int32_t r = F_setmap.vals[s]; font_unlock(); return r; }
-    gb_fontset set = {{0}, 0, q->weight, q->style, q->stretch};
-    for (int i = 0; i < q->nfamilies && set.nfaces < 8; i++) {
+    gb_fontset set;
+    memset(&set, 0, sizeof set);
+    set.weight = q->weight; set.italic = q->style; set.stretch = q->stretch;
+    for (int i = 0; i < q->nfamilies && set.nfaces < GB_SETFACES; i++) {
         int generic = 0;
         char const *fc = generic_family(q->families[i], &generic);
+        if (!generic && isweb && web_family(&set, q->families[i], web, nweb, q->weight, q->style)) continue;
         char name[256];
         if (!fc) {
             snprintf(name, sizeof name, "%.*s", (int)q->families[i].len, q->families[i].data);
@@ -278,7 +465,7 @@ int32_t font_match(void *ctx, gal_fontreq const *q)
         int32_t f = match_family(fc, generic, q->weight, q->style, q->stretch, 0);
         if (f < 0) continue;
         int dup = 0;
-        for (int k = 0; k < set.nfaces; k++) dup |= set.faces[k] == f;
+        for (int k = 0; k < set.nfaces; k++) dup |= set.faces[k] == f && !set.rng[k];
         if (!dup) set.faces[set.nfaces++] = f;
     }
     if (!set.nfaces) {
@@ -295,6 +482,20 @@ int32_t font_match(void *ctx, gal_fontreq const *q)
     map_set(&F_setmap, h, id);
     font_unlock();
     return id;
+}
+
+// Whether slot k of a set serves a code point: within its unicode-range
+// and in the face.
+static int slot_has(gb_fontset const *s, int k, uint32_t cp);
+
+// The set's primary face (for metrics): the first whose range has a space.
+static int32_t set_primary(gb_fontset const *s)
+{
+    for (int k = 0; k < s->nfaces; k++) {
+        if (!s->rng[k]) return s->faces[k];
+        for (int r = 0; r < s->nrng[k]; r++) if (s->rng[k][2 * r] <= 0x20 && 0x20 <= s->rng[k][2 * r + 1]) return s->faces[k];
+    }
+    return s->nfaces ? s->faces[0] : -1;
 }
 
 static gb_fontset *getset(int32_t font)
@@ -315,8 +516,7 @@ static gb_fontset *getset(int32_t font)
 int32_t font_primary(int32_t font)
 {
     font_lock();
-    gb_fontset *s = getset(font);
-    int32_t f = s->nfaces ? s->faces[0] : -1;
+    int32_t f = set_primary(getset(font));
     font_unlock();
     return f;
 }
@@ -333,7 +533,7 @@ void font_metrics(void *ctx, int32_t font, float size, gal_metrics *m)
     gb_fontset *s = getset(font);
     memset(m, 0, sizeof *m);
     if (!s->nfaces) { m->ascent = .8f * size; m->descent = .2f * size; font_unlock(); return; }
-    gb_face *f = &F_faces[s->faces[0]];
+    gb_face *f = &F_faces[set_primary(s)];
     // Chromium rounds ascent, descent and line gap to whole pixels.
     m->ascent = roundf(f->asc * size);
     m->descent = roundf(f->desc * size);
@@ -377,6 +577,16 @@ static int has_char(int32_t face, uint32_t cp)
     return hb_font_get_nominal_glyph(F_faces[face].hb, cp, &g);
 }
 
+static int slot_has(gb_fontset const *s, int k, uint32_t cp)
+{
+    if (s->rng[k]) {
+        int in = 0;
+        for (int r = 0; r < s->nrng[k] && !in; r++) in = s->rng[k][2 * r] <= cp && cp <= s->rng[k][2 * r + 1];
+        if (!in) return 0;
+    }
+    return has_char(s->faces[k], cp);
+}
+
 static int32_t fallback(gb_fontset *s, uint32_t cp)
 {
     uint64_t key = ((uint64_t)cp << 20) | ((uint64_t)(s->weight >= 600) << 2) | (uint64_t)s->italic;
@@ -403,7 +613,7 @@ static int32_t shape_locked(int32_t font, float size, float scale, char const *s
     static __thread hb_buffer_t *buf;
     if (!buf) buf = hb_buffer_create();
     ptrdiff_t i = 0;
-    int32_t prevface = set->nfaces ? set->faces[0] : -1;
+    int32_t prevface = set_primary(set);
     while (i < n) {
         // a run of code points sharing a face
         ptrdiff_t start = i;
@@ -414,7 +624,7 @@ static int32_t shape_locked(int32_t font, float size, float scale, char const *s
             int32_t f = -1;
             if (is_mark(cp) && i > start) f = face;
             else {
-                for (int k = 0; k < set->nfaces && f < 0; k++) if (has_char(set->faces[k], cp)) f = set->faces[k];
+                for (int k = 0; k < set->nfaces && f < 0; k++) if (slot_has(set, k, cp)) f = set->faces[k];
                 if (f < 0 && (cp == ' ' || cp == 0xa0 || cp < 0x20)) f = face >= 0 ? face : prevface;
                 if (f < 0) f = fallback(set, cp);
                 if (f < 0) f = set->nfaces ? set->faces[0] : -1;

@@ -47,6 +47,12 @@ void    font_init(void);
 // gal_host callbacks (ctx is unused; the font system is global and
 // guarded by one lock, so they may be called from any thread).
 int32_t font_match(void *ctx, gal_fontreq const *);
+// Web fonts: register an @font-face with its font file's absolute URL
+// (the same declaration returns the same id); then match with a page's
+// declared faces, fetching a family's files when first named (canfetch).
+// webhash identifies the page's set of faces.
+int32_t font_web_add(gal_fontface const *, char const *url);
+int32_t font_match_web(gal_fontreq const *, int32_t const *web, int nweb, uint64_t webhash, int canfetch);
 void    font_metrics(void *ctx, int32_t font, float size, gal_metrics *);
 // ctx points to the device scale (a float), part of the cache key.
 void    font_measure(void *ctx, int32_t font, float size, gal_str const *runs, int32_t n, float *w);
@@ -149,6 +155,8 @@ struct gb_page {
     gb_sheetent *sheets; int nsheets, capsheets;
     gb_imgent   *imgs;   int nimgs, capimgs;
     int     offline;       // rebuilds never touch the network
+    int32_t *web; int nweb, capweb;   // the @font-face rules that apply (font.c ids)
+    uint64_t webhash;
 
     // The built document, for one viewport.
     gal_arena arena;

@@ -155,6 +155,45 @@ static int32_t host_fetch(void *ctx, gal_str base, gal_str url, gal_arena *a, ga
     return 1;
 }
 
+// An @font-face that applies: its first source in a format FreeType
+// reads (local() names are left to the url() that follows them).
+static void host_fontface(void *ctx, gal_fontface const *ff)
+{
+    gb_page *p = ctx;
+    for (int32_t i = 0; i < ff->nsrc; i++) {
+        gal_fontsrc const *src = &ff->src[i];
+        if (!src->url.len) continue;
+        gal_str f = src->format;
+        static char const *const ok[] = { "woff2", "woff", "truetype", "opentype", "woff2-variations",
+            "woff-variations", "truetype-variations", "opentype-variations", 0 };
+        int good = !f.len;
+        for (int k = 0; !good && ok[k]; k++)
+            good = (ptrdiff_t)strlen(ok[k]) == f.len && !strncasecmp(f.data, ok[k], (size_t)f.len);
+        if (!good) continue;
+        char *b = ff->base.len ? cstr(ff->base) : gb_strdup(p->base);
+        if (ff->base.len) { char *t = url_resolve(p->base, b); free(b); b = t; }
+        char *u = cstr(src->url);
+        char *abs = url_resolve(b, u);
+        free(b); free(u);
+        int32_t id = font_web_add(ff, abs);
+        free(abs);
+        for (int k = 0; k < p->nweb; k++) if (p->web[k] == id) return;
+        if (p->nweb == p->capweb) {
+            p->capweb = p->capweb ? 2 * p->capweb : 16;
+            p->web = realloc(p->web, (size_t)p->capweb * sizeof *p->web);
+        }
+        p->web[p->nweb++] = id;
+        p->webhash = gb_hash(&id, sizeof id, p->webhash + 1);
+        return;
+    }
+}
+
+static int32_t host_font(void *ctx, gal_fontreq const *q)
+{
+    gb_page *p = ctx;
+    return font_match_web(q, p->web, p->nweb, p->webhash, !p->offline);
+}
+
 static int32_t host_image(void *ctx, gal_str tag, gal_str url, float *w, float *h)
 {
     (void)tag;
@@ -346,7 +385,8 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
     p->arena = gal_newarena(1 << 20);
     gal_host host = {0};
     host.ctx = p;
-    host.font = font_match;
+    host.font = host_font;
+    host.fontface = host_fontface;
     host.metrics = font_metrics;
     host.measure = host_measure;
     host.image = host_image;
@@ -370,6 +410,7 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
     free(p->base);
     if (bh.data) { char *t = cstr(bh); p->base = url_resolve(p->url, t); free(t); }
     else p->base = gb_strdup(p->url);
+    d->url = (gal_str){p->base, (ptrdiff_t)strlen(p->base)};   // linked resources resolve against <base href>
     if (!p->title) {
         int32_t t = first_elem(d, GAL_A_title);
         gb_buf tb = {0};
@@ -574,7 +615,7 @@ void page_free(gb_page *p)
     for (int i = 0; i < p->nsheets; i++) { free(p->sheets[i].url); buf_free(&p->sheets[i].data); }
     for (int i = 0; i < p->nimgs; i++) { free(p->imgs[i].url); image_free(&p->imgs[i].img); }
     free(p->sheets); free(p->imgs);
-    free(p->url); free(p->base); free(p->title); free(p->srctext);
+    free(p->web); free(p->url); free(p->base); free(p->title); free(p->srctext);
     buf_free(&p->src);
     pthread_mutex_destroy(&p->lock);
     free(p);
