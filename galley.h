@@ -2098,11 +2098,64 @@ static void gal_urlpath_(gal_t *t, gal_buf *b, gal_str p)
 // Resolve reference r against absolute URL base (RFC 3986 5.2). r comes
 // back as written when base is not absolute, r is absolute, or r is
 // empty or a fragment ("#id": a reference into the document itself).
+static b32 gal_strieq_(gal_str a, gal_str b);
+
+// As the URL parser takes input: leading and trailing C0 controls and
+// spaces trimmed, tabs and newlines anywhere dropped (attribute values
+// often wrap). r itself when nothing changes.
+static gal_str gal_urlclean_(gal_t *t, gal_str r)
+{
+    while (r.len && (u8)r.data[0] <= ' ') { r.data++; r.len--; }
+    while (r.len && (u8)r.data[r.len - 1] <= ' ') r.len--;
+    iz i = 0;
+    while (i < r.len && r.data[i] != '\t' && r.data[i] != '\n' && r.data[i] != '\r') i++;
+    if (i == r.len) return r;
+    gal_buf b = {0, 0, 0};
+    for (i = 0; i < r.len; i++) if (r.data[i] != '\t' && r.data[i] != '\n' && r.data[i] != '\r') gal_bputc_(t, &b, r.data[i]);
+    return (gal_str){b.data ? b.data : "", b.len};
+}
+
+// A resolved URL percent-encoded as the URL parser leaves it: spaces,
+// controls, quotes, angle brackets, backticks and non-ASCII bytes (and
+// braces in the path); "\" is "/" in the path of a hierarchical URL.
+static gal_str gal_urlencode_(gal_t *t, gal_str u, iz pathstart)
+{
+    iz i = 0;
+    for (; i < u.len; i++) {
+        u8 c = (u8)u.data[i];
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '<' || c == '>' || c == '`' || c == '\\' || c == '{' || c == '}') break;
+    }
+    if (i == u.len) return u;
+    static char const hex[] = "0123456789ABCDEF";
+    gal_buf b = {0, 0, 0};
+    b32 inpath = 1;
+    for (i = 0; i < u.len; i++) {
+        u8 c = (u8)u.data[i];
+        if (c == '?' || c == '#') inpath = 0;
+        if (c == '\\' && inpath && i >= pathstart) c = '/';
+        if (c <= ' ' || c >= 0x7f || c == '"' || c == '<' || c == '>' || c == '`' ||
+            (inpath && i >= pathstart && (c == '{' || c == '}'))) {
+            gal_bputc_(t, &b, '%');
+            gal_bputc_(t, &b, hex[c >> 4]);
+            gal_bputc_(t, &b, hex[c & 15]);
+        } else gal_bputc_(t, &b, (char)c);
+    }
+    return (gal_str){b.data, b.len};
+}
+
 static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
 {
     iz bs = gal_urlscheme_(base);
-    while (r.len && (r.data[0] == ' ' || r.data[0] == '\t' || r.data[0] == '\n')) { r.data++; r.len--; }
-    if (!bs || !r.len || r.data[0] == '#' || gal_urlscheme_(r)) return r;
+    r = gal_urlclean_(t, r);
+    iz rs = gal_urlscheme_(r);
+    if (rs) {
+        // an absolute URL: only hierarchical (http, https, file) ones are
+        // normalised; data: and the like stay as written
+        gal_str sch = {r.data, rs};
+        b32 hier = gal_strieq_(sch, S("http:")) || gal_strieq_(sch, S("https:")) || gal_strieq_(sch, S("file:"));
+        return hier ? gal_urlencode_(t, r, rs) : r;
+    }
+    if (!bs || !r.len || r.data[0] == '#') return r;
     // base: scheme, authority, path, (query dropped)
     iz ae = bs, pe;
     b32 auth = bs + 1 < base.len && base.data[bs] == '/' && base.data[bs + 1] == '/';
@@ -2139,7 +2192,7 @@ static gal_str gal_urljoin_(gal_t *t, gal_str base, gal_str r)
         }
         gal_bputs_(t, &b, rest);
     }
-    return (gal_str){b.data ? b.data : "", b.len};
+    return gal_urlencode_(t, (gal_str){b.data ? b.data : "", b.len}, bs);
 }
 
 // A url() value as parsed now: resolved against t->urlbase.
@@ -10855,6 +10908,26 @@ static b32 gal_attr_icase_(gal_str name)
     return 0;
 }
 
+// Pseudo-classes Chromium accepts that never match here (no scripts, no
+// media playing, no fullscreen, no view transitions).
+static b32 gal_pcnever_(gal_str name, b32 fn)
+{
+    static char const *const plain[] = {
+        "-webkit-full-screen-ancestor", "-webkit-full-screen-document", "-webkit-full-screen-controls-hidden",
+        "-webkit-drag", "picture-in-picture", "xr-overlay", "muted", "volume-locked", "seeking", "stalled",
+        "buffering", "has-slotted", "active-view-transition",
+    };
+    static char const *const func[] = { "state", "active-view-transition-type" };
+    char const *const *names = fn ? func : plain;
+    i32 count = fn ? countof(func) : countof(plain);
+    for (i32 i = 0; i < count; i++) {
+        iz n = 0;
+        while (names[i][n]) n++;
+        if (gal_strieq_(name, (gal_str){names[i], n})) return 1;
+    }
+    return 0;
+}
+
 // A compound selector at p's position [*pi, end). Simple selectors are
 // pushed in order; returns 0 if there were none. Its specificity adds to
 // *spec. A pseudo-element sets *pseudo.
@@ -10862,6 +10935,7 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
 {
     gal_ctoks const *ts = p->ts;
     i32 i = *pi, count = 0;
+    b32 sbar = 0;   // after ::-webkit-scrollbar* or ::selection: their states may follow
     gal_ctok const *T = ts->t;
     // type or universal, with an optional namespace prefix
     {
@@ -10985,7 +11059,16 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 else if (elem && gal_strieq_(name, S("placeholder"))) pe = GAL_PSEUDO_PLACEHOLDER;
                 else if (elem && (gal_strieq_(name, S("selection")) || gal_strieq_(name, S("backdrop")) ||
                                   gal_strieq_(name, S("file-selector-button")) || gal_strieq_(name, S("cue")) ||
-                                  (name.len > 1 && name.data[0] == '-'))) pe = GAL_PSEUDO_COUNT;
+                                  gal_strieq_(name, S("target-text")) || gal_strieq_(name, S("spelling-error")) ||
+                                  gal_strieq_(name, S("grammar-error")) || gal_strieq_(name, S("search-text")) ||
+                                  gal_strieq_(name, S("details-content")) || gal_strieq_(name, S("scroll-marker")) ||
+                                  gal_strieq_(name, S("scroll-marker-group")) || gal_strieq_(name, S("column")) ||
+                                  gal_strieq_(name, S("checkmark")) || gal_strieq_(name, S("picker-icon")) ||
+                                  (name.len > 1 && name.data[0] == '-'))) {
+                    pe = GAL_PSEUDO_COUNT;
+                    sbar = gal_strieq_(name, S("selection")) ||
+                           (name.len >= 17 && gal_strieq_((gal_str){name.data, 17}, S("-webkit-scrollbar")));
+                }
                 if (elem && pe < 0) { p->bad = 1; return 0; }
             } else if (elem) {
                 pe = GAL_PSEUDO_COUNT;   // ::part(), ::slotted(), ::highlight(): never match
@@ -11001,8 +11084,20 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             if (*pseudo) {
-                // only user-action pseudo-classes may follow a pseudo-element
-                if (!(gal_strieq_(name, S("hover")) || gal_strieq_(name, S("focus")) || gal_strieq_(name, S("active")))) {
+                // only user-action pseudo-classes may follow a pseudo-element,
+                // and Chromium's scrollbar states (:vertical, :window-inactive...)
+                // after its scrollbar parts and ::selection
+                static char const *const sbstates[] = {
+                    "horizontal", "vertical", "decrement", "increment", "start", "end", "double-button",
+                    "single-button", "no-button", "corner-present", "window-inactive", "enabled", "disabled",
+                };
+                b32 ok = gal_strieq_(name, S("hover")) || gal_strieq_(name, S("focus")) || gal_strieq_(name, S("active"));
+                for (i32 q = 0; sbar && !ok && n->type == GAL_T_IDENT && q < countof(sbstates); q++) {
+                    iz l = 0;
+                    while (sbstates[q][l]) l++;
+                    ok = gal_strieq_(name, (gal_str){sbstates[q], l});
+                }
+                if (!ok) {
                     p->bad = 1;
                     return 0;
                 }
@@ -11018,6 +11113,20 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             // user-agent sheet only
             if (pc == GAL_PC_INTERNAL_QUIRKS && p->d) pc = -1;
             if (pc < 0 && (gal_strieq_(name, S("matches")) || gal_strieq_(name, S("-webkit-any")))) pc = GAL_PC_IS;
+            // Chromium's prefixed aliases
+            if (pc < 0 && n->type == GAL_T_IDENT) {
+                if (gal_strieq_(name, S("-webkit-any-link"))) pc = GAL_PC_ANY_LINK;
+                else if (gal_strieq_(name, S("-webkit-autofill"))) pc = GAL_PC_AUTOFILL;
+                else if (gal_strieq_(name, S("-webkit-full-screen"))) pc = GAL_PC_FULLSCREEN;
+            }
+            if (pc < 0 && gal_pcnever_(name, n->type == GAL_T_FUNCTION)) {
+                // states Chromium knows that a page without scripts or media
+                // is never in: valid, so they do not void a selector list
+                gal_spush_(p, GAL_SS_NEVER);
+                *spec += 1u << 10;
+                i = n->type == GAL_T_FUNCTION ? (n->match > end ? end : n->match) + 1 : j + 1;
+                continue;
+            }
             if (pc < 0) {
                 // an extension's pseudo-class?
                 i32 x = gal_ext_pcfind_(p->cx, name);
@@ -18417,14 +18526,37 @@ static gal_str gal_textof_(gal_t *t, gal_doc *d, i32 node)
 
 static b32 gal_relstylesheet_(gal_str rel)
 {
+    b32 ok = 0;
     for (iz i = 0; i < rel.len;) {
         while (i < rel.len && gal_isspace_((u8)rel.data[i])) i++;
         iz j = i;
         while (j < rel.len && !gal_isspace_((u8)rel.data[j])) j++;
         gal_str w = {rel.data + i, j - i};
-        if (gal_strieq_(w, S("stylesheet"))) return 1;
+        if (gal_strieq_(w, S("stylesheet"))) ok = 1;
+        if (gal_strieq_(w, S("alternate"))) return 0;   // alternative sheets start disabled
         i = j;
     }
+    return ok;
+}
+
+// A type attribute browsers load as CSS: absent, empty or text/css. As
+// Chromium: a style element's must be exactly that (no spaces or
+// parameters); a link's is a MIME type whose essence is text/css.
+static b32 gal_csstype_(gal_str ty, b32 link)
+{
+    if (link) {
+        iz k = 0;
+        while (k < ty.len && ty.data[k] != ';') k++;
+        ty = gal_trim_((gal_str){ty.data, k});
+    }
+    return !ty.len || gal_strieq_(ty, S("text/css"));
+}
+
+// Inside a template's contents: inert, never styles the document.
+static b32 gal_intemplate_(gal_doc *d, i32 node)
+{
+    for (i32 a = d->nodes[node].parent; a; a = d->nodes[a].parent)
+        if (d->nodes[a].ns == GAL_NS_HTML && d->nodes[a].name == GAL_A_template) return 1;
     return 0;
 }
 
@@ -18791,10 +18923,21 @@ static void gal_style_job_(void *arg)
         }
     }
     gal_node *N = d->nodes;
+    gal_str preferred = {0, 0};
     for (i32 e = 0; e < d->nelems; e++) {
         i32 node = d->elems[e];
         gal_node *n = &N[node];
         if (n->ns != GAL_NS_HTML && !(n->ns == GAL_NS_SVG && n->name == GAL_A_style)) continue;
+        if (n->name != GAL_A_style && n->name != GAL_A_link) continue;
+        if (!gal_csstype_(gal_attr_get(d, node, GAL_A_type), n->name == GAL_A_link) || gal_intemplate_(d, node)) continue;
+        // titled sheets: the first title is the preferred set, other
+        // titles are alternatives and start disabled
+        gal_str title = n->ns == GAL_NS_HTML ? gal_attr_get(d, node, GAL_A_title) : (gal_str){0, 0};
+        if (title.len && n->name == GAL_A_link && !gal_relstylesheet_(gal_attr_get(d, node, GAL_A_rel))) title.len = 0;
+        if (title.len) {
+            if (!preferred.data) preferred = title;
+            else if (!gal_streq_(title, preferred)) continue;
+        }
         gal_str css = {0, 0}, url = d->url, media = {0, 0};
         if (n->name == GAL_A_style) {
             css = gal_textof_(t, d, node);
@@ -18802,6 +18945,7 @@ static void gal_style_job_(void *arg)
         } else if (n->name == GAL_A_link && n->ns == GAL_NS_HTML) {
             gal_str rel = gal_attr_get(d, node, GAL_A_rel), href = gal_attr_get(d, node, GAL_A_href);
             if (!gal_relstylesheet_(rel) || !href.data || gal_attr_get(d, node, GAL_A_disabled).data) continue;
+            href = gal_urlclean_(t, href);
             if (ns >= GAL_MAX_SHEETS) { gal_limit_(t, S("style sheets")); continue; }
             gal_host const *h = &cx->host;
             if (!h->fetch || !h->fetch(h->ctx, d->url, href, d->arena, &css)) {

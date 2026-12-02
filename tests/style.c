@@ -31,6 +31,13 @@ static tcase const cases[] = {
      "::target-text,:-webkit-full-screen p,:state(x),#t{color:red}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
     {"<style>a:-webkit-any-link{color:red}</style><a href=x id=t>x</a>", "t", "color", "rgb(255, 0, 0)"},
     {"<style>::before:vertical,#t{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    // sheets that do not apply: inert template contents, non-CSS types
+    {"<template><style>#t{color:red}</style></template><style type=text/x-template>#t{color:red}</style>"
+     "<style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    {"<template><style>#t{color:red}</style></template><style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style type=' text/css'>#t{color:red}</style><style title=a>#t{width:5px}</style><style title=b>#t{width:9px}</style>"
+     "<style>#t{height:3px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style title=a>#t{width:5px}</style><style title=b>#t{height:9px}</style><style>#t{height:3px}</style><p id=t>x", "t", "height", "3px"},
     {"<body link=#800080><a href=x id=t>x</a>", "t", "color", "rgb(128, 0, 128)"},
     {"<table background=\"a b.gif\" id=t>", "t", "background-image", "url(\"a b.gif\")"},
     {"<img width=200 height=100 id=t>", "t", "aspect-ratio", "auto 2 / 1"},

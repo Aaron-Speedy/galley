@@ -51,6 +51,10 @@ The first release. Everything below is new.
 - Resolved URLs are cleaned as the URL parser does: surrounding white
   space trimmed, tabs and newlines dropped, spaces, quotes and
   non-ASCII bytes percent-encoded (an image named "Content Area.jpg").
+- Style sheets apply as in Chromium: none inside `<template>` contents
+  (declarative shadow roots' styles leaked into the page on stanford.edu),
+  none with a non-CSS `type`, no `rel="alternate stylesheet"`, and only
+  the preferred (first) title among titled sheets.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML
