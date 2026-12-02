@@ -2943,6 +2943,31 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         }
         break;
     }
+    case GAL_PT_FILTER: {
+        gal_filterfn const *v = p == GAL_P_FILTER ? s->filter : s->backdrop_filter;
+        i32 n = p == GAL_P_FILTER ? s->nfilter : s->nbackdrop_filter;
+        static char const *const nm[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity",
+                                         "saturate", "sepia", "drop-shadow"};
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, " ");
+            if (v[q].kind == GAL_FILTER_URL) { gal_outz_(o, "url(\""); gal_outs_(o, v[q].url); gal_outz_(o, "\")"); continue; }
+            gal_outz_(o, nm[v[q].kind]);
+            gal_outz_(o, "(");
+            if (v[q].kind == GAL_FILTER_DROP_SHADOW) {
+                gal_outcolor_(o, v[q].shadow.color);
+                gal_outz_(o, " "); gal_outnum_(o, v[q].shadow.x); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.y); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.blur); gal_outz_(o, "px");
+            } else {
+                gal_outnum_(o, v[q].v);
+                if (v[q].kind == GAL_FILTER_BLUR) gal_outz_(o, "px");
+                if (v[q].kind == GAL_FILTER_HUE_ROTATE) gal_outz_(o, "deg");
+            }
+            gal_outz_(o, ")");
+        }
+        break;
+    }
     case GAL_PT_CLIPPATH: {
         gal_clippath const *c = s->clip_path;
         static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};

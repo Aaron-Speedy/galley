@@ -1134,6 +1134,13 @@ typedef struct { float r, g, b, a; } gal_color;
     X(ANIMDIR, ALTERNATE, "alternate") X(ANIMDIR, ALTERNATE_REVERSE, "alternate-reverse")
 #define GAL_KWS_ANIMFILL(X) X(ANIMFILL, NONE, "none") X(ANIMFILL, FORWARDS, "forwards") \
     X(ANIMFILL, BACKWARDS, "backwards") X(ANIMFILL, BOTH, "both")
+#define GAL_KWS_BLEND(X) X(BLEND, NORMAL, "normal") X(BLEND, MULTIPLY, "multiply") X(BLEND, SCREEN, "screen") \
+    X(BLEND, OVERLAY, "overlay") X(BLEND, DARKEN, "darken") X(BLEND, LIGHTEN, "lighten") \
+    X(BLEND, COLOR_DODGE, "color-dodge") X(BLEND, COLOR_BURN, "color-burn") X(BLEND, HARD_LIGHT, "hard-light") \
+    X(BLEND, SOFT_LIGHT, "soft-light") X(BLEND, DIFFERENCE, "difference") X(BLEND, EXCLUSION, "exclusion") \
+    X(BLEND, HUE, "hue") X(BLEND, SATURATION, "saturation") X(BLEND, COLOR, "color") \
+    X(BLEND, LUMINOSITY, "luminosity") X(BLEND, PLUS_LIGHTER, "plus-lighter")
+#define GAL_KWS_ISOLATION(X) X(ISOLATION, AUTO, "auto") X(ISOLATION, ISOLATE, "isolate")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
@@ -1194,6 +1201,8 @@ enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
+enum { GAL_KWS_BLEND(GAL_KWENUM_) };
+enum { GAL_KWS_ISOLATION(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
 enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
@@ -1296,6 +1305,22 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// A filter function (Filter Effects 1), for filter and backdrop-filter.
+// v: blur, the radius in px; hue-rotate, degrees; the others, the amount
+// as a number (100% is 1; grayscale, invert, opacity and sepia at most 1).
+// drop-shadow uses shadow (x, y, blur, color; no spread, not inset).
+// url() is left to the host.
+enum { GAL_FILTER_BLUR, GAL_FILTER_BRIGHTNESS, GAL_FILTER_CONTRAST, GAL_FILTER_GRAYSCALE, GAL_FILTER_HUE_ROTATE,
+       GAL_FILTER_INVERT, GAL_FILTER_OPACITY, GAL_FILTER_SATURATE, GAL_FILTER_SEPIA, GAL_FILTER_DROP_SHADOW,
+       GAL_FILTER_URL };
+typedef struct {
+    uint8_t kind;             // GAL_FILTER_
+    uint8_t pad[3];
+    float   v;
+    gal_shadow shadow;        // GAL_FILTER_DROP_SHADOW
+    gal_str url;              // GAL_FILTER_URL: resolved (see gal_doc.url)
+} gal_filterfn;
+
 // clip-path (CSS Masking 1): a basic shape and/or a geometry box, or a
 // url() for the host. Lengths keep their percentages for layout time;
 // see gal_box_clip for the shape in page px.
@@ -1346,6 +1371,13 @@ struct gal_cstyle {
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
     gal_clippath const *clip_path;   // none: null
+    // Filter Effects and Compositing. A filter, a backdrop-filter or a
+    // mix-blend-mode other than normal (and isolation: isolate) make a
+    // stacking context; layout is otherwise unchanged.
+    gal_filterfn const *filter; int32_t nfilter;                    // none: 0
+    gal_filterfn const *backdrop_filter; int32_t nbackdrop_filter;  // none: 0
+    uint8_t mix_blend_mode;          // GAL_BLEND_
+    uint8_t isolation;               // GAL_ISOLATION_
     // CSS animations (lists, cycled to the length of animation_name; a
     // name of length 0 is none). Galley draws no frames: the settled end
     // state of finite animations that fill forwards is in this style.
@@ -11916,7 +11948,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
     X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
-    X(OBJECTFIT) X(TRANSFORMBOX) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
+    X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
     X(BGATTACH) X(CURSOR)
 #define X(set) static gal_str const gal_kw_##set##_[] = { GAL_KWS_##set(GAL_KWSTR_) };
 GAL_KWSETS(X)
@@ -11980,6 +12012,7 @@ enum {
     GAL_PT_TIMELIST,    // a comma list of times, s (arg 1: negative allowed)
     GAL_PT_ITERLIST,    // a comma list of numbers or infinite (-1)
     GAL_PT_CLIPPATH,    // a gal_sclip, or none
+    GAL_PT_FILTER,      // a list of gal_sfilter, or none
 };
 
 // Flags of GAL_PT_LP.
@@ -12048,6 +12081,10 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(ROTATE, "rotate", 0, ROTATE, 0, rotate, rotate) \
     X(SCALE, "scale", 0, SCALE, 0, scale, scale) \
     X(CLIP_PATH, "clip-path", 0, CLIPPATH, 0, clip_path, clip_path) \
+    X(FILTER, "filter", 0, FILTER, 0, filter, nfilter) \
+    X(BACKDROP_FILTER, "backdrop-filter", 0, FILTER, 0, backdrop_filter, nbackdrop_filter) \
+    X(MIX_BLEND_MODE, "mix-blend-mode", 0, KW, GAL_KS_BLEND, mix_blend_mode, mix_blend_mode) \
+    X(ISOLATION, "isolation", 0, KW, GAL_KS_ISOLATION, isolation, isolation) \
     X(ANIMATION_NAME, "animation-name", 0, STRLIST, 0, animation_name, nanimation_name) \
     X(ANIMATION_DURATION, "animation-duration", 0, TIMELIST, 0, animation_duration, nanimation_duration) \
     X(ANIMATION_DELAY, "animation-delay", 0, TIMELIST, 1, animation_delay, nanimation_delay) \
@@ -12227,7 +12264,8 @@ static struct { char const *alias; i32 prop; } const gal_aliases_[] = {
     {"-webkit-animation-name", GAL_P_ANIMATION_NAME}, {"-webkit-animation-duration", GAL_P_ANIMATION_DURATION},
     {"-webkit-animation-delay", GAL_P_ANIMATION_DELAY}, {"-webkit-animation-iteration-count", GAL_P_ANIMATION_ITERATION_COUNT},
     {"-webkit-animation-direction", GAL_P_ANIMATION_DIRECTION}, {"-webkit-animation-fill-mode", GAL_P_ANIMATION_FILL_MODE},
-    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
+    {"-webkit-clip-path", GAL_P_CLIP_PATH}, {"-webkit-filter", GAL_P_FILTER},
+    {"-webkit-backdrop-filter", GAL_P_BACKDROP_FILTER}, {"-webkit-mask-image", GAL_P_MASK_IMAGE}, {"-webkit-mask-position", GAL_P_MASK_POSITION},
     {"-webkit-mask-size", GAL_P_MASK_SIZE}, {"-webkit-mask-repeat", GAL_P_MASK_REPEAT},
     {"-webkit-mask-origin", GAL_P_MASK_ORIGIN}, {"-webkit-mask-clip", GAL_P_MASK_CLIP},
 };
@@ -14017,6 +14055,77 @@ static b32 gal_ptfn_(gal_vp *p, gal_stfn *f)
     return ok;
 }
 
+// ---- filters ----
+
+// A filter function as parsed: blur keeps its length (em), drop-shadow
+// its shadow; amounts and angles are numbers.
+typedef struct { u8 kind; f32 v; gal_sval len; gal_sshadow sh; gal_str url; } gal_sfilter;
+
+// filter, backdrop-filter: none | [<filter-function> | <url>]+
+static b32 gal_pfilter_(gal_vp *p, gal_sval *out)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    gal_ctok const *k = gal_vpeek_(p);
+    if (gal_vident_(k, "none")) { out->kind = GAL_V_KW; p->i++; return 1; }
+    gal_sfilter *v = 0;
+    i32 n = 0, cap = 0;
+    while ((k = gal_vpeek_(p))) {
+        if (n >= 64) return 0;   // a sanity bound
+        gal_sfilter f;
+        gal_zero_(&f, (iz)sizeof(f));
+        if (k->type == GAL_T_URL || gal_isfn_(k, S("url"))) {
+            gal_sval u;
+            if (!gal_pimage_(p, &u) || u.kind != GAL_V_DATA) return 0;
+            f.kind = GAL_FILTER_URL;
+            f.url = *(gal_str const *)u.p;
+        } else if (k->type == GAL_T_FUNCTION) {
+            gal_str nm = k->s;
+            i32 close = k->match, end = p->end;
+            p->i++;
+            p->end = close;
+            b32 ok = 1, any = gal_vpeek_(p) != 0;
+#define NM_(z) gal_strieq_(nm, S(z))
+            if (NM_("blur")) {
+                f.kind = GAL_FILTER_BLUR;
+                f.len.kind = GAL_V_LEN;
+                f.len.unit = GAL_U_PX;
+                if (any) ok = gal_plp_(p, GAL_F_NOPCT | GAL_F_NONNEG, &f.len);
+            } else if (NM_("hue-rotate")) {
+                f64 d = 0;
+                f.kind = GAL_FILTER_HUE_ROTATE;
+                if (any) ok = gal_pangle_(p, 1, &d);
+                f.v = (f32)d;
+            } else if (NM_("drop-shadow")) {
+                f.kind = GAL_FILTER_DROP_SHADOW;
+                ok = gal_pshadow1_(p, &f.sh, 0);
+            } else {
+                i32 q = NM_("brightness") ? GAL_FILTER_BRIGHTNESS : NM_("contrast") ? GAL_FILTER_CONTRAST :
+                        NM_("grayscale") ? GAL_FILTER_GRAYSCALE : NM_("invert") ? GAL_FILTER_INVERT :
+                        NM_("opacity") ? GAL_FILTER_OPACITY : NM_("saturate") ? GAL_FILTER_SATURATE :
+                        NM_("sepia") ? GAL_FILTER_SEPIA : -1;
+                if (q < 0) ok = 0;
+                else {
+                    f64 a = 1;
+                    f.kind = (u8)q;
+                    if (any) ok = gal_pnumpct_(p, &a) && a >= 0;
+                    f.v = (f32)a;
+                }
+            }
+#undef NM_
+            ok = ok && gal_vdone_(p);
+            p->end = end;
+            p->i = close + 1;
+            if (!ok) return 0;
+        } else return 0;
+        *PUSH(p->t, v, n, cap) = f;
+    }
+    if (!n) return 0;
+    out->kind = GAL_V_DATA;
+    out->p = v;
+    out->num = (f32)n;
+    return 1;
+}
+
 // transform: none | <transform-function>+
 static b32 gal_ptransform_(gal_vp *p, gal_sval *out)
 {
@@ -14256,6 +14365,7 @@ static b32 gal_pvalue_(gal_vp *p, i32 prop, gal_sval *out)
     case GAL_PT_ROTATE: ok = gal_protate_(p, out); break;
     case GAL_PT_SCALE: ok = gal_pscale_(p, out); break;
     case GAL_PT_CLIPPATH: ok = gal_pclippath_(p, out); break;
+    case GAL_PT_FILTER: ok = gal_pfilter_(p, out); break;
     case GAL_PT_STRLIST: ok = gal_plist_(p, (iz)sizeof(gal_str), gal_panimname1_, 0, out); break;
     case GAL_PT_TIMELIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_ptime1_, d->arg, out); break;
     case GAL_PT_ITERLIST: ok = gal_plist_(p, (iz)sizeof(f32), gal_piter1_, 0, out); break;
@@ -15986,6 +16096,32 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         }
         *GAL_LISTP_(s, &gal_props_[prop], gal_bgsize) = o;
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
+        break;
+    }
+    case GAL_PT_FILTER: {
+        gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
+        i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;
+        if (v->kind == GAL_V_KW) { *lp = 0; *np = 0; break; }
+        gal_sfilter const *sf = (gal_sfilter const *)v->p;
+        i32 n = (i32)v->num;
+        gal_filterfn *o = NEW(c->t, n, gal_filterfn);
+        for (i32 q = 0; q < n; q++) {
+            gal_sfilter const *f = &sf[q];
+            o[q].kind = f->kind;
+            o[q].v = f->v;
+            if (f->kind == GAL_FILTER_BLUR) o[q].v = gal_cclenpx_(c, &f->len);
+            if ((f->kind == GAL_FILTER_GRAYSCALE || f->kind == GAL_FILTER_INVERT || f->kind == GAL_FILTER_OPACITY ||
+                 f->kind == GAL_FILTER_SEPIA) && o[q].v > 1) o[q].v = 1;
+            if (f->kind == GAL_FILTER_DROP_SHADOW) {
+                f32 len[3] = {0, 0, 0};
+                for (i32 r = 0; r < f->sh.nlen && r < 3; r++) len[r] = gal_cclenpx_(c, &f->sh.len[r]);
+                o[q].shadow.x = len[0]; o[q].shadow.y = len[1]; o[q].shadow.blur = len[2] < 0 ? 0 : len[2];
+                o[q].shadow.color = f->sh.hascolor ? gal_colorresolve_(&f->sh.color, s->color, c->dark) : s->color;
+            }
+            o[q].url = f->url;
+        }
+        *lp = o;
+        *np = n;
         break;
     }
     case GAL_PT_CLIPPATH: {
@@ -19312,6 +19448,31 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             gal_outnum_(o, v[q].blur); gal_outz_(o, "px");
             if (p == GAL_P_BOX_SHADOW) { gal_outz_(o, " "); gal_outnum_(o, v[q].spread); gal_outz_(o, "px"); }
             if (v[q].inset) gal_outz_(o, " inset");
+        }
+        break;
+    }
+    case GAL_PT_FILTER: {
+        gal_filterfn const *v = p == GAL_P_FILTER ? s->filter : s->backdrop_filter;
+        i32 n = p == GAL_P_FILTER ? s->nfilter : s->nbackdrop_filter;
+        static char const *const nm[] = {"blur", "brightness", "contrast", "grayscale", "hue-rotate", "invert", "opacity",
+                                         "saturate", "sepia", "drop-shadow"};
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, " ");
+            if (v[q].kind == GAL_FILTER_URL) { gal_outz_(o, "url(\""); gal_outs_(o, v[q].url); gal_outz_(o, "\")"); continue; }
+            gal_outz_(o, nm[v[q].kind]);
+            gal_outz_(o, "(");
+            if (v[q].kind == GAL_FILTER_DROP_SHADOW) {
+                gal_outcolor_(o, v[q].shadow.color);
+                gal_outz_(o, " "); gal_outnum_(o, v[q].shadow.x); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.y); gal_outz_(o, "px ");
+                gal_outnum_(o, v[q].shadow.blur); gal_outz_(o, "px");
+            } else {
+                gal_outnum_(o, v[q].v);
+                if (v[q].kind == GAL_FILTER_BLUR) gal_outz_(o, "px");
+                if (v[q].kind == GAL_FILTER_HUE_ROTATE) gal_outz_(o, "deg");
+            }
+            gal_outz_(o, ")");
         }
         break;
     }
