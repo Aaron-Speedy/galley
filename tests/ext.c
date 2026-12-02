@@ -143,6 +143,20 @@ int main(void)
         CHECK(gal_style_of(d2, bx)->ndecorations == 1 && gal_style_of(d2, bx)->decorations[0].line == GAL_DECO_UNDERLINE, "decorations propagate");
         CHECK(gal_style_of(d2, by)->ndecorations == 0, "decorations stop at inline blocks");
     }
+    // restyle and relayout with other media: the results replace the old
+    {
+        gal_doc *d3 = gal_parse(cx, &a, GAL_S("<style>@media (max-width:500px){p{width:100px}}</style><p id=p>x</p>"));
+        gal_media wide = gal_screen(800, 600), narrow = gal_screen(400, 300);
+        int p = 0;
+        CHECK(gal_style(d3, &wide) && gal_layout(d3, &wide), "first layout");
+        for (int n = 1; n < d3->nnodes; n++) if (gal_attr_get(d3, n, GAL_A_id).data) p = n;
+        float w1 = d3->boxes[gal_box_of(d3, p)].w;
+        CHECK(gal_style(d3, &narrow) && gal_layout(d3, &narrow), "second layout");
+        float w2 = d3->boxes[gal_box_of(d3, p)].w;
+        CHECK(gal_style(d3, &wide) && gal_layout(d3, &wide), "third layout");
+        float w3 = d3->boxes[gal_box_of(d3, p)].w;
+        CHECK(w1 == 784 && w2 == 100 && w3 == 784, "relayout follows the media");
+    }
     printf("ext: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
     gal_freechain(&a);
     return fails != 0;
