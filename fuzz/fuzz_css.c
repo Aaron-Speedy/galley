@@ -34,7 +34,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     gal_css_anb(ts, 0, ts->n - 1, &A, &B);
     gal_color c;
     ptrdiff_t ns = 0;
-    gal_parse_color(cx, in, &c, dump, sizeof dump, &ns);
+    gal_parse_color(cx, in, (int32_t)(size & 1), &c, dump, sizeof dump, &ns);
     // as a sheet on a document
     gal_str p = {page, (ptrdiff_t)sizeof(page) - 1};
     gal_doc *d = gal_parse(cx, &a, p);

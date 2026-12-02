@@ -843,6 +843,28 @@ void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, floa
     if (h) *h = x->margin[0] + x->h + x->margin[2];
 }
 
+int32_t gal_child_first(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return -1;
+    i32 c = L->B[box].first;
+    while (c >= 0 && L->B[c].kind == GAL_BOX_MARKER) c = L->B[c].next;
+    return c;
+}
+
+int32_t gal_child_next(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return -1;
+    i32 c = L->B[box].next;
+    while (c >= 0 && L->B[c].kind == GAL_BOX_MARKER) c = L->B[c].next;
+    return c;
+}
+
+gal_cstyle const *gal_lbox_style(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return 0;
+    return L->B[box].style;
+}
+
 void gal_place_child(gal_lctx *L, int32_t box, float x, float y)
 {
     if (!L || box < 0 || box >= L->nb) return;

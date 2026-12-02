@@ -1563,7 +1563,7 @@ static void gal_colorjob_(void *arg)
     gal_colorserial_(j->t, &j->ser, &s);
 }
 
-int32_t gal_parse_color(gal_ctx *cx, gal_str css, gal_color *out, char *serial,
+int32_t gal_parse_color(gal_ctx *cx, gal_str css, int32_t dark, gal_color *out, char *serial,
                         ptrdiff_t cap, ptrdiff_t *nserial)
 {
     if (!cx) return 0;
@@ -1577,7 +1577,7 @@ int32_t gal_parse_color(gal_ctx *cx, gal_str css, gal_color *out, char *serial,
     gal_zero_(&j, (iz)sizeof(j));
     j.t = &t;
     j.css = css;
-    j.dark = nserial && *nserial == -1;   // tests: -1 in *nserial asks for the dark color
+    j.dark = dark != 0;
     b32 ran = gal_run_(&t, &cx->host, gal_colorjob_, &j);
     if (ran && j.ok) {
         if (out) *out = j.out;

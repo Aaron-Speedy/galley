@@ -404,10 +404,10 @@ int main(int argc, char **argv)
 static J *color1(char const *in, long n, int dark)
 {
     char buf[256];
-    ptrdiff_t ns = dark ? -1 : 0;
+    ptrdiff_t ns = 0;
     gal_color c;
     gal_str s = {in, n};
-    if (!gal_parse_color(cx, s, &c, buf, sizeof buf, &ns)) return jnew(J_NULL);
+    if (!gal_parse_color(cx, s, dark, &c, buf, sizeof buf, &ns)) return jnew(J_NULL);
     return jstr(buf, ns < (ptrdiff_t)sizeof buf ? ns : (long)sizeof buf);
 }
 J *colortest(char const *in, long n)

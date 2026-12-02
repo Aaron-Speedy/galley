@@ -109,6 +109,10 @@ ptrdiff_t gal_dump_layout(gal_doc *, char *buf, ptrdiff_t cap);
 typedef struct gal_lctx gal_lctx;
 void gal_layout_child(gal_lctx *, int32_t box, float availw, float availh, float *w, float *h);
 void gal_place_child(gal_lctx *, int32_t box, float x, float y);
+// The children of a box during layout (-1 at the end), and a box's style.
+int32_t gal_child_first(gal_lctx *, int32_t box);
+int32_t gal_child_next(gal_lctx *, int32_t box);
+gal_cstyle const *gal_lbox_style(gal_lctx *, int32_t box);
 
 // A custom display type's layout: lay out the children of box within the
 // available inline size and store the content size in *w and *h. availh

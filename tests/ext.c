@@ -50,15 +50,8 @@ static void note(void *ctx, gal_doc *d, gal_ctoks const *ts, int32_t pb, int32_t
 static void rowlayout(void *ctx, gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
 {
     (void)ctx; (void)availh;
-    gal_box const *b = 0;
-    (void)b;
     float x = 0, hh = 0;
-    // children: walk the box tree through the document after layout is
-    // not possible here; gal_layout_child works on box numbers, which the
-    // container's first/next links give
-    extern gal_box *gal_test_boxes(gal_lctx *);
-    gal_box *B = gal_test_boxes(L);
-    for (int32_t c = B[box].first; c >= 0; c = B[c].next) {
+    for (int32_t c = gal_child_first(L, box); c >= 0; c = gal_child_next(L, c)) {
         float cw, ch;
         gal_layout_child(L, c, availw / 2, -1, &cw, &ch);
         gal_place_child(L, c, x, 0);
@@ -68,7 +61,6 @@ static void rowlayout(void *ctx, gal_lctx *L, int32_t box, float availw, float a
     *w = x;
     *h = hh;
 }
-gal_box *gal_test_boxes(gal_lctx *L) { return L->B; }
 
 static char buf[1 << 16];
 

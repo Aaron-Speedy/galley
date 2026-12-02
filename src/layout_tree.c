@@ -77,7 +77,6 @@ struct gal_lctx {
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
     gal_mcache mcache[64];      // font metrics by (font, size)
     b32 hasscratch;
-    gal_wstate *unused;
     f32 icbw, icbh;
 };
 typedef struct gal_lctx gal_L;

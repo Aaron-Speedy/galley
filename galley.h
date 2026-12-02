@@ -1,4 +1,5 @@
 // galley.h: HTML and CSS without a browser: parse, style, compute, lay out
+// Unlicense (public domain): see the notice at the end of this comment.
 //
 // Galley parses HTML (the WHATWG tokenizer and tree construction, with all
 // of its error recovery) into a document tree, parses CSS (Syntax Level 3)
@@ -86,11 +87,18 @@
 // byte-identical whatever the number of threads; the test suite checks
 // this under ThreadSanitizer.
 //
-// This is free and unencumbered software released into the public domain.
+// Released into the public domain under the Unlicense (see LICENSE). The
+// named character reference table inside is from the WHATWG HTML standard
+// (CC BY 4.0; see THIRD-PARTY.md).
 #ifndef GALLEY_H
 #define GALLEY_H
 
-#define GALLEY_VERSION "0.1.0"
+// The version: MAJOR.MINOR.PATCH. Within a major version the API and
+// ABI only grow (see "Compatibility" in README.md).
+#define GALLEY_VERSION_MAJOR 0
+#define GALLEY_VERSION_MINOR 9
+#define GALLEY_VERSION_PATCH 0
+#define GALLEY_VERSION "0.9.0"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -706,7 +714,6 @@ typedef struct {
 enum {
     GAL_N_SELFCLOSING = 1<<0,  // the start tag was written <x/>
     GAL_N_TEMPLATE    = 1<<1,  // the children are a template's contents
-    GAL_N_FORMLESS    = 1<<2,  // (internal) form element pointer unset
 };
 
 // A doctype's public and system identifiers follow its name in text, as
@@ -1281,12 +1288,13 @@ gal_str gal_custom_get(gal_doc *, int32_t node, gal_str name);
 // initial values. Returns the length needed (the text is cut at cap).
 ptrdiff_t gal_dump_style(gal_doc *, int32_t node, int32_t all, char *buf, ptrdiff_t cap);
 
-// Parse a color (CSS Color 4: named, hex, rgb(), hsl(), hwb(), lab(),
-// lch(), oklab(), oklch(), color()) for tools and tests. Returns 1 when
-// valid; *out is the color resolved to sRGB. When serial is not null, the
-// color's CSS serialization (as Color 4 specifies, in its own space) is
-// written to serial (cut at cap) and its length stored in *nserial.
-int32_t gal_parse_color(gal_ctx *, gal_str css, gal_color *out,
+// Parse a color (CSS Color 4 and 5: named, hex, rgb(), hsl(), hwb(),
+// lab(), lch(), oklab(), oklch(), color(), device-cmyk(), light-dark()).
+// Returns 1 when valid; *out is the color resolved to sRGB (light-dark()
+// picks by dark). When serial is not null, the color's serialization (as
+// Color 4 specifies, in its own space) is written to serial, cut at cap,
+// and its full length stored in *nserial.
+int32_t gal_parse_color(gal_ctx *, gal_str css, int32_t dark, gal_color *out,
                         char *serial, ptrdiff_t cap, ptrdiff_t *nserial);
 
 // ----------------------------------------------------------------------
@@ -1456,6 +1464,10 @@ ptrdiff_t gal_dump_layout(gal_doc *, char *buf, ptrdiff_t cap);
 typedef struct gal_lctx gal_lctx;
 void gal_layout_child(gal_lctx *, int32_t box, float availw, float availh, float *w, float *h);
 void gal_place_child(gal_lctx *, int32_t box, float x, float y);
+// The children of a box during layout (-1 at the end), and a box's style.
+int32_t gal_child_first(gal_lctx *, int32_t box);
+int32_t gal_child_next(gal_lctx *, int32_t box);
+gal_cstyle const *gal_lbox_style(gal_lctx *, int32_t box);
 
 // A custom display type's layout: lay out the children of box within the
 // available inline size and store the content size in *w and *h. availh
@@ -10068,7 +10080,7 @@ static void gal_colorjob_(void *arg)
     gal_colorserial_(j->t, &j->ser, &s);
 }
 
-int32_t gal_parse_color(gal_ctx *cx, gal_str css, gal_color *out, char *serial,
+int32_t gal_parse_color(gal_ctx *cx, gal_str css, int32_t dark, gal_color *out, char *serial,
                         ptrdiff_t cap, ptrdiff_t *nserial)
 {
     if (!cx) return 0;
@@ -10082,7 +10094,7 @@ int32_t gal_parse_color(gal_ctx *cx, gal_str css, gal_color *out, char *serial,
     gal_zero_(&j, (iz)sizeof(j));
     j.t = &t;
     j.css = css;
-    j.dark = nserial && *nserial == -1;   // tests: -1 in *nserial asks for the dark color
+    j.dark = dark != 0;
     b32 ran = gal_run_(&t, &cx->host, gal_colorjob_, &j);
     if (ran && j.ok) {
         if (out) *out = j.out;
@@ -17032,7 +17044,6 @@ struct gal_lctx {
     gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
     gal_mcache mcache[64];      // font metrics by (font, size)
     b32 hasscratch;
-    gal_wstate *unused;
     f32 icbw, icbh;
 };
 typedef struct gal_lctx gal_L;
@@ -20450,6 +20461,28 @@ void gal_layout_child(gal_lctx *L, int32_t box, float availw, float availh, floa
     gal_box *x = &L->B[box];
     if (w) *w = x->margin[3] + x->w + x->margin[1];
     if (h) *h = x->margin[0] + x->h + x->margin[2];
+}
+
+int32_t gal_child_first(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return -1;
+    i32 c = L->B[box].first;
+    while (c >= 0 && L->B[c].kind == GAL_BOX_MARKER) c = L->B[c].next;
+    return c;
+}
+
+int32_t gal_child_next(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return -1;
+    i32 c = L->B[box].next;
+    while (c >= 0 && L->B[c].kind == GAL_BOX_MARKER) c = L->B[c].next;
+    return c;
+}
+
+gal_cstyle const *gal_lbox_style(gal_lctx *L, int32_t box)
+{
+    if (!L || box < 0 || box >= L->nb) return 0;
+    return L->B[box].style;
 }
 
 void gal_place_child(gal_lctx *L, int32_t box, float x, float y)

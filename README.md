@@ -163,5 +163,8 @@ per area, benchmarks, and what is left.
 
 ## License
 
-Public domain (the unlicense), as anvil. Vendored test data keeps its
-own licenses (see `vendor/`).
+Galley is released into the public domain under the Unlicense (see
+LICENSE and https://unlicense.org). Third-party material in the
+repository (the WHATWG entity table built into galley.h, test suites, the
+Ahem font, WPT pages) keeps its own permissive license; THIRD-PARTY.md
+lists each with its attribution requirements.

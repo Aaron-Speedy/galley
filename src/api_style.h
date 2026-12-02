@@ -368,12 +368,13 @@ gal_str gal_custom_get(gal_doc *, int32_t node, gal_str name);
 // initial values. Returns the length needed (the text is cut at cap).
 ptrdiff_t gal_dump_style(gal_doc *, int32_t node, int32_t all, char *buf, ptrdiff_t cap);
 
-// Parse a color (CSS Color 4: named, hex, rgb(), hsl(), hwb(), lab(),
-// lch(), oklab(), oklch(), color()) for tools and tests. Returns 1 when
-// valid; *out is the color resolved to sRGB. When serial is not null, the
-// color's CSS serialization (as Color 4 specifies, in its own space) is
-// written to serial (cut at cap) and its length stored in *nserial.
-int32_t gal_parse_color(gal_ctx *, gal_str css, gal_color *out,
+// Parse a color (CSS Color 4 and 5: named, hex, rgb(), hsl(), hwb(),
+// lab(), lch(), oklab(), oklch(), color(), device-cmyk(), light-dark()).
+// Returns 1 when valid; *out is the color resolved to sRGB (light-dark()
+// picks by dark). When serial is not null, the color's serialization (as
+// Color 4 specifies, in its own space) is written to serial, cut at cap,
+// and its full length stored in *nserial.
+int32_t gal_parse_color(gal_ctx *, gal_str css, int32_t dark, gal_color *out,
                         char *serial, ptrdiff_t cap, ptrdiff_t *nserial);
 
 // ----------------------------------------------------------------------

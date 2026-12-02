@@ -1,4 +1,5 @@
 // galley.h: HTML and CSS without a browser: parse, style, compute, lay out
+// Unlicense (public domain): see the notice at the end of this comment.
 //
 // Galley parses HTML (the WHATWG tokenizer and tree construction, with all
 // of its error recovery) into a document tree, parses CSS (Syntax Level 3)
@@ -86,11 +87,18 @@
 // byte-identical whatever the number of threads; the test suite checks
 // this under ThreadSanitizer.
 //
-// This is free and unencumbered software released into the public domain.
+// Released into the public domain under the Unlicense (see LICENSE). The
+// named character reference table inside is from the WHATWG HTML standard
+// (CC BY 4.0; see THIRD-PARTY.md).
 #ifndef GALLEY_H
 #define GALLEY_H
 
-#define GALLEY_VERSION "0.1.0"
+// The version: MAJOR.MINOR.PATCH. Within a major version the API and
+// ABI only grow (see "Compatibility" in README.md).
+#define GALLEY_VERSION_MAJOR 0
+#define GALLEY_VERSION_MINOR 9
+#define GALLEY_VERSION_PATCH 0
+#define GALLEY_VERSION "0.9.0"
 
 #include <stddef.h>
 #include <stdint.h>
@@ -706,7 +714,6 @@ typedef struct {
 enum {
     GAL_N_SELFCLOSING = 1<<0,  // the start tag was written <x/>
     GAL_N_TEMPLATE    = 1<<1,  // the children are a template's contents
-    GAL_N_FORMLESS    = 1<<2,  // (internal) form element pointer unset
 };
 
 // A doctype's public and system identifiers follow its name in text, as
