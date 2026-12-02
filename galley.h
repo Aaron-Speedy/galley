@@ -17490,6 +17490,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 startx = avl + (I.first ? indent : 0);
         f32 avail = avr - startx;
         // find the end of the line
+        i32 pendf[64], npend = 0;   // floats that wait for the next line
         gal_ipos s = pos, brk = {-1, -1};
         f32 w = 0, wbrk = 0, wnohang = 0;
         b32 any = 0, forced = 0;
@@ -17635,6 +17636,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 f32 fw = fx->margin[3] + fx->w + fx->margin[1], fh = fx->margin[0] + fx->h + fx->margin[2];
                 b32 fits = !any || wnohang + fw <= avail + 0.01f;
                 f32 fy = fits ? I.y : -1;
+                if (!fits && !(L->X[fb].hasintr & 8) && npend < 64) pendf[npend++] = fb;
                 if (!(L->X[fb].hasintr & 8)) {
                     if (fits) {
                         f32 ox, oy;
@@ -17722,6 +17724,22 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
         for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
         nopen = nopen2;
+        // floats that did not fit on this line go below it (only those
+        // before the break: later ones are met again on the next line)
+        for (i32 q = 0; q < npend; q++) {
+            i32 fb = pendf[q];
+            b32 before = 0;
+            for (i32 k = s.k; k < e.k && !before; k++) before = gal_iat_(L, b, k)->box == fb;
+            if (!before || (L->X[fb].hasintr & 8)) continue;
+            gal_box *fx = &L->B[fb];
+            f32 fw = fx->margin[3] + fx->w + fx->margin[1], fh = fx->margin[0] + fx->h + fx->margin[2];
+            f32 ox, oy, yy = c->by + I.y, clr = gal_clearance_(F, fx->style->clear);
+            if (clr > yy) yy = clr;
+            gal_placefloat_(L, F, fw, fh, fx->style->float_ == GAL_FLOAT_RIGHT, yy, c->bx + I.cl, c->bx + I.cr, &ox, &oy);
+            fx->x = ox - c->bx + fx->margin[3];
+            fx->y = oy - c->by + fx->margin[0];
+            L->X[fb].hasintr |= 8;
+        }
         pos = e;
         // a line that ended at a float that did not fit: move below it
         if (!(pos.k > s.k || pos.p > s.p)) {
@@ -18223,6 +18241,12 @@ static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
+        if (y->style->clear != GAL_CLEAR_NONE) {
+            // clearance past an earlier float keeps its margin inside
+            b32 fl = 0;
+            for (i32 q = y->prev; q >= 0 && !fl; q = L->B[q].prev) fl = (L->B[q].flags & GAL_BF_FLOAT) != 0;
+            if (fl) break;
+        }
         gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1));
         if (y->style->clear != GAL_CLEAR_NONE) break;
         if (!gal_isempty_(L, c, inner)) break;
@@ -18647,7 +18671,9 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             // a BFC root (or replaced box) goes beside floats, moving down
             // until it fits
             gal_blockwidth_(L, ch, cw, cw);
-            f32 need = y->w + y->margin[3] + y->margin[1];
+            f32 need = y->w;
+            if (y->style->margin[3].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[3], cw);
+            if (y->style->margin[1].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[1], cw);
             b32 autow = y->style->width.kind == GAL_L_AUTO;
             for (i32 guard = 0; guard < 10000; guard++) {
                 f32 l, r;
