@@ -175,6 +175,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        if (x->kind == GAL_BOX_TABLE && h < auto_h) h = auto_h;   // a table never clips its rows
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
