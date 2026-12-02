@@ -187,15 +187,16 @@ int main(void)
     }
     // a block image with max-width: 100% and auto width (natural 480x480)
     {
-        gal_host h0 = cx->host;
-        cx->host.image = img480;
-        gal_doc *d9 = gal_parse(cx, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
+        gal_host hi;
+        memset(&hi, 0, sizeof hi);
+        hi.image = img480;
+        gal_ctx *cxi = gal_new(&a, &hi);
+        gal_doc *d9 = gal_parse(cxi, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
             "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"
             "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"));
         gal_media m10 = gal_screen(800, 600);
         m10.dpr = 2;
         CHECK(gal_style(d9, &m10) && gal_layout(d9, &m10), "image layout");
-        cx->host = h0;
         int32_t ni = 0;
         for (int32_t q = 0; q < d9->nboxes; q++) {
             gal_box const *x = &d9->boxes[q];
@@ -257,13 +258,14 @@ int main(void)
     }
     // url() values resolve against their sheet's URL
     {
-        gal_doc *d6 = gal_parse(cx, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));
+        gal_host hf;
+        memset(&hf, 0, sizeof hf);
+        hf.fetch = urlfetch;
+        gal_ctx *cxf = gal_new(&a, &hf);
+        gal_doc *d6 = gal_parse(cxf, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));
         d6->url = GAL_S("https://ex.com/a/b/page.html?q=1");
-        gal_host h0 = cx->host;
-        cx->host.fetch = urlfetch;
         gal_media m6 = gal_screen(800, 600);
         CHECK(gal_style(d6, &m6), "style with relative urls");
-        cx->host = h0;
         gal_cstyle const *s6 = 0;
         for (int32_t q = 0; q < 16 && !s6; q++) { gal_cstyle const *z = gal_style_of(d6, q); if (z && z->list_style_image.len) s6 = z; }
         CHECK(s6 && s6->nbackground_image == 1 && seq(s6->background_image[0].url, GAL_S("https://ex.com/a/img/x.png")), "sheet-relative background url");
