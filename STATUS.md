@@ -2,7 +2,21 @@
 
 ## The 1.0 checklist
 
-Galley is tagged `v1.0.0` only when every item is done. Progress:
+Galley is tagged `v1.0.0` only when every item is done. The bar is
+real-world pages rendering correctly, not only the test suites. By that
+bar Galley is not close to done: the user's own browsing found pages
+that render badly (acts1422.com shows two pages in one), and a corpus
+of 100+ real sites diffed against Chromium is being built now. The
+suites below pass. They are necessary, but not sufficient.
+
+### Real-world pages (the 1.0 bar)
+- [ ] A corpus of 100+ real sites (`browser/`), each compared with
+      headless Chromium (scripts off and on), with the result recorded.
+- [ ] Every Galley difference found there fixed or listed with a
+      reason (scripts, out-of-scope features).
+- [ ] acts1422.com renders as Chromium renders it.
+
+Progress:
 
 ### Scope
 - [x] HTML: the WHATWG tokenizer and tree construction, complete.
