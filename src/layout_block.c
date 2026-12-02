@@ -770,6 +770,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     (void)fragstart;
     // atomics placed on this line, for the vertical pass
     i32 atom[256], natom = 0;
+    i32 absb[64], nabsb = 0;   // block-level abs boxes: below this line
     i32 atomvb[256];
     for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
@@ -873,9 +874,14 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             continue;
         }
         if (it->kind == GAL_II_ABS) {
-            L->X[it->box].sx = cx;
+            gal_box *y = &L->B[it->box];
+            // an originally inline-level box sits where it is on the line; a
+            // block-level one at the start of the next line
+            b32 inl = y->style->blockified && y->style->display != GAL_DISPLAY_LIST_ITEM;
+            L->X[it->box].sx = inl ? cx : I->cl;
             L->X[it->box].sy = I->y;
             L->X[it->box].srel = b;
+            if (!inl && nabsb < 64) absb[nabsb++] = it->box;
             continue;
         }
     }
@@ -1041,6 +1047,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         L->fr[f].y += basey;
     }
     for (i32 q = 0; q < natom; q++) L->B[atom[q]].y += basey;
+    for (i32 q = 0; q < nabsb; q++) L->X[absb[q]].sy = I->y + (mode == 3 ? 0 : lineh);
     if (mode != 3) {
         if (I->firstbaseline < 0) I->firstbaseline = basey;
         I->lastbaseline = basey;
