@@ -157,6 +157,8 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         f32 auto_h = ch + gal_pbv_(x);
         if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < 0) h = auto_h;
+        f32 fill = gal_quirkfill_(L, b, c->cbh);
+        if (fill > h) h = fill;
         h = gal_clamph_(x, h, c->cbh);
         // min-, max- and fit-content in min/max-height mean the content height
         gal_len const *mx = &s->max_height, *mn = &s->min_height;
@@ -601,6 +603,57 @@ static void gal_renumber_(gal_L *L)
 
 typedef struct { gal_t *t; gal_doc *d; gal_media const *m; gal_L *L; } gal_layoutarg;
 
+// Quirks mode: the UA's default ("quirky") top margins of the first
+// blocks in a body or table cell, and bottom margins of the last blocks in
+// a cell, are ignored (Chromium's quirky margins). Quirky: p, lists,
+// blockquote, headings and pre at their UA values; at the bottom only p
+// and pre.
+static b32 gal_quirkymargin_(gal_L *L, i32 c, i32 side)
+{
+    gal_box const *y = &L->B[c];
+    if (y->flags & GAL_BF_ANON) return 0;
+    gal_node const *n = &L->d->nodes[y->node];
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    gal_atom a = n->name;
+    f32 k = 0;
+    if (a == GAL_A_p || a == GAL_A_pre || a == GAL_A_xmp || a == GAL_A_listing || a == GAL_A_plaintext) k = 1;
+    else if (side == 2) return 0;
+    else if (a == GAL_A_ul || a == GAL_A_ol || a == GAL_A_dl || a == GAL_A_menu || a == GAL_A_dir ||
+             a == GAL_A_blockquote || a == GAL_A_h3) k = 1;
+    else if (a == GAL_A_h1) k = 0.67f;
+    else if (a == GAL_A_h2) k = 0.83f;
+    else if (a == GAL_A_h4) k = 1.33f;
+    else if (a == GAL_A_h5) k = 1.67f;
+    else if (a == GAL_A_h6) k = 2.33f;
+    else return 0;
+    gal_len const *m = &y->style->margin[side];
+    f32 d = m->px - k * y->style->font_size;
+    return m->kind == GAL_L_LEN && !m->haspct && d < 0.01f && d > -0.01f;
+}
+
+static void gal_quirkmargins_(gal_L *L, i32 b, b32 bottom)
+{
+    i32 side = bottom ? 2 : 0;
+    for (i32 guard = 0; guard < 64; guard++) {
+        i32 c = bottom ? L->B[b].last : L->B[b].first;
+        while (c >= 0 && (L->B[c].kind == GAL_BOX_MARKER || gal_isoof_(&L->B[c]))) c = bottom ? L->B[c].prev : L->B[c].next;
+        if (c < 0 || L->B[c].kind != GAL_BOX_BLOCK || !gal_isblocklevel_(&L->B[c])) return;
+        gal_box *y = &L->B[c];
+        if (gal_quirkymargin_(L, c, side)) {
+            // a copy of the style without the margin: margins are read from
+            // the style throughout layout
+            gal_cstyle *s = NEW(L->t, 1, gal_cstyle);
+            *s = *y->style;
+            s->margin[side].px = 0;
+            y->style = s;
+        } else if (y->style->margin[side].kind != GAL_L_LEN || y->style->margin[side].px != 0 || y->style->margin[side].haspct) return;
+        // the margins of its own first (last) child would join it
+        if (y->style->border_width[side] || y->style->padding[side].px || y->style->padding[side].haspct ||
+            y->style->overflow_x != GAL_OVERFLOW_VISIBLE || y->style->display != GAL_DISPLAY_BLOCK) return;
+        b = c;
+    }
+}
+
 // Mark block containers with inline content, wrap mixed content in
 // anonymous blocks, and collect inline items (processing text).
 static void gal_prepare_(gal_L *L)
@@ -612,6 +665,18 @@ static void gal_prepare_(gal_L *L)
         else if (x->kind == GAL_BOX_TABLE && (x->style->display == GAL_DISPLAY_TABLE || x->style->display == GAL_DISPLAY_INLINE_TABLE)) {
             gal_tablefix_(L, b);
             gal_tablecollapse_(L, b);
+        }
+    }
+    if (L->d->mode == GAL_QUIRKS) {
+        for (i32 b = 0; b < n; b++) {
+            gal_box *x = &L->B[b];
+            if (x->kind != GAL_BOX_BLOCK || (x->flags & GAL_BF_ANON)) continue;
+            gal_node const *nd = &L->d->nodes[x->node];
+            if (nd->type != GAL_ELEMENT || nd->ns != GAL_NS_HTML) continue;
+            b32 cell = nd->name == GAL_A_td || nd->name == GAL_A_th;
+            if (!cell && nd->name != GAL_A_body) continue;
+            gal_quirkmargins_(L, b, 0);
+            if (cell) gal_quirkmargins_(L, b, 1);
         }
     }
     for (i32 b = 0; b < L->nb; b++) {

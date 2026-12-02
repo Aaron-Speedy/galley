@@ -62,6 +62,14 @@ The first release. Everything below is new.
   with their text baselines.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
+- Quirks mode as Chromium does it: the line height quirk (also in
+  limited-quirks mode), quirky UA margins at the start of the body and
+  table cells, `<html>` and `<body>` filling the viewport, percentage
+  heights through auto-height blocks, `form` bottom margins, floating
+  image margins and `box-sizing` of text fields.
+- `<center>` and `align` attributes centre (or right-align) block-level
+  children; `<nobr>`; hidden `<audio>` without controls; trailing
+  spaces no longer widen cells; `cellpadding` reaches plain cells.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

@@ -58,6 +58,12 @@ static char const *const gal_uacss_[] = {
     // quirks mode (Chromium's quirks.css): tables do not inherit text styles
     "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
     " font-size: medium; font-style: normal; text-align: start }\n"
+    "form:-internal-quirks { margin-bottom: 1em }\n"
+    "img[align=left i]:-internal-quirks { margin-right: 3px }\n"
+    "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
+    "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
+    "nobr { white-space: nowrap }\n"
+    "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
