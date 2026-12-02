@@ -48,7 +48,47 @@ color matches (within a cell up or down). A site that blocks one of the
 browsers (a bot check, an HTTP error) is left out of the pass rate, and
 listed.
 
-CORPUS_RESULTS
+Results, 2026-12-02, panel-shop-3. Both browsers ran on the same machine,
+Chromium with scripts off.
+
+- 138 sites; 29 excluded: 25 blocked Chromium (bot checks, empty pages,
+  maintenance pages) and 4 were refused to Galley (HTTP 403/503).
+- **109 compared: 68 score 90 or more (62%), 94 score 75 or more (86%);
+  mean 87.4.**
+- Run 1, the same 109 sites with the browser and Galley as of this
+  morning: 45 at 90 or more, 72 at 75 or more, mean 77.8.
+- By kind (compared, at 90 or more, mean):
+
+  | kind      | n  | >= 90 | mean |
+  |-----------|----|-------|------|
+  | docs      | 14 | 13    | 97.1 |
+  | small     | 16 | 14    | 93.9 |
+  | news      | 14 | 9     | 90.7 |
+  | shop      | 6  | 3     | 87.9 |
+  | ref       | 27 | 16    | 86.5 |
+  | wordpress | 10 | 3     | 82.4 |
+  | gov       | 13 | 6     | 78.8 |
+  | builder   | 9  | 4     | 75.9 |
+
+The worst compared sites and why:
+
+- allrecipes 11.3, duckduckgo 36.9: Chromium got an error or bot page that
+  the detector does not recognise. They are noise, not Galley.
+- australia.gov.au 12.7: Galley renders the page unstyled (its CSS did not
+  apply). Not yet reduced.
+- wix 18.6: Galley does not propagate body overflow to the viewport, so a
+  body with height:100% and overflow-x:hidden clips the page at 768px.
+  Reported with a reduced case.
+- squarespace 29.6: a scroll-driven hero; the no-JS page differs from the
+  JS page in Chromium too (JS score 25.4).
+- arcticcircle 41.4: a video hero (no video frames), and flex column
+  min-height grow (reported).
+- europa 54.7: multicol (on the lead's list).
+- css-tricks 56.0, whitehouse 61.9: video first frames, nav centring
+  overflow, and line-clamp (now drawn; it was not in this run).
+
+Not in this run: line-clamp, object-position, the Verdana fallback, Blink's
+border shading and the collapsed-border fix (committed after it).
 
 Fixed in the browser through the corpus: web fonts; transforms, group
 opacity, clip-path, filters and blend modes through an offscreen layer;
