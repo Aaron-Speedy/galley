@@ -112,8 +112,9 @@ typedef struct { float r, g, b, a; } gal_color;
     X(WSCOLLAPSE, COLLAPSE, "collapse") X(WSCOLLAPSE, PRESERVE, "preserve") \
     X(WSCOLLAPSE, PRESERVE_BREAKS, "preserve-breaks") X(WSCOLLAPSE, PRESERVE_SPACES, "preserve-spaces") \
     X(WSCOLLAPSE, BREAK_SPACES, "break-spaces")
-#define GAL_KWS_TEXTWRAP(X) X(TEXTWRAP, WRAP, "wrap") X(TEXTWRAP, NOWRAP, "nowrap") \
-    X(TEXTWRAP, BALANCE, "balance") X(TEXTWRAP, STABLE, "stable") X(TEXTWRAP, PRETTY, "pretty")
+#define GAL_KWS_TEXTWRAP(X) X(TEXTWRAP, WRAP, "wrap") X(TEXTWRAP, NOWRAP, "nowrap")
+#define GAL_KWS_TEXTWRAPSTYLE(X) X(TEXTWRAPSTYLE, AUTO, "auto") X(TEXTWRAPSTYLE, BALANCE, "balance") \
+    X(TEXTWRAPSTYLE, STABLE, "stable") X(TEXTWRAPSTYLE, PRETTY, "pretty")
 #define GAL_KWS_WORDBREAK(X) X(WORDBREAK, NORMAL, "normal") X(WORDBREAK, BREAK_ALL, "break-all") \
     X(WORDBREAK, KEEP_ALL, "keep-all") X(WORDBREAK, BREAK_WORD, "break-word")
 #define GAL_KWS_OVERFLOWWRAP(X) X(OVERFLOWWRAP, NORMAL, "normal") X(OVERFLOWWRAP, BREAK_WORD, "break-word") \
@@ -221,6 +222,7 @@ enum { GAL_KWS_TEXTALIGNLAST(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTTRANSFORM(GAL_KWENUM_) };
 enum { GAL_KWS_WSCOLLAPSE(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTWRAP(GAL_KWENUM_) };
+enum { GAL_KWS_TEXTWRAPSTYLE(GAL_KWENUM_) };
 enum { GAL_KWS_WORDBREAK(GAL_KWENUM_) };
 enum { GAL_KWS_OVERFLOWWRAP(GAL_KWENUM_) };
 enum { GAL_KWS_HYPHENS(GAL_KWENUM_) };
@@ -522,7 +524,7 @@ struct gal_cstyle {
     uint8_t text_align, text_align_last, text_transform;
     uint8_t ws_collapse, text_wrap, word_break, overflow_wrap;
     uint8_t hyphens, direction, unicode_bidi, writing_mode;
-    uint8_t vertical_align; uint8_t pad2[3];
+    uint8_t vertical_align, text_wrap_style; uint8_t pad2[2];
     gal_len vertical_align_len;
     gal_len text_indent;
     float   letter_spacing, word_spacing;   // px (normal: 0)

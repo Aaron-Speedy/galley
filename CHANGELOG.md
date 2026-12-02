@@ -205,6 +205,12 @@ The first release. Everything below is new.
   empty line's start; ones just before inline content join its
   anonymous block (and its first line); a block-level one with nothing
   before it on a line stays on that line.
+- `text-wrap-style` (`auto`, `balance`, `stable`, `pretty`) and the
+  `text-wrap` shorthand setting both longhands. Balance and pretty break
+  lines as Blink's score-based line breaker does: balance evens out the
+  first paragraph of up to 6 lines (bisecting the width when the scores
+  cannot); pretty re-breaks a paragraph's last 4 lines when its last
+  line is one short word. Both keep the greedy line count.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

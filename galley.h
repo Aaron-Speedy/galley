@@ -1086,8 +1086,9 @@ typedef struct { float r, g, b, a; } gal_color;
     X(WSCOLLAPSE, COLLAPSE, "collapse") X(WSCOLLAPSE, PRESERVE, "preserve") \
     X(WSCOLLAPSE, PRESERVE_BREAKS, "preserve-breaks") X(WSCOLLAPSE, PRESERVE_SPACES, "preserve-spaces") \
     X(WSCOLLAPSE, BREAK_SPACES, "break-spaces")
-#define GAL_KWS_TEXTWRAP(X) X(TEXTWRAP, WRAP, "wrap") X(TEXTWRAP, NOWRAP, "nowrap") \
-    X(TEXTWRAP, BALANCE, "balance") X(TEXTWRAP, STABLE, "stable") X(TEXTWRAP, PRETTY, "pretty")
+#define GAL_KWS_TEXTWRAP(X) X(TEXTWRAP, WRAP, "wrap") X(TEXTWRAP, NOWRAP, "nowrap")
+#define GAL_KWS_TEXTWRAPSTYLE(X) X(TEXTWRAPSTYLE, AUTO, "auto") X(TEXTWRAPSTYLE, BALANCE, "balance") \
+    X(TEXTWRAPSTYLE, STABLE, "stable") X(TEXTWRAPSTYLE, PRETTY, "pretty")
 #define GAL_KWS_WORDBREAK(X) X(WORDBREAK, NORMAL, "normal") X(WORDBREAK, BREAK_ALL, "break-all") \
     X(WORDBREAK, KEEP_ALL, "keep-all") X(WORDBREAK, BREAK_WORD, "break-word")
 #define GAL_KWS_OVERFLOWWRAP(X) X(OVERFLOWWRAP, NORMAL, "normal") X(OVERFLOWWRAP, BREAK_WORD, "break-word") \
@@ -1195,6 +1196,7 @@ enum { GAL_KWS_TEXTALIGNLAST(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTTRANSFORM(GAL_KWENUM_) };
 enum { GAL_KWS_WSCOLLAPSE(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTWRAP(GAL_KWENUM_) };
+enum { GAL_KWS_TEXTWRAPSTYLE(GAL_KWENUM_) };
 enum { GAL_KWS_WORDBREAK(GAL_KWENUM_) };
 enum { GAL_KWS_OVERFLOWWRAP(GAL_KWENUM_) };
 enum { GAL_KWS_HYPHENS(GAL_KWENUM_) };
@@ -1496,7 +1498,7 @@ struct gal_cstyle {
     uint8_t text_align, text_align_last, text_transform;
     uint8_t ws_collapse, text_wrap, word_break, overflow_wrap;
     uint8_t hyphens, direction, unicode_bidi, writing_mode;
-    uint8_t vertical_align; uint8_t pad2[3];
+    uint8_t vertical_align, text_wrap_style; uint8_t pad2[2];
     gal_len vertical_align_len;
     gal_len text_indent;
     float   letter_spacing, word_spacing;   // px (normal: 0)
@@ -12520,7 +12522,7 @@ static void gal_hasprecompute_(gal_t *t, gal_doc *d, gal_einfo const *E, gal_sel
 #define GAL_KWSETS(X) \
     X(DISPLAY) X(POSITION) X(FLOAT) X(CLEAR) X(BOXSIZING) X(OVERFLOW) X(VISIBILITY) \
     X(BORDERSTYLE) X(FONTSTYLE) X(TEXTALIGN) X(TEXTALIGNLAST) X(TEXTTRANSFORM) \
-    X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
+    X(WSCOLLAPSE) X(TEXTWRAP) X(TEXTWRAPSTYLE) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
     X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
@@ -12713,6 +12715,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TEXT_TRANSFORM, "text-transform", 1, KW, GAL_KS_TEXTTRANSFORM, text_transform, text_transform) \
     X(WHITE_SPACE_COLLAPSE, "white-space-collapse", 1, KW, GAL_KS_WSCOLLAPSE, ws_collapse, ws_collapse) \
     X(TEXT_WRAP_MODE, "text-wrap-mode", 1, KW, GAL_KS_TEXTWRAP, text_wrap, text_wrap) \
+    X(TEXT_WRAP_STYLE, "text-wrap-style", 1, KW, GAL_KS_TEXTWRAPSTYLE, text_wrap_style, text_wrap_style) \
     X(WORD_BREAK, "word-break", 1, KW, GAL_KS_WORDBREAK, word_break, word_break) \
     X(OVERFLOW_WRAP, "overflow-wrap", 1, KW, GAL_KS_OVERFLOWWRAP, overflow_wrap, overflow_wrap) \
     X(HYPHENS, "hyphens", 1, KW, GAL_KS_HYPHENS, hyphens, hyphens) \
@@ -15643,7 +15646,7 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_LIST_STYLE: out[n++] = GAL_P_LIST_STYLE_TYPE; out[n++] = GAL_P_LIST_STYLE_POSITION;
                             out[n++] = GAL_P_LIST_STYLE_IMAGE; break;
     case GAL_SH_WHITE_SPACE: out[n++] = GAL_P_WHITE_SPACE_COLLAPSE; out[n++] = GAL_P_TEXT_WRAP_MODE; break;
-    case GAL_SH_TEXT_WRAP: out[n++] = GAL_P_TEXT_WRAP_MODE; break;
+    case GAL_SH_TEXT_WRAP: out[n++] = GAL_P_TEXT_WRAP_MODE; out[n++] = GAL_P_TEXT_WRAP_STYLE; break;
     case GAL_SH_BACKGROUND: out[n++] = GAL_P_BACKGROUND_COLOR; out[n++] = GAL_P_BACKGROUND_IMAGE;
                             out[n++] = GAL_P_BACKGROUND_POSITION; out[n++] = GAL_P_BACKGROUND_SIZE;
                             out[n++] = GAL_P_BACKGROUND_REPEAT; out[n++] = GAL_P_BACKGROUND_ORIGIN;
@@ -16392,22 +16395,19 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         break;
     }
     case GAL_SH_TEXT_WRAP: {
-        i32 kw;
-        if (!gal_vkwset_(p, GAL_KS_TEXTWRAP, &kw)) {
-            gal_ctok const *k = gal_vpeek_(p);
-            if (!(gal_vident_(k, "auto"))) break;
-            p->i++;
-            kw = GAL_TEXTWRAP_WRAP;
+        // <text-wrap-mode> || <text-wrap-style>, either omitted is initial
+        i32 mode = -1, sty = -1, kw;
+        for (i32 q = 0; q < 2; q++) {
+            if (mode < 0 && gal_vkwset_(p, GAL_KS_TEXTWRAP, &kw)) mode = kw;
+            else if (sty < 0 && gal_vkwset_(p, GAL_KS_TEXTWRAPSTYLE, &kw)) sty = kw;
+            else break;
         }
-        // balance, pretty and stable are text-wrap-style; wrapping stays on
-        if (kw != GAL_TEXTWRAP_NOWRAP) kw = GAL_TEXTWRAP_WRAP;
-        k_tw: {
-            gal_ctok const *k2 = gal_vpeek_(p);
-            if (k2 && k2->type == GAL_T_IDENT) { p->i++; goto k_tw; }
-        }
-        v[0].kind = GAL_V_KW;
-        v[0].kw = (u16)kw;
+        if (mode < 0 && sty < 0) break;
+        v[0].kind = v[1].kind = GAL_V_KW;
+        v[0].kw = (u16)(mode < 0 ? GAL_TEXTWRAP_WRAP : mode);
+        v[1].kw = (u16)(sty < 0 ? GAL_TEXTWRAPSTYLE_AUTO : sty);
         gal_dpush_(p->t, o, GAL_P_TEXT_WRAP_MODE, imp, v[0]);
+        gal_dpush_(p->t, o, GAL_P_TEXT_WRAP_STYLE, imp, v[1]);
         ok = 1;
         break;
     }
@@ -23073,6 +23073,222 @@ static b32 gal_linehascontent_(gal_L *L, i32 b, gal_ipos s, gal_ipos e)
 }
 
 // Lay out the inline content of block container b.
+// ---- text-wrap-style: balance and pretty ----
+// As Blink's ScoreLineBreaker (Knuth-Plass scores as Android's Minikin):
+// a paragraph's break candidates, laid out as one long line, and the
+// break points of the best score for the same number of lines as the
+// greedy breaking gives.
+
+typedef struct {
+    gal_ipos at;     // the position the next line would start at
+    f32 nobrk;       // the paragraph's width up to there, spaces included
+    f32 ifbrk;       // up to the content before it (trailing spaces hang)
+} gal_wcand;
+
+#define GAL_WRAP_MAXC 256
+#define GAL_WRAP_EPS (1.0f / 64)   // LayoutUnit's epsilon, as Blink fits
+
+// The break candidates from pos to the paragraph's end (a forced break or
+// the end of the content), with sentinels at both ends; 0 when the
+// paragraph has floats, blocks or tabs (not optimised) or no room. *ended:
+// the scan reached the end (else it stopped after `limit` of width).
+static i32 gal_wrapcands_(gal_L *L, i32 b, gal_ipos pos, f32 cw, f32 cbh, f32 limit, gal_wcand *cd, b32 *ended)
+{
+    i32 n = 0;
+    f32 w = 0, wc = 0;
+    b32 any = 0;
+    i32 openk = -1;   // the first of the OPEN items just before p
+    f32 openw = 0;
+    gal_ipos p = pos;
+    *ended = 0;
+    cd[n].at = pos; cd[n].nobrk = cd[n].ifbrk = 0; n++;
+    while (gal_ipos_ok_(L, b, p)) {
+        if (w > limit || n >= GAL_WRAP_MAXC - 1) goto out;
+        gal_iitem *it = gal_iat_(L, b, p.k);
+        if (it->kind == GAL_II_TEXT) {
+            gal_lb *TX = &L->X[it->box];
+            if (p.p >= TX->npc) { p.k++; p.p = 0; continue; }
+            gal_piece *pc = &L->pc[TX->pc + p.p];
+            if (pc->kind == GAL_PK_BREAK) { *ended = 1; goto out; }
+            if (pc->kind == GAL_PK_TAB) return 0;
+            if (!any && pc->kind == GAL_PK_SPACE && pc->hang) { p.p++; continue; }
+            if (pc->brk && any) {
+                gal_wcand *k = &cd[n++];
+                if (p.p == 0 && openk >= 0) { k->at.k = openk; k->at.p = 0; k->nobrk = openw; }
+                else { k->at = p; k->nobrk = w; }
+                k->ifbrk = wc;
+            }
+            w += pc->w;
+            if (!(pc->kind == GAL_PK_SPACE && pc->hang)) { wc = w; any = 1; }
+            openk = -1;
+            p.p++;
+            continue;
+        }
+        if (it->kind == GAL_II_OPEN) {
+            if (openk < 0) { openk = p.k; openw = w; }
+            f32 e = gal_istart_(&L->B[it->box]);
+            w += e;
+            if (e != 0) { wc = w; any = 1; }
+        } else if (it->kind == GAL_II_CLOSE) {
+            f32 e = gal_iend_(&L->B[it->box]);
+            w += e;
+            if (e != 0) { wc = w; any = 1; }
+            openk = -1;
+        } else if (it->kind == GAL_II_ATOMIC) {
+            b32 wrap = L->B[L->B[it->box].parent].style->text_wrap != GAL_TEXTWRAP_NOWRAP;
+            f32 aw = gal_atomicw_(L, it->box, cw, cbh);
+            if (any && wrap && !(n > 1 && cd[n - 1].at.k == p.k && cd[n - 1].at.p == 0)) {
+                gal_wcand *k = &cd[n++];
+                k->at = p; k->nobrk = w; k->ifbrk = wc;
+            }
+            w += aw;
+            wc = w;
+            any = 1;
+            openk = -1;
+            if (wrap && n < GAL_WRAP_MAXC - 1) {
+                gal_wcand *k = &cd[n++];
+                k->at.k = p.k + 1; k->at.p = 0; k->nobrk = w; k->ifbrk = wc;
+            }
+        } else if (it->kind == GAL_II_BR) {
+            *ended = 1;
+            goto out;
+        } else if (it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) return 0;
+        p.k++; p.p = 0;
+    }
+    *ended = 1;
+out:
+    // a candidate after an atomic at the paragraph's end is no break
+    if (n > 1 && cd[n - 1].at.k == p.k && cd[n - 1].at.p == p.p) n--;
+    if (!*ended && n > 1) n--;   // the scan's end is no break point
+    cd[n].at = p; cd[n].nobrk = w; cd[n].ifbrk = wc; n++;
+    return n;
+}
+
+// Greedy breaking of candidates: the last candidate of each line into br
+// (ending with n - 1); returns the line count, or max + 1 when more.
+static i32 gal_wrapgreedy_(gal_wcand const *cd, i32 n, f32 av0, f32 av, i32 *br, i32 max)
+{
+    i32 i = 0, nl = 0;
+    for (;;) {
+        f32 a = (nl == 0 ? av0 : av) + GAL_WRAP_EPS;
+        if (cd[n - 1].ifbrk - cd[i].nobrk <= a) { br[nl++] = n - 1; return nl; }
+        i32 j = i + 1;
+        while (j + 1 < n - 1 && cd[j + 1].ifbrk - cd[i].nobrk <= a) j++;
+        if (nl >= max) return max + 1;
+        br[nl++] = j;
+        i = j;
+    }
+}
+
+// Blink's ComputeScores and ComputeBreakPoints; the line count, the break
+// indices in br.
+static i32 gal_wrapscore_(gal_L *L, gal_wcand const *cd, i32 n, f32 av0, f32 av, f32 fs, b32 balance, b32 justify, i32 *br, i32 max)
+{
+    gal_mark mk = gal_scratchmark_(L);
+    f32 *pen = (f32 *)gal_scratch_(L, (iz)sizeof(f32) * n);
+    f32 *sc = (f32 *)gal_scratch_(L, (iz)sizeof(f32) * n);
+    i32 *prev = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * n);
+    i32 *li = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * n);
+    for (i32 q = 0; q < n; q++) pen[q] = 0;
+    if (n >= 4) pen[n - 2] += 10000;   // typographic orphans (no hyphens here)
+    f32 wf = av * fs;
+    f32 linepen = justify ? 0 : wf * 2 * 2;
+    f32 const inf = 3.4e38f, overfull = 1e12f;
+    sc[0] = 0; prev[0] = 0; li[0] = 0;
+    i32 active = 0;
+    for (i32 end = 1; end < n; end++) {
+        b32 last = end == n - 1;
+        f32 best = inf;
+        i32 bestprev = 0;
+        i32 lastli = li[active];
+        f32 a = (lastli == 0 ? av0 : av) + GAL_WRAP_EPS;
+        f32 startedge = cd[end].ifbrk - a, besthope = 0;
+        for (i32 st = active; st < end; st++) {
+            if (li[st] != lastli) {
+                lastli = li[st];
+                f32 na = (lastli == 0 ? av0 : av) + GAL_WRAP_EPS;
+                if (na != a) { a = na; startedge = cd[end].ifbrk - a; besthope = 0; }
+            }
+            if (sc[st] + besthope >= best) continue;
+            f32 delta = cd[st].nobrk - startedge;
+            f32 ws = 0, extra = 0;
+            if ((last || !justify) && delta < 0) ws = overfull;
+            else if (last && !balance) extra = 4.0f * pen[st];
+            else if (delta < 0) ws = overfull;
+            else ws = delta * delta;
+            if (delta < 0) active = st + 1;
+            else besthope = ws;
+            f32 score = sc[st] + ws + extra;
+            if (score <= best) { best = score; bestprev = st; }
+        }
+        sc[end] = best + pen[end] + linepen;
+        prev[end] = bestprev;
+        li[end] = li[bestprev] + 1;
+    }
+    i32 nl = li[n - 1];
+    if (nl <= max) {
+        i32 q = nl;
+        for (i32 i = n - 1; i > 0 && q > 0; i = prev[i]) br[--q] = i;
+    }
+    gal_scratchreset_(L, mk);
+    return nl;
+}
+
+// Plan the break positions of the coming lines for text-wrap-style; the
+// count of planned line ends (the paragraph's last is left to the line
+// breaker), 0 for none. *susp: the paragraph's end was reached (decided).
+static i32 gal_wrapplan_(gal_L *L, i32 b, gal_lc const *c, gal_ipos pos, f32 av0, f32 av, b32 balance, gal_ipos *plan, gal_ipos *pend)
+{
+    gal_box *x = &L->B[b];
+    i32 max = balance ? 6 : 4;
+    gal_mark mk = gal_scratchmark_(L);
+    gal_wcand *cd = (gal_wcand *)gal_scratch_(L, (iz)sizeof(gal_wcand) * GAL_WRAP_MAXC);
+    b32 ended;
+    f32 cw = x->w - gal_pbh_(x);
+    i32 n = gal_wrapcands_(L, b, pos, cw, gal_childcbh_(L, b, c->cbh), (f32)(2 * max + 3) * (av > 1 ? av : 1), cd, &ended);
+    i32 np = 0;
+    pend->k = -1;
+    if (n < 2 || av <= 0) goto done;
+    if (ended) *pend = cd[n - 1].at;
+    i32 gbr[8], obr[8];
+    i32 ng = ended ? gal_wrapgreedy_(cd, n, av0, av, gbr, max) : max + 1;
+    if (ng > max || ng <= 1) goto done;
+    if (!balance) {
+        // only when the last line is short and one word (Blink's
+        // ShouldOptimize)
+        i32 ls = ng >= 2 ? gbr[ng - 2] : 0;
+        f32 lw = cd[n - 1].ifbrk - cd[ls].nobrk;
+        if (!(lw < av / 3 && ls == n - 2)) goto done;
+    }
+    b32 just = x->style->text_align == GAL_TEXTALIGN_JUSTIFY;
+    i32 no = n >= 5 ? gal_wrapscore_(L, cd, n, av0, av, x->style->font_size, balance, just, obr, max) : 0;
+    if (no == ng) {
+        for (i32 q = 0; q + 1 < no; q++) plan[np++] = cd[obr[q]].at;
+    } else if (balance) {
+        // Blink's fallback: bisect the narrowest width (in 1/64 px) that
+        // keeps the line count, the whole block one paragraph
+        if (!(ended && !gal_ipos_ok_(L, b, cd[n - 1].at))) goto done;
+        f32 sum = 0;
+        for (i32 q = 0, st = 0; q < ng; st = gbr[q], q++) sum += cd[gbr[q]].ifbrk - cd[st].nobrk;
+        i32 up = (i32)(av * 64), lo = (i32)(sum / (f32)ng * 0.8f * 64 + 0.5f);
+        while (lo + 64 < up) {
+            i32 mid = (up + lo) / 2;
+            f32 m = (f32)mid / 64;
+            i32 t[8];
+            if (gal_wrapgreedy_(cd, n, m - (av - av0), m, t, ng) <= ng) up = mid;
+            else lo = mid;
+        }
+        f32 m = (f32)up / 64;
+        i32 t[8];
+        i32 nt = gal_wrapgreedy_(cd, n, m - (av - av0), m, t, ng);
+        if (nt <= ng)
+            for (i32 q = 0; q + 1 < nt; q++) plan[np++] = cd[t[q]].at;
+    }
+done:
+    gal_scratchreset_(L, mk);
+    return np;
+}
+
 static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
 {
     gal_box *x = &L->B[b];
@@ -23115,6 +23331,13 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     i32 nopen = 0;
     gal_ipos pos = {0, 0};
     gal_bfc *F = c->bfc;
+    // text-wrap-style: planned line ends (balance: the first paragraph;
+    // pretty: a paragraph's last lines), and the end of the paragraph
+    // already decided on
+    gal_ipos plan[8], psusp = {-1, -1};
+    i32 nplan = 0, iplan = 0;
+    u8 tws = x->style->text_wrap != GAL_TEXTWRAP_NOWRAP ? x->style->text_wrap_style : (u8)GAL_TEXTWRAPSTYLE_AUTO;
+    b32 firstline = 1;
     while (gal_ipos_ok_(L, b, pos)) {
         // the band for this line (a first guess of its height: the strut)
         f32 a, d, lh;
@@ -23126,6 +23349,20 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         avr -= c->bx;
         f32 startx = avl + (I.first ? indent : 0);
         f32 avail = avr - startx;
+        if (iplan >= nplan && (tws == GAL_TEXTWRAPSTYLE_PRETTY || (tws == GAL_TEXTWRAPSTYLE_BALANCE && firstline)) &&
+            !(pos.k < psusp.k || (pos.k == psusp.k && pos.p < psusp.p))) {
+            // only at the full width (floats beside or below: not done)
+            f32 fl, fr;
+            gal_band_(F, c->by + I.y, c->by + I.y + GAL_INF, c->bx + I.cl, c->bx + I.cr, &fl, &fr);
+            nplan = iplan = 0;
+            if (fl <= c->bx + I.cl && fr >= c->bx + I.cr) {
+                gal_ipos pe;
+                f32 av = I.cr - I.cl;
+                nplan = gal_wrapplan_(L, b, c, pos, av - (I.first ? indent : 0), av, tws == GAL_TEXTWRAPSTYLE_BALANCE, plan, &pe);
+                if (pe.k >= 0) psusp = pe;
+            }
+        }
+        firstline = 0;
         // find the end of the line
         i32 pendf[64], npend = 0;   // floats that wait for the next line
         gal_ipos s = pos, brk = {-1, -1};
@@ -23139,6 +23376,12 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         i32 blockk = -1;
         f32 tallest = guessh;   // the strut, or the tallest atomic's margin box
         while (gal_ipos_ok_(L, b, p)) {
+            if (iplan < nplan && any && p.k == plan[iplan].k && p.p == plan[iplan].p) {
+                // a planned line end (text-wrap-style)
+                brk = p;
+                wbrk = wnohang;
+                break;
+            }
             gal_iitem *it = gal_iat_(L, b, p.k);
             if (it->kind == GAL_II_TEXT) {
                 gal_lb *TX = &L->X[it->box];
@@ -23411,6 +23654,10 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         }
         for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
         nopen = nopen2;
+        if (iplan < nplan) {
+            if (e.k == plan[iplan].k && e.p == plan[iplan].p) iplan++;
+            else nplan = iplan = 0;   // the line breaker went its own way
+        }
         // floats that did not fit on this line go below it (only those
         // before the break: later ones are met again on the next line)
         for (i32 q = 0; q < npend; q++) {

@@ -7,7 +7,7 @@
 #define GAL_KWSETS(X) \
     X(DISPLAY) X(POSITION) X(FLOAT) X(CLEAR) X(BOXSIZING) X(OVERFLOW) X(VISIBILITY) \
     X(BORDERSTYLE) X(FONTSTYLE) X(TEXTALIGN) X(TEXTALIGNLAST) X(TEXTTRANSFORM) \
-    X(WSCOLLAPSE) X(TEXTWRAP) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
+    X(WSCOLLAPSE) X(TEXTWRAP) X(TEXTWRAPSTYLE) X(WORDBREAK) X(OVERFLOWWRAP) X(HYPHENS) X(DIRECTION) \
     X(UNICODEBIDI) X(WRITINGMODE) X(VALIGN) X(LISTPOS) X(FLEXDIR) X(FLEXWRAP) X(ALIGN) \
     X(GRIDFLOW) X(TABLELAYOUT) X(BORDERCOLLAPSE) X(CAPTIONSIDE) X(EMPTYCELLS) \
     X(OBJECTFIT) X(TRANSFORMBOX) X(BLEND) X(ISOLATION) X(CONTAINERTYPE) X(FILLRULE) X(LINECAP) X(LINEJOIN) X(ANIMDIR) X(ANIMFILL) X(TEXTOVERFLOW) X(BOXORIENT) X(POINTEREVENTS) X(DECOSTYLE) X(BGREPEAT) X(BGBOX) \
@@ -200,6 +200,7 @@ enum { GAL_AL_JCONTENT, GAL_AL_ACONTENT, GAL_AL_AITEMS, GAL_AL_ASELF, GAL_AL_JIT
     X(TEXT_TRANSFORM, "text-transform", 1, KW, GAL_KS_TEXTTRANSFORM, text_transform, text_transform) \
     X(WHITE_SPACE_COLLAPSE, "white-space-collapse", 1, KW, GAL_KS_WSCOLLAPSE, ws_collapse, ws_collapse) \
     X(TEXT_WRAP_MODE, "text-wrap-mode", 1, KW, GAL_KS_TEXTWRAP, text_wrap, text_wrap) \
+    X(TEXT_WRAP_STYLE, "text-wrap-style", 1, KW, GAL_KS_TEXTWRAPSTYLE, text_wrap_style, text_wrap_style) \
     X(WORD_BREAK, "word-break", 1, KW, GAL_KS_WORDBREAK, word_break, word_break) \
     X(OVERFLOW_WRAP, "overflow-wrap", 1, KW, GAL_KS_OVERFLOWWRAP, overflow_wrap, overflow_wrap) \
     X(HYPHENS, "hyphens", 1, KW, GAL_KS_HYPHENS, hyphens, hyphens) \
@@ -3130,7 +3131,7 @@ static i32 gal_shlong_(i32 sh, i32 *out)
     case GAL_SH_LIST_STYLE: out[n++] = GAL_P_LIST_STYLE_TYPE; out[n++] = GAL_P_LIST_STYLE_POSITION;
                             out[n++] = GAL_P_LIST_STYLE_IMAGE; break;
     case GAL_SH_WHITE_SPACE: out[n++] = GAL_P_WHITE_SPACE_COLLAPSE; out[n++] = GAL_P_TEXT_WRAP_MODE; break;
-    case GAL_SH_TEXT_WRAP: out[n++] = GAL_P_TEXT_WRAP_MODE; break;
+    case GAL_SH_TEXT_WRAP: out[n++] = GAL_P_TEXT_WRAP_MODE; out[n++] = GAL_P_TEXT_WRAP_STYLE; break;
     case GAL_SH_BACKGROUND: out[n++] = GAL_P_BACKGROUND_COLOR; out[n++] = GAL_P_BACKGROUND_IMAGE;
                             out[n++] = GAL_P_BACKGROUND_POSITION; out[n++] = GAL_P_BACKGROUND_SIZE;
                             out[n++] = GAL_P_BACKGROUND_REPEAT; out[n++] = GAL_P_BACKGROUND_ORIGIN;
@@ -3879,22 +3880,19 @@ static b32 gal_pshorthand_(gal_vp *p, i32 sh, b32 imp, gal_declv *o)
         break;
     }
     case GAL_SH_TEXT_WRAP: {
-        i32 kw;
-        if (!gal_vkwset_(p, GAL_KS_TEXTWRAP, &kw)) {
-            gal_ctok const *k = gal_vpeek_(p);
-            if (!(gal_vident_(k, "auto"))) break;
-            p->i++;
-            kw = GAL_TEXTWRAP_WRAP;
+        // <text-wrap-mode> || <text-wrap-style>, either omitted is initial
+        i32 mode = -1, sty = -1, kw;
+        for (i32 q = 0; q < 2; q++) {
+            if (mode < 0 && gal_vkwset_(p, GAL_KS_TEXTWRAP, &kw)) mode = kw;
+            else if (sty < 0 && gal_vkwset_(p, GAL_KS_TEXTWRAPSTYLE, &kw)) sty = kw;
+            else break;
         }
-        // balance, pretty and stable are text-wrap-style; wrapping stays on
-        if (kw != GAL_TEXTWRAP_NOWRAP) kw = GAL_TEXTWRAP_WRAP;
-        k_tw: {
-            gal_ctok const *k2 = gal_vpeek_(p);
-            if (k2 && k2->type == GAL_T_IDENT) { p->i++; goto k_tw; }
-        }
-        v[0].kind = GAL_V_KW;
-        v[0].kw = (u16)kw;
+        if (mode < 0 && sty < 0) break;
+        v[0].kind = v[1].kind = GAL_V_KW;
+        v[0].kw = (u16)(mode < 0 ? GAL_TEXTWRAP_WRAP : mode);
+        v[1].kw = (u16)(sty < 0 ? GAL_TEXTWRAPSTYLE_AUTO : sty);
         gal_dpush_(p->t, o, GAL_P_TEXT_WRAP_MODE, imp, v[0]);
+        gal_dpush_(p->t, o, GAL_P_TEXT_WRAP_STYLE, imp, v[1]);
         ok = 1;
         break;
     }

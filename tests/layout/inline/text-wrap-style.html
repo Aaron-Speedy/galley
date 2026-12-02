@@ -1,0 +1,21 @@
+<!DOCTYPE html>
+<link rel=stylesheet href=../ahem.css>
+<title>inline/text-wrap-style: balance (up to 6 lines, the first paragraph) and pretty (the last 4 lines of a paragraph whose last line is one short word)</title>
+<style>
+div{width:200px;margin-bottom:10px}
+.b{text-wrap:balance} .p{text-wrap-style:pretty}
+</style>
+<div class=b>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX</div>
+<div class=b>XXXXX XXX XXXX XX XXXXXX X</div>
+<div class=b>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XX XXXX XXX XX X XXXXX XX</div>
+<div class=b>XX XXX XX XXXX XXX XX X XXXXX XX<br>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX</div>
+<div class=b style="text-align:center">XX <b>XXX XX</b> XXXX <i>XXX</i> XX X XXXXX XX</div>
+<div class=b style="width:150px;text-indent:30px">XXX XX XXXX XX XXX XXXXX XX X XXX</div>
+<div class=b>XXXXXXXXXXXXXXXXXXXXXXX XX</div>
+<div class=p>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XX X</div>
+<div class=p>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XX</div>
+<div class=p>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XXXXXX</div>
+<div class=p>XX XXX XX XXXX XXX XX X XXXXX XX XXX X<br>XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XX</div>
+<div class=p style="text-align:justify">XX XXX XX XXXX XXX XX X XXXXX XX XXX XX XXXX XXX XX X XXXXX XX X</div>
+<div style="text-wrap:wrap pretty">XXXXX XXXXX XXXXX XXXXX XXXXX XXXXX XX</div>
+<div class=p>XXXXX XXXXX XXXXX XXXXX XXXXX XXXXX XXXXX XXXXX XX</div>
