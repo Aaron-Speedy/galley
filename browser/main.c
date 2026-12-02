@@ -1,0 +1,333 @@
+// Unlicense (public domain): see LICENSE in the repository root
+//
+// galley-browser: the entry point. With a window (SDL3) it is the
+// browser; the headless modes never touch the display:
+//
+//   --shot URL OUT.png    render a page (or with --chrome, the whole
+//                         browser) to a PNG
+//   --script FILE         drive the browser with scripted input, headless
+//   --layout URL          print Galley's box tree
+//   --times URL           print Galley's timings for a page
+#include "gb.h"
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <math.h>
+#include <SDL3/SDL.h>
+
+static void usage(FILE *f)
+{
+    fprintf(f,
+        GB_NAME " " GB_VERSION " (Galley " GALLEY_VERSION ")\n"
+        "usage: galley-browser [URL]\n"
+        "       galley-browser --shot URL OUT.png [--size WxH] [--full] [--zoom Z] [--dpr D] [--chrome] [--dark]\n"
+        "       galley-browser --script FILE [--size WxH] [--dpr D]\n"
+        "       galley-browser --layout URL [--size WxH]\n"
+        "       galley-browser --times URL [--size WxH]\n"
+        "       galley-browser --version | --help\n"
+        "Keys: Ctrl+K opens the command palette; F1 shows every key.\n");
+}
+
+// ------------------------------------------------------------ headless
+
+static int wait_loaded(gb_app *a)
+{
+    double t0 = gb_now();
+    while (app_busy(a)) {
+        app_tick(a);
+        struct timespec ts = {0, 5 * 1000 * 1000};
+        nanosleep(&ts, 0);
+        if (gb_now() - t0 > 120) return 0;
+    }
+    app_tick(a);
+    return 1;
+}
+
+static int shot(char const *url, char const *out, int w, int h, float zoom, float dpr, int full, int chrome, int dark)
+{
+    if (chrome) {
+        gb_app *a = app_new((int)(w * dpr), (int)(h * dpr), dpr);
+        if (dark) app_command(a, "Toggle dark preference");
+        app_open(a, url);
+        wait_loaded(a);
+        gb_canvas *c = app_paint(a);
+        int ok = pt_png(c, out);
+        app_free(a);
+        return ok ? 0 : 1;
+    }
+    char *u = url_from_input(url);
+    float scale = zoom * dpr;
+    gb_page *p = page_load(u, (float)w / zoom, (float)h / zoom, scale, dark);
+    free(u);
+    int H = (int)(h * dpr);
+    if (full) {
+        float dh = p->doch * scale;
+        H = dh > 16384 ? 16384 : (int)ceilf(dh);
+        if (H < 1) H = 1;
+    }
+    gb_canvas c = {0};
+    c.w = (int)(w * dpr); c.h = H; c.stride = c.w;
+    c.px = gb_xalloc((ptrdiff_t)c.w * c.h * 4);
+    pt_noclip(&c);
+    gb_view v = {0};
+    v.w = c.w; v.h = c.h;
+    page_paint(p, &c, &v);
+    int ok = pt_png(&c, out);
+    if (p->err[0]) fprintf(stderr, "galley-browser: %s\n", p->err);
+    free(c.px);
+    page_free(p);
+    return ok ? 0 : 1;
+}
+
+static int parse_key(char const *s, int *key, int *mods)
+{
+    *mods = 0;
+    for (;;) {
+        if (!strncasecmp(s, "ctrl+", 5)) { *mods |= M_CTRL; s += 5; }
+        else if (!strncasecmp(s, "shift+", 6)) { *mods |= M_SHIFT; s += 6; }
+        else if (!strncasecmp(s, "alt+", 4)) { *mods |= M_ALT; s += 4; }
+        else break;
+    }
+    static struct { char const *n; int k; } const names[] = {
+        {"esc", K_ESC}, {"enter", K_ENTER}, {"backspace", K_BACKSPACE}, {"delete", K_DELETE}, {"tab", K_TAB},
+        {"left", K_LEFT}, {"right", K_RIGHT}, {"up", K_UP}, {"down", K_DOWN}, {"pageup", K_PGUP},
+        {"pagedown", K_PGDN}, {"home", K_HOME}, {"end", K_END}, {"space", K_SPACE}, {"f1", K_F1},
+        {"f3", K_F3}, {"f5", K_F5}, {"f12", K_F12},
+    };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++) if (!strcasecmp(s, names[i].n)) { *key = names[i].k; return 1; }
+    if (strlen(s) == 1) { *key = (unsigned char)s[0]; return 1; }
+    return 0;
+}
+
+// A script: one command per line.
+//   size W H | open URL | wait | key KEY | type TEXT | move X Y | click X Y [BUTTON]
+//   wheel DY | command NAME | shot OUT.png | echo TEXT
+// Coordinates are UI px (multiplied by the dpr).
+static int script(char const *path, int w, int h, float dpr)
+{
+    FILE *f = fopen(path, "r");
+    if (!f) { fprintf(stderr, "galley-browser: cannot read %s\n", path); return 1; }
+    gb_app *a = app_new((int)(w * dpr), (int)(h * dpr), dpr);
+    char line[4096];
+    int status = 0, ln = 0;
+    while (fgets(line, sizeof line, f)) {
+        ln++;
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        char *arg = strchr(line, ' ');
+        if (arg) *arg++ = 0; else arg = line + n;
+        if (!line[0] || line[0] == '#') continue;
+        if (!strcmp(line, "size")) { int W = 0, H = 0; sscanf(arg, "%d %d", &W, &H); app_resize(a, (int)(W * dpr), (int)(H * dpr), dpr); }
+        else if (!strcmp(line, "open")) app_open(a, arg);
+        else if (!strcmp(line, "wait")) wait_loaded(a);
+        else if (!strcmp(line, "key")) { int k, m; if (parse_key(arg, &k, &m)) app_key(a, k, m); else fprintf(stderr, "%s:%d: bad key %s\n", path, ln, arg); }
+        else if (!strcmp(line, "type")) app_text(a, arg);
+        else if (!strcmp(line, "move")) { float x = 0, y = 0; sscanf(arg, "%f %f", &x, &y); app_mouse(a, x * dpr, y * dpr); }
+        else if (!strcmp(line, "click")) { float x = 0, y = 0; int b = 1; sscanf(arg, "%f %f %d", &x, &y, &b); app_click(a, x * dpr, y * dpr, b); }
+        else if (!strcmp(line, "wheel")) { float dy = 0; sscanf(arg, "%f", &dy); app_wheel(a, 0, dy, 0); }
+        else if (!strcmp(line, "command")) app_command(a, arg);
+        else if (!strcmp(line, "shot")) { app_tick(a); if (!pt_png(app_paint(a), arg)) status = 1; }
+        else if (!strcmp(line, "echo")) printf("%s\n", arg);
+        else if (!strcmp(line, "title")) printf("%s\n", app_title(a));
+        else { fprintf(stderr, "%s:%d: unknown command %s\n", path, ln, line); status = 1; }
+    }
+    fclose(f);
+    wait_loaded(a);
+    app_free(a);
+    return status;
+}
+
+static int dump(char const *url, int w, int h, int layout)
+{
+    char *u = url_from_input(url);
+    gb_page *p = page_load(u, (float)w, (float)h, 1, 0);
+    free(u);
+    if (layout && p->doc) {
+        ptrdiff_t n = gal_dump_layout(p->doc, 0, 0);
+        char *b = malloc((size_t)n + 1);
+        gal_dump_layout(p->doc, b, n + 1);
+        fwrite(b, 1, (size_t)n, stdout);
+        free(b);
+    } else if (p->doc) {
+        printf("url     %s\nfetch   %.2f ms\nparse   %.2f ms\nstyle   %.2f ms\nlayout  %.2f ms\n"
+               "nodes   %d\nboxes   %d\nruns    %d\nsheets  %d\nimages  %d\nheight  %.0f\n",
+               p->url, p->t.fetch, p->t.parse, p->t.style, p->t.layout, p->doc->nnodes, p->doc->nboxes,
+               p->doc->nruns, p->nsheets, p->nimgs, p->doch);
+    }
+    int bad = p->err[0] != 0;
+    if (bad) fprintf(stderr, "galley-browser: %s\n", p->err);
+    page_free(p);
+    return bad;
+}
+
+// ------------------------------------------------------------ the window
+
+static void set_clip(char const *s) { SDL_SetClipboardText(s); }
+static char *get_clip(void)
+{
+    char *t = SDL_GetClipboardText();
+    char *r = t ? gb_strdup(t) : 0;
+    SDL_free(t);
+    return r;
+}
+
+static int map_key(SDL_Keycode k)
+{
+    switch (k) {
+    case SDLK_ESCAPE: return K_ESC;
+    case SDLK_RETURN: case SDLK_KP_ENTER: return K_ENTER;
+    case SDLK_BACKSPACE: return K_BACKSPACE;
+    case SDLK_DELETE: return K_DELETE;
+    case SDLK_TAB: return K_TAB;
+    case SDLK_LEFT: return K_LEFT;
+    case SDLK_RIGHT: return K_RIGHT;
+    case SDLK_UP: return K_UP;
+    case SDLK_DOWN: return K_DOWN;
+    case SDLK_PAGEUP: return K_PGUP;
+    case SDLK_PAGEDOWN: return K_PGDN;
+    case SDLK_HOME: return K_HOME;
+    case SDLK_END: return K_END;
+    case SDLK_SPACE: return K_SPACE;
+    case SDLK_F1: return K_F1;
+    case SDLK_F3: return K_F3;
+    case SDLK_F5: return K_F5;
+    case SDLK_F12: return K_F12;
+    case SDLK_AC_BACK: return K_BACK;
+    case SDLK_AC_FORWARD: return K_FORWARD;
+    case SDLK_KP_PLUS: return '+';
+    case SDLK_KP_MINUS: return '-';
+    }
+    if (k >= 32 && k < 127) return (int)k;
+    return K_NONE;
+}
+
+static int window(char const *url)
+{
+    if (!SDL_Init(SDL_INIT_VIDEO)) { fprintf(stderr, "galley-browser: %s\n", SDL_GetError()); return 1; }
+    SDL_Window *win = SDL_CreateWindow(GB_NAME, 1200, 860, SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY);
+    if (!win) { fprintf(stderr, "galley-browser: %s\n", SDL_GetError()); return 1; }
+    SDL_Renderer *ren = SDL_CreateRenderer(win, 0);
+    if (!ren) { fprintf(stderr, "galley-browser: %s\n", SDL_GetError()); return 1; }
+    SDL_SetRenderVSync(ren, 1);
+    int pw, ph;
+    SDL_GetWindowSizeInPixels(win, &pw, &ph);
+    float dens = SDL_GetWindowPixelDensity(win), dscale = SDL_GetWindowDisplayScale(win);
+    float dpr = dscale > 0 ? dscale : dens > 0 ? dens : 1;
+    gb_app *a = app_new(pw, ph, dpr);
+    app_set_clipboard(a, set_clip, get_clip);
+    SDL_Texture *tex = 0;
+    int tw = 0, th = 0;
+    SDL_Cursor *cursors[4] = {SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_DEFAULT), SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_POINTER),
+                              SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_TEXT), SDL_CreateSystemCursor(SDL_SYSTEM_CURSOR_PROGRESS)};
+    int cur = -1;
+    app_open(a, url && *url ? url : "about:help");
+    SDL_StartTextInput(win);
+    int dirty = 1;
+    char lasttitle[512] = "";
+    while (!app_quit(a)) {
+        SDL_Event e;
+        int got = SDL_WaitEventTimeout(&e, app_busy(a) ? 16 : 100);
+        while (got) {
+            float k = dens > 0 ? dens : 1;   // event coordinates are in window units
+            switch (e.type) {
+            case SDL_EVENT_QUIT: app_command(a, "Quit"); break;
+            case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED: case SDL_EVENT_WINDOW_RESIZED: case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
+                SDL_GetWindowSizeInPixels(win, &pw, &ph);
+                dens = SDL_GetWindowPixelDensity(win);
+                dscale = SDL_GetWindowDisplayScale(win);
+                app_resize(a, pw, ph, dscale > 0 ? dscale : dens);
+                break;
+            case SDL_EVENT_KEY_DOWN: {
+                int m = 0;
+                if (e.key.mod & SDL_KMOD_CTRL) m |= M_CTRL;
+                if (e.key.mod & SDL_KMOD_SHIFT) m |= M_SHIFT;
+                if (e.key.mod & SDL_KMOD_ALT) m |= M_ALT;
+                int key = map_key(e.key.key);
+                // printable keys without Ctrl or Alt arrive as text instead
+                if (key && (key >= K_ESC || (m & (M_CTRL | M_ALT)))) app_key(a, key, m);
+                break;
+            }
+            case SDL_EVENT_TEXT_INPUT: {
+                SDL_Keymod mod = SDL_GetModState();
+                if (!(mod & (SDL_KMOD_CTRL | SDL_KMOD_ALT)) && strcmp(e.text.text, " ")) app_text(a, e.text.text);
+                else if (!strcmp(e.text.text, " ")) {
+                    // space: text in a field, else a page scroll (sent as a key)
+                    app_text(a, " ");
+                }
+                break;
+            }
+            case SDL_EVENT_MOUSE_MOTION: app_mouse(a, e.motion.x * k, e.motion.y * k); break;
+            case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+                int b = e.button.button == SDL_BUTTON_LEFT ? 1 : e.button.button == SDL_BUTTON_MIDDLE ? 2 :
+                        e.button.button == SDL_BUTTON_X1 ? 4 : e.button.button == SDL_BUTTON_X2 ? 5 : 3;
+                app_click(a, e.button.x * k, e.button.y * k, b);
+                break;
+            }
+            case SDL_EVENT_MOUSE_WHEEL: {
+                SDL_Keymod mod = SDL_GetModState();
+                int m = (mod & SDL_KMOD_CTRL ? M_CTRL : 0) | (mod & SDL_KMOD_SHIFT ? M_SHIFT : 0);
+                app_wheel(a, e.wheel.x, e.wheel.y, m);
+                break;
+            }
+            }
+            dirty = 1;
+            got = SDL_PollEvent(&e);
+        }
+        if (app_tick(a)) dirty = 1;
+        if (app_busy(a)) dirty = 1;   // the loading bar moves
+        if (!dirty) continue;
+        dirty = 0;
+        gb_canvas *c = app_paint(a);
+        if (!tex || tw != c->w || th != c->h) {
+            if (tex) SDL_DestroyTexture(tex);
+            tex = SDL_CreateTexture(ren, SDL_PIXELFORMAT_XRGB8888, SDL_TEXTUREACCESS_STREAMING, c->w, c->h);
+            tw = c->w; th = c->h;
+        }
+        SDL_UpdateTexture(tex, 0, c->px, c->stride * 4);
+        SDL_RenderTexture(ren, tex, 0, 0);
+        SDL_RenderPresent(ren);
+        char const *t = app_title(a);
+        if (strcmp(t, lasttitle)) { SDL_SetWindowTitle(win, t); snprintf(lasttitle, sizeof lasttitle, "%s", t); }
+        int want = app_cursor(a);
+        if (want != cur && want >= 0 && want < 4 && cursors[want]) { SDL_SetCursor(cursors[want]); cur = want; }
+    }
+    app_free(a);
+    SDL_DestroyTexture(tex);
+    SDL_DestroyRenderer(ren);
+    SDL_DestroyWindow(win);
+    SDL_Quit();
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    font_init();
+    net_init();
+    int w = 1024, h = 768, full = 0, chrome = 0, dark = 0;
+    float zoom = 1, dpr = 1;
+    char const *mode = 0, *a1 = 0, *a2 = 0, *url = 0;
+    for (int i = 1; i < argc; i++) {
+        char const *s = argv[i];
+        if (!strcmp(s, "--help") || !strcmp(s, "-h")) { usage(stdout); return 0; }
+        if (!strcmp(s, "--version")) { printf(GB_NAME " " GB_VERSION " (Galley " GALLEY_VERSION ")\n"); return 0; }
+        if (!strcmp(s, "--size") && i + 1 < argc) { if (sscanf(argv[++i], "%dx%d", &w, &h) != 2 || w < 16 || h < 16 || w > 16384 || h > 16384) { fprintf(stderr, "galley-browser: bad --size\n"); return 2; } }
+        else if (!strcmp(s, "--zoom") && i + 1 < argc) zoom = (float)atof(argv[++i]);
+        else if (!strcmp(s, "--dpr") && i + 1 < argc) dpr = (float)atof(argv[++i]);
+        else if (!strcmp(s, "--full")) full = 1;
+        else if (!strcmp(s, "--chrome")) chrome = 1;
+        else if (!strcmp(s, "--dark")) dark = 1;
+        else if (!strcmp(s, "--shot") && i + 2 < argc) { mode = "shot"; a1 = argv[++i]; a2 = argv[++i]; }
+        else if (!strcmp(s, "--script") && i + 1 < argc) { mode = "script"; a1 = argv[++i]; }
+        else if (!strcmp(s, "--layout") && i + 1 < argc) { mode = "layout"; a1 = argv[++i]; }
+        else if (!strcmp(s, "--times") && i + 1 < argc) { mode = "times"; a1 = argv[++i]; }
+        else if (s[0] == '-' && s[1]) { fprintf(stderr, "galley-browser: unknown option %s\n", s); usage(stderr); return 2; }
+        else url = s;
+    }
+    if (zoom < .1f || zoom > 10) zoom = 1;
+    if (dpr < .5f || dpr > 4) dpr = 1;
+    if (mode && !strcmp(mode, "shot")) return shot(a1, a2, w, h, zoom, dpr, full, chrome, dark);
+    if (mode && !strcmp(mode, "script")) return script(a1, w, h, dpr);
+    if (mode && !strcmp(mode, "layout")) return dump(a1, w, h, 1);
+    if (mode && !strcmp(mode, "times")) return dump(a1, w, h, 0);
+    return window(url);
+}

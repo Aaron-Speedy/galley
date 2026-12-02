@@ -1,0 +1,574 @@
+// Unlicense (public domain): see LICENSE in the repository root
+//
+// A page: a document and the resources it uses, and Galley's work on it.
+//
+// Loading fetches the document, then builds it: parse, fetch the style
+// sheets and images it names (in parallel, once), style, fetch the
+// background images the styles name, lay out. Resources stay in the page,
+// so a rebuild for a new viewport (a resize, a zoom) never touches the
+// network: it parses, styles and lays out again from memory into a fresh
+// arena, which is simple and, for real pages, a few tens of milliseconds.
+#include "gb.h"
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <ctype.h>
+
+#define MAX_DOC   (64 << 20)
+#define MAX_SHEET (8 << 20)
+#define MAX_IMG   (24 << 20)
+#define MAX_IMGS  400
+
+char const *ui_about(char const *name);   // ui.c: about: pages
+
+// ------------------------------------------------------------ resources
+
+static gb_sheetent *sheet_find(gb_page *p, char const *url)
+{
+    for (int i = 0; i < p->nsheets; i++) if (!strcmp(p->sheets[i].url, url)) return &p->sheets[i];
+    return 0;
+}
+
+static void sheet_add(gb_page *p, char const *url, gb_fetch *f, int ok)
+{
+    if (sheet_find(p, url)) return;
+    if (p->nsheets == p->capsheets) {
+        p->capsheets = p->capsheets ? 2 * p->capsheets : 16;
+        p->sheets = realloc(p->sheets, (size_t)p->capsheets * sizeof *p->sheets);
+    }
+    gb_sheetent *e = &p->sheets[p->nsheets++];
+    memset(e, 0, sizeof *e);
+    e->url = gb_strdup(url);
+    e->ok = ok;
+    if (ok) { net_to_utf8(&f->body, f->charset, 0); e->data = f->body; memset(&f->body, 0, sizeof f->body); }
+}
+
+static gb_imgent *img_find(gb_page *p, char const *url)
+{
+    for (int i = 0; i < p->nimgs; i++) if (!strcmp(p->imgs[i].url, url)) return &p->imgs[i];
+    return 0;
+}
+
+static void img_add(gb_page *p, char const *url, gb_fetch *f, int ok)
+{
+    if (img_find(p, url)) return;
+    if (p->nimgs == p->capimgs) {
+        p->capimgs = p->capimgs ? 2 * p->capimgs : 32;
+        p->imgs = realloc(p->imgs, (size_t)p->capimgs * sizeof *p->imgs);
+    }
+    gb_imgent *e = &p->imgs[p->nimgs++];
+    memset(e, 0, sizeof *e);
+    e->url = gb_strdup(url);
+    if (ok) image_decode(f->body.data, f->body.len, f->ctype, &e->img);
+}
+
+gb_image *page_image(gb_page *p, char const *url)
+{
+    char *abs = url_resolve(p->base, url);
+    pthread_mutex_lock(&p->lock);
+    gb_imgent *e = img_find(p, abs);
+    pthread_mutex_unlock(&p->lock);
+    free(abs);
+    return e && e->img.ok ? &e->img : 0;
+}
+
+// Fetch the URLs not yet cached, in parallel; kind 0 sheets, 1 images.
+static void fetch_all(gb_page *p, char **urls, int n, int kind)
+{
+    if (!n || p->offline) return;
+    gb_fetch *out = gb_xalloc((ptrdiff_t)n * (ptrdiff_t)sizeof *out);
+    double t0 = gb_now();
+    net_get_many((char const *const *)urls, n, out, kind ? MAX_IMG : MAX_SHEET);
+    p->t.fetch += (gb_now() - t0) * 1000;
+    pthread_mutex_lock(&p->lock);
+    for (int i = 0; i < n; i++) {
+        int ok = out[i].status >= 200 && out[i].status < 300;
+        if (kind) img_add(p, urls[i], &out[i], ok);
+        else sheet_add(p, urls[i], &out[i], ok);
+        net_free(&out[i]);
+    }
+    pthread_mutex_unlock(&p->lock);
+    free(out);
+}
+
+typedef struct { char **v; int n, cap; } strlist;
+
+static void sl_add(strlist *l, char *s)
+{
+    for (int i = 0; i < l->n; i++) if (!strcmp(l->v[i], s)) { free(s); return; }
+    if (l->n == l->cap) { l->cap = l->cap ? 2 * l->cap : 32; l->v = realloc(l->v, (size_t)l->cap * sizeof *l->v); }
+    l->v[l->n++] = s;
+}
+
+static void sl_free(strlist *l)
+{
+    for (int i = 0; i < l->n; i++) free(l->v[i]);
+    free(l->v);
+    memset(l, 0, sizeof *l);
+}
+
+static char *cstr(gal_str s) { return gb_strndup(s.data ? s.data : "", s.data ? s.len : 0); }
+
+static int has_token(gal_str v, char const *tok)
+{
+    ptrdiff_t n = (ptrdiff_t)strlen(tok);
+    for (ptrdiff_t i = 0; i < v.len;) {
+        while (i < v.len && isspace((unsigned char)v.data[i])) i++;
+        ptrdiff_t j = i;
+        while (j < v.len && !isspace((unsigned char)v.data[j])) j++;
+        if (j - i == n && !strncasecmp(v.data + i, tok, (size_t)n)) return 1;
+        i = j;
+    }
+    return 0;
+}
+
+// ------------------------------------------------------------ host callbacks
+
+static int32_t host_fetch(void *ctx, gal_str base, gal_str url, gal_arena *a, gal_str *out)
+{
+    gb_page *p = ctx;
+    char *b = base.len ? cstr(base) : gb_strdup(p->base);
+    char *u = cstr(url);
+    char *abs = url_resolve(b, u);
+    free(b); free(u);
+    pthread_mutex_lock(&p->lock);
+    gb_sheetent *e = sheet_find(p, abs);
+    pthread_mutex_unlock(&p->lock);
+    if (!e && !p->offline) {   // an @import found while styling
+        gb_fetch f;
+        double t0 = gb_now();
+        int ok = net_get(abs, &f, MAX_SHEET);
+        pthread_mutex_lock(&p->lock);
+        p->t.fetch += (gb_now() - t0) * 1000;
+        sheet_add(p, abs, &f, ok);
+        e = sheet_find(p, abs);
+        pthread_mutex_unlock(&p->lock);
+        net_free(&f);
+    }
+    free(abs);
+    if (!e || !e->ok) return 0;
+    char *m = gal_alloc(a, e->data.len + 1, 1);
+    if (!m) return 0;
+    memcpy(m, e->data.data, (size_t)e->data.len);
+    out->data = m;
+    out->len = e->data.len;
+    return 1;
+}
+
+static int32_t host_image(void *ctx, gal_str tag, gal_str url, float *w, float *h)
+{
+    (void)tag;
+    char *u = cstr(url);
+    gb_image *im = page_image(ctx, u);
+    free(u);
+    if (!im) return 0;
+    *w = (float)im->w;
+    *h = (float)im->h;
+    return 1;
+}
+
+static void host_measure(void *ctx, int32_t font, float size, gal_str const *runs, int32_t n, float *w)
+{
+    gb_page *p = ctx;
+    font_measure(&p->scale, font, size, runs, n, w);
+}
+
+static void host_diag(void *ctx, gal_diag const *d)
+{
+    gb_page *p = ctx;
+    p->ndiags++;
+    if (getenv("GB_DIAG"))
+        fprintf(stderr, "diag %d: %.*s (%.*s @%td)\n", d->code, (int)d->msg.len, d->msg.data,
+                (int)d->src.len, d->src.data, d->where);
+}
+
+// ------------------------------------------------------------ building
+
+static void free_build(gb_page *p)
+{
+    if (p->cx || p->doc) gal_freechain(&p->arena);
+    p->cx = 0;
+    p->doc = 0;
+    free(p->clip); p->clip = 0;
+    free(p->fixed); p->fixed = 0;
+}
+
+static int32_t first_elem(gal_doc *d, gal_atom name)
+{
+    for (int32_t e = 0; e < d->nelems; e++) if (d->nodes[d->elems[e]].name == name && d->nodes[d->elems[e]].ns == GAL_NS_HTML) return d->elems[e];
+    return 0;
+}
+
+static void collect_text(gal_doc *d, int32_t node, gb_buf *o)
+{
+    for (int32_t c = d->nodes[node].first; c; c = d->nodes[c].next) {
+        if (d->nodes[c].type == GAL_TEXT) buf_put(o, d->nodes[c].text.data, d->nodes[c].text.len);
+        else if (d->nodes[c].type == GAL_ELEMENT) collect_text(d, c, o);
+    }
+}
+
+static int transparent(gal_color c) { return c.a <= 0; }
+
+static void after_layout(gb_page *p)
+{
+    gal_doc *d = p->doc;
+    int32_t n = d->nboxes;
+    float docw = p->media.width, doch = p->media.height;
+    p->clip = gb_xalloc((ptrdiff_t)(n ? n : 1) * (ptrdiff_t)sizeof *p->clip);
+    p->fixed = gb_xalloc(n ? n : 1);
+    for (int32_t b = 0; b < n; b++) {
+        gal_box const *x = &d->boxes[b];
+        gal_cstyle const *s = x->style;
+        int32_t par = x->parent;
+        float *c = p->clip[b];
+        int isfixed = s && x->kind != GAL_BOX_TEXT && !(x->flags & GAL_BF_ANON) && s->position == GAL_POSITION_FIXED;
+        p->fixed[b] = (uint8_t)(isfixed || (par >= 0 && p->fixed[par]));
+        c[0] = c[1] = -1e30f; c[2] = c[3] = 1e30f;
+        // the box whose clip applies: the parent, or for absolutely
+        // positioned boxes the nearest positioned ancestor
+        int32_t q = par;
+        if (x->flags & GAL_BF_ABS) {
+            if (isfixed) q = -1;
+            else
+                while (q >= 0) {
+                    gal_box const *y = &d->boxes[q];
+                    if (y->kind != GAL_BOX_TEXT && !(y->flags & GAL_BF_ANON) && y->style && y->style->position != GAL_POSITION_STATIC) break;
+                    q = y->parent;
+                }
+        }
+        if (q >= 0) {
+            memcpy(c, p->clip[q], sizeof p->clip[q]);
+            gal_box const *y = &d->boxes[q];
+            if (y->flags & GAL_BF_SCROLL) {
+                float x0 = y->x + y->border[3], y0 = y->y + y->border[0];
+                float x1 = y->x + y->w - y->border[1], y1 = y->y + y->h - y->border[2];
+                if (y->style->overflow_x != GAL_OVERFLOW_VISIBLE) { if (x0 > c[0]) c[0] = x0; if (x1 < c[2]) c[2] = x1; }
+                if (y->style->overflow_y != GAL_OVERFLOW_VISIBLE) { if (y0 > c[1]) c[1] = y0; if (y1 < c[3]) c[3] = y1; }
+            }
+        }
+        if (!p->fixed[b] && x->kind != GAL_BOX_TEXT && s && s->visibility == GAL_VISIBILITY_VISIBLE) {
+            float r = x->x + x->w, bt = x->y + x->h;
+            if (r > c[2]) r = c[2];
+            if (bt > c[3]) bt = c[3];
+            if (r > docw && x->w > 0) docw = r;
+            if (bt > doch && x->h > 0) doch = bt;
+        }
+    }
+    for (int32_t r = 0; r < d->nruns; r++) {
+        gal_run const *u = &d->runs[r];
+        if (u->box >= 0 && !p->fixed[u->box] && u->y + u->h > doch && u->y + u->h < p->clip[u->box][3]) doch = u->y + u->h;
+    }
+    p->docw = docw;
+    p->doch = doch;
+    // the canvas takes the root's background, or the body's
+    p->canvas = (gal_color){1, 1, 1, 1};
+    p->canvasbox = -1;
+    int32_t html = first_elem(d, GAL_A_html), body = first_elem(d, GAL_A_body);
+    gal_cstyle const *hs = html ? gal_style_of(d, html) : 0;
+    gal_cstyle const *bs = body ? gal_style_of(d, body) : 0;
+    if (hs && (!transparent(hs->background_color) || hs->background_image[0].kind != GAL_IMAGE_NONE)) {
+        if (!transparent(hs->background_color)) p->canvas = hs->background_color;
+        p->canvasbox = gal_box_of(d, html);
+    } else if (bs && (!transparent(bs->background_color) || bs->background_image[0].kind != GAL_IMAGE_NONE)) {
+        if (!transparent(bs->background_color)) p->canvas = bs->background_color;
+        p->canvasbox = gal_box_of(d, body);
+    }
+    if (p->canvas.a < 1) {   // blend over white
+        float a = p->canvas.a;
+        p->canvas = (gal_color){p->canvas.r * a + (1 - a), p->canvas.g * a + (1 - a), p->canvas.b * a + (1 - a), 1};
+    }
+}
+
+void page_build(gb_page *p, float w, float h, float scale, int dark)
+{
+    free_build(p);
+    p->scale = scale;
+    p->arena = gal_newarena(1 << 20);
+    gal_host host = {0};
+    host.ctx = p;
+    host.font = font_match;
+    host.metrics = font_metrics;
+    host.measure = host_measure;
+    host.image = host_image;
+    host.fetch = host_fetch;
+    host.diag = host_diag;
+    p->ndiags = 0;
+    p->cx = gal_new(&p->arena, &host);
+    if (!p->cx) { snprintf(p->err, sizeof p->err, "out of memory"); return; }
+    gal_hostthreads(p->cx, 0);
+    double t0 = gb_now();
+    gal_str src = {p->src.data ? p->src.data : "", p->src.len};
+    p->doc = gal_parse(p->cx, &p->arena, src);
+    double t1 = gb_now();
+    p->t.parse = (t1 - t0) * 1000;
+    if (!p->doc) { snprintf(p->err, sizeof p->err, "out of memory parsing"); return; }
+    gal_doc *d = p->doc;
+    d->url = (gal_str){p->url, (ptrdiff_t)strlen(p->url)};
+    // <base href> and <title>
+    int32_t base = first_elem(d, GAL_A_base);
+    gal_str bh = base ? gal_attr_get(d, base, GAL_A_href) : (gal_str){0, 0};
+    free(p->base);
+    if (bh.data) { char *t = cstr(bh); p->base = url_resolve(p->url, t); free(t); }
+    else p->base = gb_strdup(p->url);
+    if (!p->title) {
+        int32_t t = first_elem(d, GAL_A_title);
+        gb_buf tb = {0};
+        if (t) collect_text(d, t, &tb);
+        buf_put(&tb, "", 0);
+        // collapse white space
+        char *o = tb.data; int sp = 1;
+        for (char *c = tb.data; *c; c++) {
+            if (isspace((unsigned char)*c)) { if (!sp) *o++ = ' '; sp = 1; }
+            else { *o++ = *c; sp = 0; }
+        }
+        if (o > tb.data && o[-1] == ' ') o--;
+        *o = 0;
+        p->title = tb.data;
+    }
+    // sheets and images named in the document, fetched in parallel once
+    if (!p->offline) {
+        strlist sheets = {0}, imgs = {0};
+        for (int32_t e = 0; e < d->nelems; e++) {
+            int32_t node = d->elems[e];
+            gal_node const *n = &d->nodes[node];
+            if (n->ns != GAL_NS_HTML) continue;
+            if (n->name == GAL_A_link) {
+                gal_str rel = gal_attr_get(d, node, GAL_A_rel), href = gal_attr_get(d, node, GAL_A_href);
+                if (rel.data && href.data && has_token(rel, "stylesheet") && !has_token(rel, "alternate")) {
+                    char *t = cstr(href);
+                    char *abs = url_resolve(p->base, t);
+                    free(t);
+                    if (!sheet_find(p, abs)) sl_add(&sheets, abs); else free(abs);
+                }
+            } else if ((n->name == GAL_A_img || n->name == GAL_A_input) && imgs.n < MAX_IMGS) {
+                gal_str s = gal_attr_get(d, node, GAL_A_src);
+                if (s.data && s.len) {
+                    char *t = cstr(s);
+                    char *abs = url_resolve(p->base, t);
+                    free(t);
+                    if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
+                }
+            }
+        }
+        // sheets and images together: one batch for both kinds
+        fetch_all(p, sheets.v, sheets.n, 0);
+        fetch_all(p, imgs.v, imgs.n, 1);
+        sl_free(&sheets);
+        sl_free(&imgs);
+    }
+    t1 = gb_now();
+    p->media = gal_screen(w, h);
+    p->media.dpr = scale;
+    p->media.dark = dark;
+    gal_style(d, &p->media);
+    double t2 = gb_now();
+    p->t.style = (t2 - t1) * 1000;
+    if (!p->offline) {   // background and list images named by styles
+        strlist imgs = {0};
+        for (int32_t e = 0; e < d->nelems && imgs.n < MAX_IMGS; e++) {
+            gal_cstyle const *s = &d->styles[e];
+            if (s->display == GAL_DISPLAY_NONE) continue;
+            for (int32_t k = 0; k < s->nbackground_image; k++)
+                if (s->background_image[k].kind == GAL_IMAGE_URL && s->background_image[k].url.len) {
+                    char *t = cstr(s->background_image[k].url);
+                    char *abs = url_resolve(p->base, t);
+                    free(t);
+                    if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
+                }
+            if (s->list_style_image.len) {
+                char *t = cstr(s->list_style_image);
+                char *abs = url_resolve(p->base, t);
+                free(t);
+                if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
+            }
+        }
+        fetch_all(p, imgs.v, imgs.n, 1);
+        sl_free(&imgs);
+    }
+    t2 = gb_now();
+    gal_layout(d, &p->media);
+    double t3 = gb_now();
+    p->t.layout = (t3 - t2) * 1000;
+    if (gal_failed(d)) snprintf(p->err, sizeof p->err, "Galley ran out of memory; the page is partial");
+    after_layout(p);
+    p->offline = 1;
+}
+
+// ------------------------------------------------------------ pages
+
+static gb_page *page_new(char const *url)
+{
+    gb_page *p = gb_xalloc((ptrdiff_t)sizeof *p);
+    pthread_mutex_init(&p->lock, 0);
+    p->url = gb_strdup(url);
+    p->base = gb_strdup(url);
+    return p;
+}
+
+gb_page *page_from_html(char const *url, char const *html, float w, float h, float scale, int dark)
+{
+    gb_page *p = page_new(url);
+    buf_puts(&p->src, html);
+    p->status = 200;
+    page_build(p, w, h, scale, dark);
+    return p;
+}
+
+static void error_html(gb_buf *o, char const *url, char const *err)
+{
+    buf_puts(o, "<!doctype html><meta charset=utf-8><title>Cannot load page</title>"
+                "<style>body{font:16px/1.5 sans-serif;margin:4em auto;max-width:40em;color:#333}"
+                "h1{font-size:1.6em;font-weight:600}code{background:#f2f2f2;padding:2px 4px;border-radius:3px}</style>"
+                "<h1>This page could not be loaded</h1><p><code>");
+    buf_html(o, url, (ptrdiff_t)strlen(url));
+    buf_puts(o, "</code></p><p>");
+    buf_html(o, err, (ptrdiff_t)strlen(err));
+    buf_puts(o, "</p>");
+}
+
+gb_page *page_load(char const *url, float w, float h, float scale, int dark)
+{
+    char sch[16];
+    url_scheme(url, sch, sizeof sch);
+    if (!strcmp(sch, "about")) {
+        char const *html = ui_about(url + 6);
+        if (html) return page_from_html(url, html, w, h, scale, dark);
+    }
+    int vsrc = !strcmp(sch, "view-source");
+    char const *target = vsrc ? url + 12 : url;
+    gb_page *p = page_new(url);
+    gb_fetch f;
+    double t0 = gb_now();
+    int ok = net_get(target, &f, MAX_DOC);
+    p->t.fetch = (gb_now() - t0) * 1000;
+    p->status = f.status;
+    if (f.url && !vsrc) {   // keep the fragment across redirects
+        char const *frag = url_fragment(url);
+        gb_buf u = {0};
+        buf_put(&u, f.url, url_fragment(f.url) - f.url);
+        buf_puts(&u, frag);
+        free(p->url);
+        p->url = u.data;
+    }
+    char const *ct = f.ctype ? f.ctype : "text/html";
+    int html = !strcmp(ct, "text/html") || !strcmp(ct, "application/xhtml+xml") || !strncmp(ct, "application/octet", 17);
+    if (!ok && f.body.len == 0) {
+        snprintf(p->err, sizeof p->err, "%s", f.err[0] ? f.err : "failed");
+        error_html(&p->src, target, p->err);
+    } else if (vsrc) {
+        net_to_utf8(&f.body, f.charset, html);
+        buf_puts(&p->src, "<!doctype html><meta charset=utf-8><title>");
+        buf_html(&p->src, url, (ptrdiff_t)strlen(url));
+        buf_puts(&p->src, "</title><style>body{margin:0}pre{font:13px/1.45 monospace;margin:8px;white-space:pre-wrap;"
+                          "overflow-wrap:anywhere}.n{color:#999;display:inline-block;width:4em;text-align:right;"
+                          "margin-right:1em}</style><pre>");
+        int line = 1;
+        char const *s = f.body.data ? f.body.data : "";
+        ptrdiff_t n = f.body.len, i = 0;
+        while (i < n || line == 1) {
+            ptrdiff_t j = i;
+            while (j < n && s[j] != '\n') j++;
+            buf_printf(&p->src, "<span class=n>%d</span>", line++);
+            buf_html(&p->src, s + i, j - i);
+            buf_puts(&p->src, "\n");
+            i = j + 1;
+            if (j >= n) break;
+        }
+        buf_puts(&p->src, "</pre>");
+    } else if (!strncmp(ct, "image/", 6)) {
+        // an image: a document showing it, with the image cached under its URL
+        img_add(p, p->url, &f, 1);
+        buf_puts(&p->src, "<!doctype html><meta charset=utf-8><style>body{margin:0;background:#0e0e0e;min-height:100vh;"
+                          "display:flex;align-items:center;justify-content:center}img{max-width:100%}</style><img src=\"");
+        buf_html(&p->src, p->url, (ptrdiff_t)strlen(p->url));
+        buf_puts(&p->src, "\">");
+        p->title = gb_strdup(p->url);
+    } else if (!html) {
+        net_to_utf8(&f.body, f.charset, 0);
+        buf_puts(&p->src, "<!doctype html><meta charset=utf-8><style>pre{font:13px/1.45 monospace;white-space:pre-wrap;"
+                          "overflow-wrap:anywhere;margin:8px}</style><pre>");
+        buf_html(&p->src, f.body.data ? f.body.data : "", f.body.len);
+        buf_puts(&p->src, "</pre>");
+    } else {
+        net_to_utf8(&f.body, f.charset, 1);
+        p->src = f.body;
+        memset(&f.body, 0, sizeof f.body);
+        if (!ok) snprintf(p->err, sizeof p->err, "%s", f.err);
+    }
+    net_free(&f);
+    page_build(p, w, h, scale, dark);
+    return p;
+}
+
+void page_free(gb_page *p)
+{
+    if (!p) return;
+    free_build(p);
+    for (int i = 0; i < p->nsheets; i++) { free(p->sheets[i].url); buf_free(&p->sheets[i].data); }
+    for (int i = 0; i < p->nimgs; i++) { free(p->imgs[i].url); image_free(&p->imgs[i].img); }
+    free(p->sheets); free(p->imgs);
+    free(p->url); free(p->base); free(p->title); free(p->srctext);
+    buf_free(&p->src);
+    pthread_mutex_destroy(&p->lock);
+    free(p);
+}
+
+// ------------------------------------------------------------ queries
+
+int32_t page_link(gb_page *p, int32_t node, char **href)
+{
+    gal_doc *d = p->doc;
+    if (!d) return 0;
+    for (int32_t n = node; n > 0; n = d->nodes[n].parent) {
+        gal_node const *x = &d->nodes[n];
+        if (x->type != GAL_ELEMENT || (x->name != GAL_A_a && x->name != GAL_A_area)) continue;
+        gal_str h = gal_attr_get(d, n, GAL_A_href);
+        if (!h.data) continue;
+        if (href) { char *t = cstr(h); *href = url_resolve(p->base, t); free(t); }
+        return n;
+    }
+    return 0;
+}
+
+int32_t page_anchor(gb_page *p, char const *frag)
+{
+    gal_doc *d = p->doc;
+    if (!d || !frag || !*frag) return 0;
+    gb_buf f = {0};
+    for (char const *c = frag; *c; c++) {
+        if (*c == '%' && isxdigit((unsigned char)c[1]) && isxdigit((unsigned char)c[2])) {
+            char h[3] = {c[1], c[2], 0};
+            char v = (char)strtol(h, 0, 16);
+            buf_put(&f, &v, 1);
+            c += 2;
+        } else buf_put(&f, c, 1);
+    }
+    int32_t found = 0;
+    gal_atom aname = GAL_A_name;
+    for (int32_t e = 0; e < d->nelems && !found; e++) {
+        int32_t n = d->elems[e];
+        gal_str v = gal_attr_get(d, n, GAL_A_id);
+        if (v.data && v.len == f.len && !memcmp(v.data, f.data, (size_t)f.len)) found = n;
+    }
+    for (int32_t e = 0; e < d->nelems && !found; e++) {
+        int32_t n = d->elems[e];
+        if (d->nodes[n].name != GAL_A_a) continue;
+        gal_str v = gal_attr_get(d, n, aname);
+        if (v.data && v.len == f.len && !memcmp(v.data, f.data, (size_t)f.len)) found = n;
+    }
+    buf_free(&f);
+    return found;
+}
+
+int32_t page_hit(gb_page *p, float vx, float vy, float sx, float sy)
+{
+    gal_doc *d = p->doc;
+    if (!d) return 0;
+    // fixed boxes are at their scroll-0 place: try the viewport point first
+    int32_t n = gal_hit(d, vx, vy);
+    if (n) {
+        int32_t b = gal_box_of(d, n);
+        if (b >= 0 && p->fixed[b]) return n;
+    }
+    return gal_hit(d, vx + sx, vy + sy);
+}

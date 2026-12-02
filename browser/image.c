@@ -1,0 +1,165 @@
+// Unlicense (public domain): see LICENSE in the repository root
+//
+// Image decoding: PNG, JPEG, GIF (first frame), BMP through stb_image,
+// WebP through libwebp, SVG through nanosvg (paths, fills, strokes,
+// gradients; no text, filters or CSS). An SVG's intrinsic size comes from
+// its root element (width, height, viewBox); it is rasterized at the size
+// it is drawn. Pixels become premultiplied ARGB.
+#include "gb.h"
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <webp/decode.h>
+
+#define STBI_NO_STDIO
+#define STBI_NO_SIMD   // plain C: the SSE2 path needs compiler intrinsics
+#define STBI_NO_HDR
+#define STBI_NO_LINEAR
+#define STBI_MAX_DIMENSIONS (1 << 14)
+#define STB_IMAGE_IMPLEMENTATION
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wsign-compare"
+#pragma GCC diagnostic ignored "-Wunused-but-set-variable"
+#endif
+#include "vendor/stb/stb_image.h"
+#define NANOSVG_IMPLEMENTATION
+#define NANOSVGRAST_IMPLEMENTATION
+#include <stdio.h>
+#include <math.h>
+#include "vendor/nanosvg/nanosvg.h"
+#include "vendor/nanosvg/nanosvgrast.h"
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+
+static float svg_len(char const *s, char const *end, char const *attr)
+{
+    ptrdiff_t an = (ptrdiff_t)strlen(attr);
+    for (char const *p = s; p + an + 2 < end; p++) {
+        if (strncmp(p, attr, (size_t)an) || (p > s && p[-1] != ' ' && p[-1] != '\n' && p[-1] != '\t')) continue;
+        char const *q = p + an;
+        while (q < end && *q == ' ') q++;
+        if (*q != '=') continue;
+        q++;
+        while (q < end && *q == ' ') q++;
+        if (*q == '"' || *q == '\'') q++;
+        char *e;
+        double v = strtod(q, &e);
+        if (e == q) return -1;
+        if (*e == '%') return -1;
+        if (!strncmp(e, "em", 2)) v *= 16;
+        else if (!strncmp(e, "pt", 2)) v *= 4.0 / 3;
+        return (float)v;
+    }
+    return -1;
+}
+
+static int svg_size(char const *d, ptrdiff_t n, gb_image *out)
+{
+    char const *end = d + n;
+    char const *s = 0;
+    for (char const *p = d; p + 4 < end; p++) if (!strncmp(p, "<svg", 4)) { s = p; break; }
+    if (!s) return 0;
+    char const *e = memchr(s, '>', (size_t)(end - s));
+    if (!e) return 0;
+    float w = svg_len(s, e, "width"), h = svg_len(s, e, "height");
+    float vw = -1, vh = -1;
+    for (char const *p = s; p + 8 < e; p++)
+        if (!strncmp(p, "viewBox", 7)) {
+            char const *q = p + 7;
+            while (q < e && (*q == ' ' || *q == '=' || *q == '"' || *q == '\'')) q++;
+            float v[4]; char *x;
+            int k = 0;
+            for (; k < 4; k++) { v[k] = strtof(q, &x); if (x == q) break; q = x; while (q < e && (*q == ' ' || *q == ',')) q++; }
+            if (k == 4) { vw = v[2]; vh = v[3]; }
+            break;
+        }
+    if (w <= 0 && h <= 0 && vw > 0) { w = vw; h = vh; }
+    else if (w > 0 && h <= 0 && vw > 0) h = w * vh / vw;
+    else if (h > 0 && w <= 0 && vh > 0) w = h * vw / vh;
+    if (w <= 0 || h <= 0) { w = 300; h = 150; }
+    out->w = (int)(w + .5f);
+    out->h = (int)(h + .5f);
+    out->ok = 1;
+    return 1;
+}
+
+int image_decode(void const *data, ptrdiff_t len, char const *ctype, gb_image *out)
+{
+    memset(out, 0, sizeof *out);
+    if (!data || len <= 0) return 0;
+    uint8_t const *d = data;
+    int svg = (ctype && strstr(ctype, "svg")) || (len > 5 && (!memcmp(d, "<svg", 4) || !memcmp(d, "<?xml", 5)));
+    if (svg) {
+        if (!svg_size(data, len, out)) return 0;
+        char *copy = malloc((size_t)len + 1);   // nanosvg parses in place
+        if (copy) {
+            memcpy(copy, data, (size_t)len);
+            copy[len] = 0;
+            NSVGimage *im = nsvgParse(copy, "px", 96);
+            free(copy);
+            if (im && im->width > 0 && im->height > 0 && im->shapes) out->svg = im;
+            else if (im) nsvgDelete(im);
+        }
+        return 1;
+    }
+    int w = 0, h = 0;
+    uint8_t *rgba = 0;
+    int webp = len > 12 && !memcmp(d, "RIFF", 4) && !memcmp(d + 8, "WEBP", 4);
+    if (webp) rgba = WebPDecodeRGBA(d, (size_t)len, &w, &h);
+    else if (len < (1 << 30)) {
+        int c;
+        rgba = stbi_load_from_memory(d, (int)len, &w, &h, &c, 4);
+    }
+    if (!rgba || w <= 0 || h <= 0) {
+        if (rgba) { if (webp) WebPFree(rgba); else stbi_image_free(rgba); }
+        return 0;
+    }
+    out->w = w; out->h = h; out->ok = 1;
+    out->px = malloc((size_t)w * h * 4);
+    if (!out->px) { out->ok = 0; if (webp) WebPFree(rgba); else stbi_image_free(rgba); return 0; }
+    for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) {
+        uint32_t r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2], a = rgba[4 * i + 3];
+        r = (r * a + 127) / 255; g = (g * a + 127) / 255; b = (b * a + 127) / 255;
+        out->px[i] = a << 24 | r << 16 | g << 8 | b;
+    }
+    if (webp) WebPFree(rgba); else stbi_image_free(rgba);
+    return 1;
+}
+
+uint32_t const *image_raster(gb_image *im, int w, int h)
+{
+    if (!im->svg || w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+    if (im->rpx && im->rw == w && im->rh == h) return im->rpx;
+    free(im->rpx);
+    im->rpx = 0;
+    NSVGimage *s = im->svg;
+    static NSVGrasterizer *rast;   // painting is on one thread
+    if (!rast) rast = nsvgCreateRasterizer();
+    uint8_t *rgba = calloc((size_t)w * h, 4);
+    if (!rgba || !rast) { free(rgba); return 0; }
+    // preserveAspectRatio xMidYMid meet
+    float k = fminf((float)w / s->width, (float)h / s->height);
+    float tx = ((float)w - s->width * k) / 2, ty = ((float)h - s->height * k) / 2;
+    nsvgRasterize(rast, s, tx, ty, k, rgba, w, h, w * 4);
+    im->rpx = malloc((size_t)w * h * 4);
+    if (im->rpx) {
+        for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) {
+            uint32_t r = rgba[4 * i], g = rgba[4 * i + 1], b = rgba[4 * i + 2], a = rgba[4 * i + 3];
+            r = (r * a + 127) / 255; g = (g * a + 127) / 255; b = (b * a + 127) / 255;
+            im->rpx[i] = a << 24 | r << 16 | g << 8 | b;
+        }
+        im->rw = w; im->rh = h;
+    }
+    free(rgba);
+    return im->rpx;
+}
+
+void image_free(gb_image *im)
+{
+    if (im->svg) nsvgDelete(im->svg);
+    free(im->rpx);
+    free(im->px);
+    memset(im, 0, sizeof *im);
+}
