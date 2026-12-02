@@ -1033,7 +1033,8 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         f32 asc;
         gal_lb *YX = &L->X[atom[q]];
         b32 hasbase = y->kind == GAL_BOX_BLOCK && !(y->flags & GAL_BF_SCROLL) && YX->lastbase >= 0;
-        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID) hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;
+        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID || (y->kind == GAL_BOX_REPLACED && YX->ctlbase != -1))
+            hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;   // (form controls: their text's)
         if (hasbase && y->kind == GAL_BOX_BLOCK) asc = y->margin[0] + YX->lastbase;
         else if (!hasbase) asc = mh;
         else asc = y->margin[0] + y->baseline;

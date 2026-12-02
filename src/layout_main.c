@@ -84,6 +84,17 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         x->w = w;
         x->h = h;
         x->baseline = -1;
+        if (X->ctlbase == -2) x->baseline = h;
+        else if (X->ctlbase >= 0) {
+            // a form control's text baseline, its line centred in the content box
+            f32 ch = h - gal_pbv_(x);
+            gal_metrics fm;
+            gal_zero_(&fm, (iz)sizeof(fm));
+            gal_hostmetrics_(L->cx, s->font, s->font_size, &fm);
+            f32 lh = fm.ascent + fm.descent + fm.linegap;
+            f32 off = (ch - lh) / 2;
+            x->baseline = x->border[0] + x->padding[0] + off + X->ctlbase;
+        }
         X->bstrut.pos = X->bstrut.neg = 0;
         gal_sadd_(&X->bstrut, x->margin[2]);
         X->wset = X->hset = 0;

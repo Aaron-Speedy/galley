@@ -40,6 +40,8 @@ static void gal_hostmetrics_(gal_ctx *cx, i32 font, f32 size, gal_metrics *m)
     m->zero = size;
     m->ideo = size;
     m->underline = size * 0.1f;
+    m->avgchar = size * 0.982f;   // Ahem's OS/2 xAvgCharWidth (982/1000)
+    m->maxchar = 0;
 }
 
 // Fill the relative unit r of c->u (font-relative ones need metrics).

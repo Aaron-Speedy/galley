@@ -36,8 +36,15 @@ The first release. Everything below is new.
   floats and clear; relative, absolute and fixed positioning; flexbox;
   grid; tables (automatic and fixed layout, collapsing borders);
   replaced elements; list markers, counters and generated content.
+- Form controls sized as Chromium sizes them (text fields from the
+  font's average character width, buttons and selects from their text),
+  with their text baselines.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
+
+### Robustness
+- Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
+  is tested with every compiler in the runner.
 
 ### Host, threads, extensions
 - `gal_host`: measurement, metrics, fonts, line breaking, images,

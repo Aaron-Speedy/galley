@@ -198,6 +198,12 @@ typedef struct {
     float zero;              // advance of "0" (ch unit)
     float ideo;              // advance of U+6C34 (ic unit)
     float underline;         // not used in layout; for the host's renderer
+    // sizes of text fields (input size=, textarea cols=), as browsers take
+    // them: the font's average character width (OS/2 xAvgCharWidth; 0:
+    // use zero) and its widest character (single-line fields add
+    // maxchar - avgchar, as Chromium does for fonts with a valid average;
+    // 0: add nothing)
+    float avgchar, maxchar;
 } gal_metrics;
 
 // Break opportunities for line breaking, one class per byte of text (the
