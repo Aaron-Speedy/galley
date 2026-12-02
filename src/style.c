@@ -2146,6 +2146,22 @@ static void gal_hintlen_(gal_t *t, gal_buf *b, char const *prop, gal_str v, b32 
     gal_bputc_(t, b, ';');
 }
 
+static void gal_svghint_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
+{
+    v = gal_trim_(v);
+    iz i = 0, j;
+    while (i < v.len && (gal_isdigit_((u8)v.data[i]) || v.data[i] == '.')) i++;
+    if (!i) return;
+    for (j = i; j < v.len; j++) if (!gal_isalpha_((u8)v.data[j]) && v.data[j] != '%') return;
+    iz n = 0;
+    while (prop[n]) n++;
+    gal_bput_(t, b, prop, n);
+    gal_bputc_(t, b, ':');
+    gal_bput_(t, b, v.data, v.len);
+    if (i == v.len) gal_bputs_(t, b, S("px"));
+    gal_bputc_(t, b, ';');
+}
+
 static void gal_hintcolor_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
 {
     v = gal_trim_(v);
@@ -2175,11 +2191,21 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (n->ns != GAL_NS_HTML || !n->nattr) { gal_str none = {0, 0}; return none; }
+    if (!n->nattr) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
+    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+        // width and height are presentation attributes: CSS lengths, where
+        // a bare number is px and a percentage is of the containing block
+        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        gal_str r = {b.data, b.len};
+        return r;
+    }
+    if (n->ns != GAL_NS_HTML) { gal_str none = {0, 0}; return none; }
     // sizes of embedded content
-    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed ||
+    // (not canvas: its attributes are its natural size, not CSS)
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed ||
         a == GAL_A_object || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_col ||
         a == GAL_A_hr || (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
         if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);

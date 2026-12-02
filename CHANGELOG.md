@@ -43,6 +43,10 @@ The first release. Everything below is new.
   percentage table columns, cell heights as minimums, compressible
   replaced elements, `<img width height>` aspect ratios, `<body link>`
   and `background` attributes.
+- Replaced natural sizes as Chromium: `<svg>` width and height are CSS
+  presentation attributes and its viewBox gives the ratio (an svg with
+  only a viewBox fills its line); `<canvas>` attributes are its natural
+  size; iframe, embed, object and video without a poster have no ratio.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

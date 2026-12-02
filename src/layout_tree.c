@@ -232,6 +232,48 @@ static f32 gal_ctltextw_(gal_L *L, gal_box const *x, gal_str s)
     return w;
 }
 
+// A plain decimal number (sign, digits, fraction); NaN-free, 0 when bad.
+static f64 gal_svgnum_(gal_str v)
+{
+    f64 x = 0, sc = 1;
+    b32 neg = 0, dot = 0;
+    iz i = 0;
+    if (i < v.len && (v.data[i] == '-' || v.data[i] == '+')) neg = v.data[i++] == '-';
+    for (; i < v.len; i++) {
+        char c = v.data[i];
+        if (c >= '0' && c <= '9') { if (dot) { sc /= 10; x += (c - '0') * sc; } else x = x * 10 + (c - '0'); }
+        else if (c == '.' && !dot) dot = 1;
+        else break;
+    }
+    return neg ? -x : x;
+}
+
+// An <svg> width or height as a natural size: px or a bare number, else -1.
+static f32 gal_svglen_(gal_doc *d, i32 node, gal_atom a)
+{
+    gal_str v = gal_trim_(gal_attr_get(d, node, a));
+    if (v.len > 2 && (v.data[v.len - 2] | 32) == 'p' && (v.data[v.len - 1] | 32) == 'x') v.len -= 2;
+    for (iz i = 0; i < v.len; i++) if (!gal_isdigit_((u8)v.data[i]) && v.data[i] != '.') return -1;
+    return v.len ? (f32)gal_svgnum_(v) : -1;
+}
+
+// The ratio of a viewBox's width to its height, or 0.
+static f32 gal_viewboxratio_(gal_str v)
+{
+    f64 n[4];
+    i32 k = 0;
+    iz i = 0;
+    while (k < 4) {
+        while (i < v.len && (gal_isspace_((u8)v.data[i]) || v.data[i] == ',')) i++;
+        iz j = i;
+        while (j < v.len && !gal_isspace_((u8)v.data[j]) && v.data[j] != ',') j++;
+        if (j == i) return 0;
+        n[k++] = gal_svgnum_((gal_str){v.data + i, j - i});
+        i = j;
+    }
+    return n[2] > 0 && n[3] > 0 ? (f32)(n[2] / n[3]) : 0;
+}
+
 // Intrinsic size of a replaced element.
 static void gal_replacedsize_(gal_L *L, i32 b)
 {
@@ -252,13 +294,28 @@ static void gal_replacedsize_(gal_L *L, i32 b)
         if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
+    f32 ratio = -1;   // -1: from the natural size
     if (n->ns == GAL_NS_SVG) {
-        if (aw >= 0) w = aw;
-        if (ah >= 0) h = ah;
-        if (w < 0 && h < 0) { w = 300; h = 150; }
+        // natural size from absolute width and height, ratio from the
+        // viewBox (or from both sizes); with neither, the size fills the
+        // containing block (gal_replacedsizes_); with nothing, 300 x 150
+        w = gal_svglen_(d, node, GAL_A_width);
+        h = gal_svglen_(d, node, GAL_A_height);
+        ratio = gal_viewboxratio_(gal_attr_get(d, node, GAL_A_viewBox));
+        if (ratio <= 0) ratio = w > 0 && h > 0 ? w / h : 0;
+        if (w < 0 && h < 0 && !ratio) { w = 300; h = 150; }
     } else if (a == GAL_A_img) {
         if (w < 0 && h < 0 && aw < 0 && ah < 0) { w = 0; h = 0; }
-    } else if (a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+    } else if (a == GAL_A_canvas) {
+        // the attributes are its natural size, 300 x 150 by default
+        if (aw >= 0) w = aw;
+        if (ah >= 0) h = ah;
+        if (w < 0) w = 300;
+        if (h < 0) h = 150;
+    } else if (a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+        // no natural ratio unless a poster gave one: each side defaults
+        // on its own (the attributes come in as CSS width and height)
+        if (w < 0 || h < 0) ratio = 0;
         if (w < 0) w = 300;
         if (h < 0) h = 150;
     } else if (a == GAL_A_input || a == GAL_A_select || a == GAL_A_textarea || a == GAL_A_meter || a == GAL_A_progress) {
@@ -321,11 +378,10 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     } else {
         w = h = 0;
     }
-    // width and height attributes give the size (presentational hints
-    // are not yet applied as CSS); the ratio comes from the image
-    f32 ratio = (w > 0 && h > 0) ? w / h : 0;
-    if (n->ns == GAL_NS_HTML && (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe ||
-                                 a == GAL_A_embed || a == GAL_A_object)) {
+    // an image without a loaded source takes its size from width and
+    // height; the ratio comes from the image
+    if (ratio < 0) ratio = (w > 0 && h > 0) ? w / h : 0;
+    if (n->ns == GAL_NS_HTML && a == GAL_A_img) {
         if (aw >= 0 && ah >= 0 && !ratio) ratio = ah > 0 ? aw / ah : 0;
         if (aw >= 0) w = aw;
         if (ah >= 0) h = ah;

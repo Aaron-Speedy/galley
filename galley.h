@@ -18518,6 +18518,22 @@ static void gal_hintlen_(gal_t *t, gal_buf *b, char const *prop, gal_str v, b32 
     gal_bputc_(t, b, ';');
 }
 
+static void gal_svghint_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
+{
+    v = gal_trim_(v);
+    iz i = 0, j;
+    while (i < v.len && (gal_isdigit_((u8)v.data[i]) || v.data[i] == '.')) i++;
+    if (!i) return;
+    for (j = i; j < v.len; j++) if (!gal_isalpha_((u8)v.data[j]) && v.data[j] != '%') return;
+    iz n = 0;
+    while (prop[n]) n++;
+    gal_bput_(t, b, prop, n);
+    gal_bputc_(t, b, ':');
+    gal_bput_(t, b, v.data, v.len);
+    if (i == v.len) gal_bputs_(t, b, S("px"));
+    gal_bputc_(t, b, ';');
+}
+
 static void gal_hintcolor_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
 {
     v = gal_trim_(v);
@@ -18547,11 +18563,21 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (n->ns != GAL_NS_HTML || !n->nattr) { gal_str none = {0, 0}; return none; }
+    if (!n->nattr) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
+    if (n->ns == GAL_NS_SVG && a == GAL_A_svg) {
+        // width and height are presentation attributes: CSS lengths, where
+        // a bare number is px and a percentage is of the containing block
+        gal_svghint_(t, &b, "width", gal_attr_get(d, node, GAL_A_width));
+        gal_svghint_(t, &b, "height", gal_attr_get(d, node, GAL_A_height));
+        gal_str r = {b.data, b.len};
+        return r;
+    }
+    if (n->ns != GAL_NS_HTML) { gal_str none = {0, 0}; return none; }
     // sizes of embedded content
-    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed ||
+    // (not canvas: its attributes are its natural size, not CSS)
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed ||
         a == GAL_A_object || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_col ||
         a == GAL_A_hr || (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
         if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
@@ -19777,6 +19803,48 @@ static f32 gal_ctltextw_(gal_L *L, gal_box const *x, gal_str s)
     return w;
 }
 
+// A plain decimal number (sign, digits, fraction); NaN-free, 0 when bad.
+static f64 gal_svgnum_(gal_str v)
+{
+    f64 x = 0, sc = 1;
+    b32 neg = 0, dot = 0;
+    iz i = 0;
+    if (i < v.len && (v.data[i] == '-' || v.data[i] == '+')) neg = v.data[i++] == '-';
+    for (; i < v.len; i++) {
+        char c = v.data[i];
+        if (c >= '0' && c <= '9') { if (dot) { sc /= 10; x += (c - '0') * sc; } else x = x * 10 + (c - '0'); }
+        else if (c == '.' && !dot) dot = 1;
+        else break;
+    }
+    return neg ? -x : x;
+}
+
+// An <svg> width or height as a natural size: px or a bare number, else -1.
+static f32 gal_svglen_(gal_doc *d, i32 node, gal_atom a)
+{
+    gal_str v = gal_trim_(gal_attr_get(d, node, a));
+    if (v.len > 2 && (v.data[v.len - 2] | 32) == 'p' && (v.data[v.len - 1] | 32) == 'x') v.len -= 2;
+    for (iz i = 0; i < v.len; i++) if (!gal_isdigit_((u8)v.data[i]) && v.data[i] != '.') return -1;
+    return v.len ? (f32)gal_svgnum_(v) : -1;
+}
+
+// The ratio of a viewBox's width to its height, or 0.
+static f32 gal_viewboxratio_(gal_str v)
+{
+    f64 n[4];
+    i32 k = 0;
+    iz i = 0;
+    while (k < 4) {
+        while (i < v.len && (gal_isspace_((u8)v.data[i]) || v.data[i] == ',')) i++;
+        iz j = i;
+        while (j < v.len && !gal_isspace_((u8)v.data[j]) && v.data[j] != ',') j++;
+        if (j == i) return 0;
+        n[k++] = gal_svgnum_((gal_str){v.data + i, j - i});
+        i = j;
+    }
+    return n[2] > 0 && n[3] > 0 ? (f32)(n[2] / n[3]) : 0;
+}
+
 // Intrinsic size of a replaced element.
 static void gal_replacedsize_(gal_L *L, i32 b)
 {
@@ -19797,13 +19865,28 @@ static void gal_replacedsize_(gal_L *L, i32 b)
         if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
     }
     f32 aw = gal_attrlen_(d, node, GAL_A_width), ah = gal_attrlen_(d, node, GAL_A_height);
+    f32 ratio = -1;   // -1: from the natural size
     if (n->ns == GAL_NS_SVG) {
-        if (aw >= 0) w = aw;
-        if (ah >= 0) h = ah;
-        if (w < 0 && h < 0) { w = 300; h = 150; }
+        // natural size from absolute width and height, ratio from the
+        // viewBox (or from both sizes); with neither, the size fills the
+        // containing block (gal_replacedsizes_); with nothing, 300 x 150
+        w = gal_svglen_(d, node, GAL_A_width);
+        h = gal_svglen_(d, node, GAL_A_height);
+        ratio = gal_viewboxratio_(gal_attr_get(d, node, GAL_A_viewBox));
+        if (ratio <= 0) ratio = w > 0 && h > 0 ? w / h : 0;
+        if (w < 0 && h < 0 && !ratio) { w = 300; h = 150; }
     } else if (a == GAL_A_img) {
         if (w < 0 && h < 0 && aw < 0 && ah < 0) { w = 0; h = 0; }
-    } else if (a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+    } else if (a == GAL_A_canvas) {
+        // the attributes are its natural size, 300 x 150 by default
+        if (aw >= 0) w = aw;
+        if (ah >= 0) h = ah;
+        if (w < 0) w = 300;
+        if (h < 0) h = 150;
+    } else if (a == GAL_A_video || a == GAL_A_iframe || a == GAL_A_embed || a == GAL_A_object) {
+        // no natural ratio unless a poster gave one: each side defaults
+        // on its own (the attributes come in as CSS width and height)
+        if (w < 0 || h < 0) ratio = 0;
         if (w < 0) w = 300;
         if (h < 0) h = 150;
     } else if (a == GAL_A_input || a == GAL_A_select || a == GAL_A_textarea || a == GAL_A_meter || a == GAL_A_progress) {
@@ -19866,11 +19949,10 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     } else {
         w = h = 0;
     }
-    // width and height attributes give the size (presentational hints
-    // are not yet applied as CSS); the ratio comes from the image
-    f32 ratio = (w > 0 && h > 0) ? w / h : 0;
-    if (n->ns == GAL_NS_HTML && (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe ||
-                                 a == GAL_A_embed || a == GAL_A_object)) {
+    // an image without a loaded source takes its size from width and
+    // height; the ratio comes from the image
+    if (ratio < 0) ratio = (w > 0 && h > 0) ? w / h : 0;
+    if (n->ns == GAL_NS_HTML && a == GAL_A_img) {
         if (aw >= 0 && ah >= 0 && !ratio) ratio = ah > 0 ? aw / ah : 0;
         if (aw >= 0) w = aw;
         if (ah >= 0) h = ah;
@@ -21926,6 +22008,8 @@ static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw)
 // The used width of an in-flow block-level box in a block container
 // (CSS 2.1 10.3.3), and its horizontal margins. avail is the width of the
 // space it goes in (the containing block, or less beside floats).
+static f32 gal_replratio_(gal_L *L, i32 b);
+
 static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
 {
     gal_box *x = &L->B[b];
@@ -21934,6 +22018,9 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
     f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    // a replaced box with a ratio and no natural width fills, as a
+    // block does (an svg with only a viewBox)
+    if (L->X[b].replaced && !L->X[b].hasiw && !L->X[b].hasih && gal_replratio_(L, b) > 0) shrink = 0;
     b32 fill = 0;
     if (w < 0) {
         if (shrink) {
@@ -22008,6 +22095,16 @@ static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     L->X[b].wset = 1;
 }
 
+// The preferred aspect ratio of a replaced box (width over height), or 0.
+static f32 gal_replratio_(gal_L *L, i32 b)
+{
+    gal_cstyle const *s = L->B[b].style;
+    f32 ratio = L->X[b].ir;
+    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
+    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    return ratio;
+}
+
 // Replaced elements: CSS 2.1 10.3.2 and 10.6.2 with min and max.
 static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *oh)
 {
@@ -22018,14 +22115,19 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
     f32 w = gal_boxsize_(x, &s->width, cbw, 1), h = gal_boxsize_(x, &s->height, cbh, 0);
     if (w >= 0) w -= pbh;
     if (h >= 0) h -= pbv;
-    f32 ratio = X->ir;
-    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
-    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    f32 ratio = gal_replratio_(L, b);
     if (w < 0 && h < 0) {
         if (X->hasiw) w = X->iw;
         if (X->hasih) h = X->ih;
         if (w < 0 && h >= 0 && ratio > 0) w = h * ratio;
         if (h < 0 && w >= 0 && ratio > 0) h = w / ratio;
+        if (w < 0 && ratio > 0 && cbw >= 0) {
+            // a ratio and no natural size (an svg with only a viewBox):
+            // the width fills the containing block (as Chromium does)
+            f32 m = (s->margin[1].kind == GAL_L_AUTO ? 0 : x->margin[1]) + (s->margin[3].kind == GAL_L_AUTO ? 0 : x->margin[3]);
+            w = cbw - pbh - m;
+            if (w < 0) w = 0;
+        }
         if (w < 0) w = 300;
         if (h < 0) h = ratio > 0 ? w / ratio : 150;
         // min and max with the ratio kept (CSS 2.1 10.4 table, simplified)
@@ -22137,6 +22239,10 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
+        // a ratio with no natural size and no width (an svg with only a
+        // viewBox): it fills where it can, and contributes nothing to a
+        // shrink-to-fit size (as Chromium does)
+        if (!X->hasiw && !X->hasih && s->width.kind == GAL_L_AUTO && gal_replratio_(L, b) > 0) mn = mx = 0;
     } else if (x->kind == GAL_BOX_FLEX) {
         gal_flexintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_GRID) {
@@ -23756,6 +23862,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
                     content = rw;
+                    // an <svg> has no content-based minimum in Chromium
+                    if (L->d->nodes[y->node].ns == GAL_NS_SVG) content = 0;
                 }
             } else {
                 content = f->base;
