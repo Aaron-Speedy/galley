@@ -22293,18 +22293,25 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
         f32 xoff = 0;
         if (cbfc && c->bfc && c->bfc->n) {
             // a BFC root (or replaced box) goes beside floats, moving down
-            // until it fits
+            // until it fits. Its margins may overlap the floats (as in
+            // Chromium): its border box goes in the band intersected with
+            // the container's content box less its margins.
             gal_blockwidth_(L, ch, cw, cw);
             f32 need = y->w;
-            if (y->style->margin[3].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[3], cw);
-            if (y->style->margin[1].kind != GAL_L_AUTO) need += gal_lenpx_(&y->style->margin[1], cw);
+            f32 ml = y->style->margin[3].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[3], cw) : 0;
+            f32 mr = y->style->margin[1].kind != GAL_L_AUTO ? gal_lenpx_(&y->style->margin[1], cw) : 0;
             b32 autow = y->style->width.kind == GAL_L_AUTO;
+            f32 c0 = c->bx + cl, c1 = c->bx + cl + cw;
             for (i32 guard = 0; guard < 10000; guard++) {
                 f32 l, r;
-                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c->bx + cl, c->bx + cl + cw, &l, &r);
-                if (r - l >= need - 0.01f || (autow && r - l > 0) || (l <= c->bx + cl && r >= c->bx + cl + cw)) {
-                    avail = r - l;
-                    xoff = l - (c->bx + cl);
+                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c0, c1, &l, &r);
+                f32 x0 = c0 + ml, x1 = c1 - mr;
+                if (l > c0 && l > x0) x0 = l;
+                if (r < c1 && r < x1) x1 = r;
+                if (x1 - x0 >= need - 0.01f || (autow && x1 - x0 > 0) || (l <= c0 && r >= c1)) {
+                    // the width gal_blockwidth_ takes the margins from
+                    avail = x1 - x0 + ml + mr;
+                    xoff = x0 - ml - c0;
                     break;
                 }
                 f32 nb = gal_nextfloatbottom_(c->bfc, c->by + yy, c->by + yy + 0.01f);

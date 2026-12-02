@@ -64,6 +64,9 @@ The first release. Everything below is new.
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
   block's direction, not its own (an rtl child of an ltr parent).
+- A block formatting context root beside floats may overlap them with
+  its margins, as in Chromium (`overflow:hidden; margin-left` next to a
+  float no longer adds the margin to the float's width).
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
