@@ -288,7 +288,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_str src;
     f32 dens = 1;
     b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
-    if (host->image && hassrc && a != GAL_A_video) {
+    if (host->image && hassrc && a != GAL_A_video && a != GAL_A_iframe) {   // (an iframe's src is a page)
         f32 iw, ih;
         if (dens <= 0) dens = 1;
         if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }

@@ -212,13 +212,15 @@ int main(void)
         gal_doc *d8 = gal_parse(cx, &a, GAL_S("<picture><source media=\"(max-width:500px)\" srcset=small.png>"
             "<source type=image/jxl srcset=a.jxl><source type=\"image/webp\" srcset=\"a.webp 1x, a2.webp 2x\"><img id=a src=a.png></picture>"
             "<img id=b srcset=\"w400.jpg 400w, w800.jpg 800w, w1600.jpg 1600w\" sizes=\"(min-width: 2000px) 10px, 50vw\">"
-            "<img id=c src=c1.png srcset=\"c2.png 2x,c3.png 3x\"><video id=d poster=p.jpg></video><img id=e>"));
+            "<img id=c src=c1.png srcset=\"c2.png 2x,c3.png 3x\"><video id=d poster=p.jpg></video><img id=e>"
+            "<img id=f loading=lazy width=200 srcset=\"w400.jpg 400w, w800.jpg 800w\" sizes=\"auto, 50vw\">"
+            "<img id=g width=200 srcset=\"w400.jpg 400w, w800.jpg 800w\" sizes=\"auto, 50vw\">"));
         gal_media m8 = gal_screen(800, 600), m9 = gal_screen(400, 600);
         m8.dpr = 2;
-        int32_t ids[5] = {0, 0, 0, 0, 0};
+        int32_t ids[7] = {0, 0, 0, 0, 0, 0, 0};
         for (int32_t n = 1; n < d8->nnodes; n++) {
             gal_str v = gal_attr_get(d8, n, GAL_A_id);
-            if (v.len == 1 && v.data[0] >= 'a' && v.data[0] <= 'e') ids[v.data[0] - 'a'] = n;
+            if (v.len == 1 && v.data[0] >= 'a' && v.data[0] <= 'g') ids[v.data[0] - 'a'] = n;
         }
         gal_str u;
         float dn;
@@ -230,6 +232,9 @@ int main(void)
         CHECK(gal_image_source(d8, ids[2], &m8, &u, &dn) && seq(u, GAL_S("c2.png")) && dn == 2, "2x at dpr 2");
         CHECK(gal_image_source(d8, ids[3], &m8, &u, &dn) && seq(u, GAL_S("p.jpg")), "video poster");
         CHECK(!gal_image_source(d8, ids[4], &m8, &u, &dn), "no source");
+        // sizes=auto: a lazy image's width (200 at dpr 2: 400w), else the next entry (50vw: 800w)
+        CHECK(gal_image_source(d8, ids[5], &m8, &u, &dn) && seq(u, GAL_S("w400.jpg")) && dn == 2, "sizes auto, lazy");
+        CHECK(gal_image_source(d8, ids[6], &m8, &u, &dn) && seq(u, GAL_S("w800.jpg")) && dn == 2, "sizes auto, not lazy");
     }
     // clip-path shapes and transforms in page px
     {

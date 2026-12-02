@@ -16844,7 +16844,7 @@ static b32 gal_imgws_(char c) { return c == ' ' || c == '\t' || c == '\n' || c =
 
 // The source size from a sizes attribute: the first entry whose
 // condition holds (default 100vw).
-static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
+static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes, f64 autow)
 {
     f64 dflt = m->width;
     if (!sizes.len) return dflt;
@@ -16855,6 +16855,18 @@ static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
     while (a <= n) {
         i32 e = a;
         while (e < n && ts->t[e].type != GAL_T_COMMA) e = gal_cnext_(ts, e, n);
+        {
+            // "auto": a lazy image's own width (here its width attribute,
+            // as layout comes later); otherwise the entry is skipped
+            i32 i = a, k;
+            while (i < e && ts->t[i].type == GAL_T_WS) i++;
+            for (k = i + 1; k < e && ts->t[k].type == GAL_T_WS; k++) {}
+            if (i < e && k >= e && ts->t[i].type == GAL_T_IDENT && gal_strieq_(ts->t[i].s, S("auto"))) {
+                if (a == 0 && autow > 0) return autow;
+                a = e + 1;
+                continue;
+            }
+        }
         // the length is the last component value
         for (i32 i = a; i < e; i = gal_cnext_(ts, i, e)) {
             if (ts->t[i].type == GAL_T_WS) continue;
@@ -16879,7 +16891,7 @@ static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
 
 // Pick from a srcset (with src as a 1x candidate when given): the
 // smallest density at least the device's, else the largest.
-static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, gal_str src, gal_str *url, f32 *dens)
+static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, f64 autow, gal_str src, gal_str *url, f32 *dens)
 {
     f32 dpr = m->dpr > 0 ? m->dpr : 1;
     f64 ssize = -1;
@@ -16925,7 +16937,7 @@ static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes,
                 if (!digits || v <= 0 || gotd) { ok = 0; continue; }
                 if (unit == 'x') { d = (f32)v; gotd = 1; }
                 else if (unit == 'w') {
-                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes);
+                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes, autow);
                     d = ssize > 0 ? (f32)(v / ssize) : 1;
                     gotd = 1;
                 } else if (unit == 'h') { /* future-compat: ignored */ }
@@ -16972,6 +16984,14 @@ static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_s
         *url = s;
         return 1;
     }
+    f64 autow = -1;
+    if (gal_strieq_(gal_trim_(gal_attr_get(d, node, GAL_A_loading)), S("lazy"))) {
+        gal_str w = gal_trim_(gal_attr_get(d, node, GAL_A_width));
+        iz i = 0;
+        autow = 0;
+        while (i < w.len && gal_isdigit_((u8)w.data[i])) autow = autow * 10 + (w.data[i++] - '0');
+        if (!i || i < w.len) autow = -1;
+    }
     i32 par = n->parent;
     if (par > 0 && d->nodes[par].type == GAL_ELEMENT && d->nodes[par].name == GAL_A_picture && d->nodes[par].ns == GAL_NS_HTML) {
         for (i32 c = d->nodes[par].first; c > 0 && c != node; c = d->nodes[c].next) {
@@ -16998,11 +17018,11 @@ static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_s
                 for (i32 z = 0; z < (i32)countof(ok) && !good; z++) good = gal_strieq_(base, ok[z]);
                 if (!good) continue;
             }
-            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), (gal_str){0, 0}, url, dens)) return 1;
+            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), autow, (gal_str){0, 0}, url, dens)) return 1;
         }
     }
     gal_str src = gal_attr_get(d, node, GAL_A_src), set = gal_attr_get(d, node, GAL_A_srcset);
-    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
+    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), autow, src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
     if (!src.data) return 0;
     *url = src;
     return 1;
@@ -19859,7 +19879,7 @@ static void gal_replacedsize_(gal_L *L, i32 b)
     gal_str src;
     f32 dens = 1;
     b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens);
-    if (host->image && hassrc && a != GAL_A_video) {
+    if (host->image && hassrc && a != GAL_A_video && a != GAL_A_iframe) {   // (an iframe's src is a page)
         f32 iw, ih;
         if (dens <= 0) dens = 1;
         if (host->image(host->ctx, gal_atom_name(d, a), src, &iw, &ih)) { w = iw / dens; h = ih / dens; }
