@@ -249,6 +249,11 @@ struct gal_host {
 // Every limit that bounds work on untrusted input. Input past a limit is
 // handled as documented below, and reported as a GAL_D_LIMIT diagnostic.
 //
+// Stack. Style and the parsers use explicit stacks; layout recurses once
+// per level of box nesting, which GAL_MAX_DEPTH bounds. At the default
+// depth the worst case (inline blocks nested 500 deep) needs about 1 MB
+// of stack; smaller stacks should lower GAL_MAX_DEPTH in proportion.
+//
 // Deepest element nesting in the tree. Past it, the HTML parser inserts
 // start tags as empty elements in the deepest open element (their content
 // goes there too, and their end tags are matched by count), and nesting

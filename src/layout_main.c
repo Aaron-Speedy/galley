@@ -553,7 +553,7 @@ static void gal_renumber_(gal_L *L)
 
 // ---- the entry point ----
 
-typedef struct { gal_t *t; gal_doc *d; gal_media const *m; } gal_layoutarg;
+typedef struct { gal_t *t; gal_doc *d; gal_media const *m; gal_L *L; } gal_layoutarg;
 
 // Mark block containers with inline content, wrap mixed content in
 // anonymous blocks, and collect inline items (processing text).
@@ -663,12 +663,19 @@ static void gal_layout_job_(void *arg)
     gal_layoutarg *A = (gal_layoutarg *)arg;
     gal_doc *d = A->d;
     gal_L *L = NEW(A->t, 1, gal_L);
+    A->L = L;
     L->t = A->t;
     L->d = d;
     L->cx = d->cx;
     L->m = A->m;
     L->icbw = A->m->width;
     L->icbh = A->m->height;
+    if (d->arena->grow) {
+        L->scratch.grow = d->arena->grow;
+        L->scratch.drop = d->arena->drop;
+        L->scratch.ctx = d->arena->ctx;
+        L->hasscratch = 1;
+    }
     gal_buildboxes_(L);
     if (!L->nb) {
         d->boxes = 0; d->nboxes = 0; d->lines = 0; d->nlines = 0; d->runs = 0; d->nruns = 0; d->frags = 0; d->nfrags = 0;
@@ -721,8 +728,10 @@ int32_t gal_layout(gal_doc *d, gal_media const *m)
     t.cx = d->cx;
     t.arena = d->arena;
     t.doc = d;
-    gal_layoutarg a = {&t, d, m};
-    if (!gal_run_(&t, &d->cx->host, gal_layout_job_, &a)) {
+    gal_layoutarg a = {&t, d, m, 0};
+    b32 ok = gal_run_(&t, &d->cx->host, gal_layout_job_, &a);
+    if (a.L && a.L->hasscratch) gal_freechain(&a.L->scratch);
+    if (!ok) {
         d->failed = 1;
         d->boxes = 0;
         d->nboxes = 0;

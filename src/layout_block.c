@@ -341,7 +341,12 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             y->frag = -1;
         }
     }
-    i32 openstk[GAL_MAX_DEPTH];
+    // the open inline boxes at each line's start, and a copy for breaking;
+    // in the scratch arena (nested inline blocks would otherwise need deep
+    // stacks)
+    gal_mark smark = gal_scratchmark_(L);
+    i32 *openstk = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * GAL_MAX_DEPTH);
+    i32 *openst2 = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * GAL_MAX_DEPTH);
     i32 nopen = 0;
     gal_ipos pos = {0, 0};
     gal_bfc *F = c->bfc;
@@ -362,7 +367,6 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 w = 0, wbrk = 0, wnohang = 0;
         b32 any = 0, forced = 0;
         i32 nopen0 = nopen;
-        i32 openst2[GAL_MAX_DEPTH];
         for (i32 q = 0; q < nopen; q++) openst2[q] = openstk[q];
         i32 nopen2 = nopen;
         gal_ipos p = pos;
@@ -629,6 +633,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         fx->y = oy - c->by + fx->margin[0];
         L->X[it->box].hasintr |= 8;
     }
+    gal_scratchreset_(L, smark);
     x->nlines = L->nln - x->line;
     x->baseline = I.firstbaseline;
     X->run0 = run0; X->run1 = L->nrn; X->frag0 = frag0; X->frag1 = L->nfr;
@@ -735,7 +740,17 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     if (slack < 0) off = rtl ? slack : 0;
 
     // vertical metrics: the root inline box and every inline box met
-    gal_vbox vb[GAL_MAX_DEPTH + 64];
+    // per line scratch: vertical boxes (the root, open boxes, boxes met)
+    i32 cnt = nopen + 2;
+    for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) cnt++;
+    gal_mark lmark = gal_scratchmark_(L);
+    i32 vcap = cnt + 4;
+    gal_vbox *vb = (gal_vbox *)gal_scratch_(L, (iz)sizeof(gal_vbox) * vcap);
+    i32 *vstk = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * vcap);
+    f32 *fx0 = (f32 *)gal_scratch_(L, (iz)sizeof(f32) * vcap);
+    i32 *atom = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * vcap);
+    i32 *atomvb = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * vcap);
+    i32 *absb = (i32 *)gal_scratch_(L, (iz)sizeof(i32) * vcap);
     i32 nvb = 0;
     f32 ra, rd, rlh;
     gal_boxmetrics_(L, bs, &ra, &rd, &rlh);
@@ -747,11 +762,10 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     vb[0].bot = vb[0].top + rlh;
     vb[0].va = 0;
     nvb = 1;
-    i32 vstk[GAL_MAX_DEPTH + 1];   // vb index of the open boxes
     i32 nv = 1;
     vstk[0] = 0;
     // open boxes continuing from earlier lines
-    for (i32 q = 0; q < nopen && nvb < GAL_MAX_DEPTH + 60; q++) {
+    for (i32 q = 0; q < nopen && nvb < vcap; q++) {
         gal_box *y = &L->B[openstk[q]];
         f32 a, d, lh;
         gal_boxmetrics_(L, y->style, &a, &d, &lh);
@@ -772,20 +786,15 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     gal_line *ln = PUSH(L->t, L->ln, L->nln, L->cln);
     ln->box = b;
     f32 cx = startx + off;
-    i32 fragstart[GAL_MAX_DEPTH + 1];   // x where each open box's fragment starts
-    for (i32 q = 1; q < nv; q++) fragstart[q] = (i32)L->nfr, fragstart[q] = 0;
-    f32 fx0[GAL_MAX_DEPTH + 1];
     for (i32 q = 1; q < nv; q++) fx0[q] = cx;
     i32 run0 = L->nrn, frag0 = L->nfr;
     started = 0;
     i32 lastcontentrun = -1;
     f32 cend = cx;   // the end of the content placed so far (no hanging space)
     (void)lastcontentrun;
-    (void)fragstart;
     // atomics placed on this line, for the vertical pass
-    i32 atom[256], natom = 0;
-    i32 absb[64], nabsb = 0;   // block-level abs boxes: below this line
-    i32 atomvb[256];
+    i32 natom = 0;
+    i32 nabsb = 0;   // block-level abs boxes: below this line
     for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) {
         gal_iitem *it = gal_iat_(L, b, k);
         if (k == e.k && !(it->kind == GAL_II_TEXT && e.p > 0)) break;
@@ -831,7 +840,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             started = 1;
             f32 a, d, lh;
             gal_boxmetrics_(L, y->style, &a, &d, &lh);
-            if (nvb < GAL_MAX_DEPTH + 60 && nv < GAL_MAX_DEPTH) {
+            if (nvb < vcap && nv < vcap) {
                 gal_vbox *pv = &vb[vstk[nv - 1]];
                 gal_vbox *v = &vb[nvb];
                 v->box = it->box;
@@ -873,7 +882,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             y->x = cx + y->margin[3];
             cx += y->margin[3] + y->w + y->margin[1];
             cend = cx;
-            if (natom < 256) {
+            if (natom < vcap) {
                 atom[natom] = it->box;
                 atomvb[natom] = vstk[nv - 1];
                 natom++;
@@ -884,7 +893,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             gal_box *y = &L->B[it->box];
             y->x = cx;
             y->w = 0;
-            if (natom < 256) { atom[natom] = it->box; atomvb[natom] = vstk[nv - 1]; natom++; }
+            if (natom < vcap) { atom[natom] = it->box; atomvb[natom] = vstk[nv - 1]; natom++; }
             continue;
         }
         if (it->kind == GAL_II_ABS) {
@@ -895,7 +904,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             L->X[it->box].sx = inl ? cx : I->cl;
             L->X[it->box].sy = I->y;
             L->X[it->box].srel = b;
-            if (!inl && nabsb < 64) absb[nabsb++] = it->box;
+            if (!inl && nabsb < vcap) absb[nabsb++] = it->box;
             continue;
         }
     }
@@ -974,7 +983,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
             gal_hostmetrics_(L->cx, L->B[pv->box].style->font, L->B[pv->box].style->font_size, &m);
             shift = -m.xheight / 2 + mh / 2 - asc + asc;   // center at baseline - xheight/2
             f32 top = pv->base - m.xheight / 2 - mh / 2;
-            if (nvb < GAL_MAX_DEPTH + 60) {
+            if (nvb < vcap) {
                 gal_vbox *v = &vb[nvb++];
                 v->box = atom[q];
                 v->va = va;
@@ -997,7 +1006,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
         } else if (va == GAL_VALIGN_LENGTH) shift = -gal_lenpx_(&y->style->vertical_align_len, lh);
         else if (va == GAL_VALIGN_SUB || va == GAL_VALIGN_SUPER) shift = gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
         f32 base = pv->base + shift;
-        if (nvb < GAL_MAX_DEPTH + 60) {
+        if (nvb < vcap) {
             gal_vbox *v = &vb[nvb++];
             v->box = atom[q];
             v->va = va;
@@ -1070,6 +1079,7 @@ static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 
     if (mode == 3 && L->nrn == run0 && L->nfr == frag0) L->nln--;   // nothing on it
     else if (mode == 3) ln->h = 0;
     I->first = 0;
+    gal_scratchreset_(L, lmark);
 }
 
 // ---- block layout ----

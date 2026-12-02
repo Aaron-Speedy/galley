@@ -73,6 +73,8 @@ struct gal_lctx {
     gal_frag *fr; i32 nfr, cfr;
     gal_run *rn; i32 nrn, crn;
     i32 *abs; i32 nabs, cabs;   // out-of-flow boxes waiting for their containing block
+    gal_arena scratch;          // temporaries with stack-like lifetimes (gal_scratch_)
+    b32 hasscratch;
     gal_wstate *unused;
     f32 icbw, icbh;
 };
@@ -680,4 +682,24 @@ static void gal_fixkids_(gal_L *L, i32 b)
         }
         c = after;
     }
+}
+
+// Scratch memory for temporaries freed in reverse order (line layout):
+// a separate arena when the document's can grow, else the document's
+// (then never reset, as other allocations may follow).
+static gal_mark gal_scratchmark_(gal_L *L)
+{
+    gal_mark m = {0, 0, 0};
+    if (L->hasscratch) m = gal_save(&L->scratch);
+    return m;
+}
+static void gal_scratchreset_(gal_L *L, gal_mark m)
+{
+    if (L->hasscratch) gal_reset(&L->scratch, m);
+}
+static void *gal_scratch_(gal_L *L, iz n)
+{
+    void *p = L->hasscratch ? gal_alloc(&L->scratch, n, 16) : gal_alloc(L->t->arena, n, 16);
+    if (!p) gal_oom_(L->t);
+    return p;
 }
