@@ -3,7 +3,7 @@
 """corpus.py: score Galley against headless Chromium on real sites.
 
 Usage:
-    browser/tools/corpus.py [--out DIR] [--only PATTERN] [--galley-only] [--jobs N]
+    browser/tools/corpus.py [--out DIR] [--only PATTERN] [--galley-only] [--jobs N] [--score-only]
 
 Every site of tests/corpus/sites.txt is shot full page at 1024 wide by
 galley-browser (g.png) and by headless Chromium with scripts off (c.png,
@@ -18,6 +18,7 @@ DIR (default .work/corpus) gets a folder per site and scores.tsv.
 --galley-only reshoots Galley and keeps Chromium's shots (after a fix).
 --jobs N runs at most N renderers at once (default 5: Chromium and four
 Galley shots; with 1, Chromium's shots first, then Galley's).
+--score-only scores the shots already in DIR (taken on another machine).
 """
 import os, re, subprocess, sys, time
 from concurrent.futures import ThreadPoolExecutor
@@ -90,7 +91,7 @@ def score(a, b):
 def main():
     args = sys.argv[1:]
     out = os.path.join(ROOT, ".work", "corpus")
-    only, gonly, jobs = None, False, 5
+    only, gonly, jobs, sonly = None, False, 5, False
     while args:
         a = args.pop(0)
         if a == "--out":
@@ -99,6 +100,8 @@ def main():
             only = args.pop(0)
         elif a == "--galley-only":
             gonly = True
+        elif a == "--score-only":
+            sonly = True
         elif a == "--jobs":
             jobs = max(1, int(args.pop(0)))
         else:
@@ -116,14 +119,17 @@ def main():
             with open(os.path.join(out, "chrome-%s.log" % f[0]), "w") as log:
                 subprocess.run([sys.executable, os.path.join(HERE, "chrome_shot.py"), "--full"] + flag + pairs,
                                stdout=log, stderr=log)
-    if jobs == 1 and not gonly:   # one renderer at a time: Chromium first
+    if sonly:
+        gres = [("-", 0.0)] * len(ss)
+    elif jobs == 1 and not gonly:   # one renderer at a time: Chromium first
         chrome()
-        gonly = True
-    with ThreadPoolExecutor(1) as cx, ThreadPoolExecutor(max(1, jobs - (0 if gonly else 1))) as ex:
-        cf = None if gonly else cx.submit(chrome)
-        gres = list(ex.map(lambda s: galley(s[1], os.path.join(out, s[2])), ss))
-        if cf:
-            cf.result()
+        gres = [galley(u, os.path.join(out, n)) for _, u, n in ss]
+    else:
+        with ThreadPoolExecutor(1) as cx, ThreadPoolExecutor(max(1, jobs - (0 if gonly else 1))) as ex:
+            cf = None if gonly else cx.submit(chrome)
+            gres = list(ex.map(lambda s: galley(s[1], os.path.join(out, s[2])), ss))
+            if cf:
+                cf.result()
     rows = []
     for (kind, url, n), (code, secs) in zip(ss, gres):
         d = os.path.join(out, n)
