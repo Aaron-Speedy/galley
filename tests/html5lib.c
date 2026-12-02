@@ -7,7 +7,9 @@
 // tokenizer tests' expected errors are not checked (only tokens); tree
 // tests compare the tree dump only. Tests that cannot be expressed in
 // UTF-8 input (lone surrogates) are counted as skipped.
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <dirent.h>

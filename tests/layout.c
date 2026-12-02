@@ -5,7 +5,9 @@
 //     layout [-t N] page.html ...             given pages
 //
 // Pages are named by their path relative to tests/layout, without .html.
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <stdio.h>

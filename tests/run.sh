@@ -44,10 +44,18 @@ runone() {   # binary name args...
     fi
 }
 
-build() {    # compiler flags... ; sets $bin; returns nonzero on failure
+# The implementation is compiled once per configuration; the test
+# programs use only the public API and link against it.
+printf '#define GALLEY_IMPLEMENTATION\n#define GALLEY_HOSTED\n#include "../../galley.h"\n' > $out/impl.c
+impl() {     # compiler tag flags: builds $out/impl-$tag.o
+    if ! nice $1 $3 -c -o $out/impl-$2.o $out/impl.c > $out/impl-$2.log 2>&1; then
+        fail "build the implementation with $2"; head -n 20 $out/impl-$2.log; return 1
+    fi
+}
+build() {    # compiler tag flags name: sets $bin; returns nonzero on failure
     cc=$1; tag=$2; flags=$3; name=$4
     bin=$out/$name-$tag
-    if ! nice $cc $flags -o $bin tests/$name.c $LIBS > $bin.log 2>&1; then
+    if ! nice $cc $flags -DGALLEY_NO_IMPL -o $bin tests/$name.c $out/impl-$tag.o $LIBS > $bin.log 2>&1; then
         fail "build $name with $tag"; head -n 20 $bin.log; return 1
     fi
     return 0
@@ -65,6 +73,7 @@ for cfg in $configs; do
     flags="$WARN $opt -g"
     [ "$cc" = avcc ] && flags="-std=c99 $opt -DGALLEY_SETJMP"
     echo "== $tag"
+    impl $cc $tag "$flags" || continue
     for t in $tests; do
         name=${t%%:*}
         build $cc $tag "$flags" $name || continue
@@ -74,23 +83,21 @@ done
 
 if [ "$mode" != quick ]; then
     echo "== clang ASan+UBSan"
+    san="-std=c99 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined"
+    impl clang san "$san"
     for t in $tests; do
         name=${t%%:*}
-        build clang san "-std=c99 -O1 -g -fsanitize=address,undefined -fno-sanitize-recover=undefined" $name || continue
+        build clang san "$san" $name || continue
         runone $bin $name ${t#*:}
     done
     echo "== clang TSan"
+    impl clang tsan "-std=c99 -O1 -g -fsanitize=thread"
     if build clang tsan "-std=c99 -O1 -g -fsanitize=thread" threads; then
         TSAN_OPTIONS=halt_on_error=1 runone $bin threads
     fi
 fi
 
 echo "== C++"
-cat > $out/impl.c <<'EOF'
-#define GALLEY_IMPLEMENTATION
-#define GALLEY_HOSTED
-#include "../../galley.h"
-EOF
 if nice gcc -std=c99 -O1 -c -o $out/impl.o $out/impl.c > $out/cxx.log 2>&1 &&
    nice g++ -std=c++11 -Wall -Wextra -pedantic -Werror -O1 -DGALLEY_HOSTED -o $out/cxx tests/cxx.cpp $out/impl.o $LIBS >> $out/cxx.log 2>&1; then
     $out/cxx || fail "C++ use"

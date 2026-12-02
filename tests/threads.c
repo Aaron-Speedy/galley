@@ -4,7 +4,9 @@
 // styles and box trees byte for byte. Run under ThreadSanitizer too.
 //
 //     threads [-n N] [-time] page.html ...
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <stdio.h>

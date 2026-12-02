@@ -113,7 +113,12 @@ extern "C" {
 
 // A byte string, not necessarily 0-terminated. Text is UTF-8 throughout.
 typedef struct { char const *data; ptrdiff_t len; } gal_str;
+#ifdef __cplusplus
+static inline gal_str gal_s_(char const *s, ptrdiff_t n) { gal_str r = {s, n}; return r; }
+#define GAL_S(s) gal_s_((char const *)(s), (ptrdiff_t)sizeof(s)-1)
+#else
 #define GAL_S(s) (gal_str){(char const *)(s), (ptrdiff_t)sizeof(s)-1}
+#endif
 
 // Everything is allocated from an arena: [beg, end) is the free space.
 // A plain arena is one fixed block; when it runs out, the operation that

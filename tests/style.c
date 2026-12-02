@@ -1,7 +1,9 @@
 // Style tests: selectors, the cascade and computed values. Each case is
 // a page, an element (by id), a property and its expected computed value
 // as gal_dump_style writes it.
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <stdio.h>

@@ -5,7 +5,9 @@
 //     gal layout page.html        the box tree (once layout exists)
 //
 // -t N uses N threads; -w W -h H sets the viewport (800x600).
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <stdio.h>

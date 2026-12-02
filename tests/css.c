@@ -4,7 +4,9 @@
 //     css [dir]      (default vendor/css-parsing-tests)
 //
 // Prints pass/total per file and overall; with -v, every failure.
+#ifndef GALLEY_NO_IMPL
 #define GALLEY_IMPLEMENTATION
+#endif
 #define GALLEY_HOSTED
 #include "../galley.h"
 #include <stdio.h>
