@@ -15083,6 +15083,7 @@ typedef struct {
     gal_sheetsrc *src; i32 nsrc, csrc;   // sheets still to load (imports)
     i32 nsheets;
     gal_media const *m;
+    i32 nest;            // CSS Nesting depth
 } gal_comp;
 
 // The layer named by tokens (a.b.c) under parent; made if new.
@@ -15128,6 +15129,8 @@ static i32 gal_condnew_(gal_comp *C, i32 parent, i32 kind, b32 value, gal_ctoks 
     return C->R->nc - 1;
 }
 
+static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src);
+
 // A style rule: selectors from the prelude, declarations from the block.
 static void gal_comprule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n, i32 cond, i32 layer,
                           u8 origin, gal_str url)
@@ -15151,23 +15154,75 @@ static void gal_comprule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n
     gal_cparse_(&p, n->blk, n->blk + n->nblk, GAL_CP_BLOCK);
     gal_declv o = {0, 0, 0};
     for (i32 q = 0; q < p.n; q++) {
-        if (p.v[q].kind != GAL_CN_DECL) continue;   // nested rules are not supported yet
+        if (p.v[q].kind != GAL_CN_DECL) continue;   // nested rules: below
         if (!gal_parsedecl_(C->t, C->cx, ts, &p.v[q], &o)) {
             gal_diag_(C->t, GAL_D_DECL, p.v[q].name, url, ts->t[p.v[q].pre > 0 ? p.v[q].pre - 1 : 0].pos);
         }
     }
-    if (!o.n) return;
-    gal_rule *r = PUSH(C->t, C->R->r, C->R->nr, C->R->cr);
-    r->S = &C->R->S;
-    r->list = list;
-    r->d = o.v;
-    r->nd = o.n;
-    r->cond = cond;
-    r->layer = layer;
-    r->origin = origin;
-    r->src = url;
-    for (i32 q = 0; q < o.n; q++) { if (o.v[q].imp) r->hasimp = 1; else r->hasnorm = 1; }
+    if (o.n) {
+        gal_rule *r = PUSH(C->t, C->R->r, C->R->nr, C->R->cr);
+        r->S = &C->R->S;
+        r->list = list;
+        r->d = o.v;
+        r->nd = o.n;
+        r->cond = cond;
+        r->layer = layer;
+        r->origin = origin;
+        r->src = url;
+        for (i32 q = 0; q < o.n; q++) { if (o.v[q].imp) r->hasimp = 1; else r->hasnorm = 1; }
+    }
+    // CSS Nesting: each nested rule becomes a small sheet of its own, its
+    // selector relative to this one through :is() (& replaced, or
+    // ":is(parent) " put before); nested @media and the like wrap the
+    // parent's selector around their contents.
+    if (C->nest >= GAL_MAX_CSS_DEPTH / 4) return;
+    gal_str psel = gal_tokstext_(ts, n->pre, n->pre + n->npre);
+    for (i32 q = 0; q < p.n; q++) {
+        gal_cssnode const *k = &p.v[q];
+        if (k->kind != GAL_CN_QUALIFIED && k->kind != GAL_CN_AT) continue;
+        gal_buf b = {0, 0, 0};
+        gal_str blk = gal_tokstext_(ts, k->blk, k->blk + k->nblk);
+        if (k->kind == GAL_CN_QUALIFIED) {
+            b32 amp = 0;
+            for (i32 j = k->pre; j < k->pre + k->npre; j++) amp |= gal_vdelim_(&ts->t[j], '&');
+            if (!amp) { gal_bputs_(C->t, &b, S(":is(")); gal_bputs_(C->t, &b, psel); gal_bputs_(C->t, &b, S(") ")); }
+            for (i32 j = k->pre; j < k->pre + k->npre; j++) {
+                gal_ctok const *tk = &ts->t[j];
+                if (gal_vdelim_(tk, '&')) { gal_bputs_(C->t, &b, S(":is(")); gal_bputs_(C->t, &b, psel); gal_bputs_(C->t, &b, S(")")); }
+                else gal_bput_(C->t, &b, ts->src.data + tk->pos, tk->len);
+                // a comma starts another selector: it is relative too
+                if (tk->type == GAL_T_COMMA && !amp) { gal_bputs_(C->t, &b, S(":is(")); gal_bputs_(C->t, &b, psel); gal_bputs_(C->t, &b, S(") ")); }
+            }
+            gal_bputs_(C->t, &b, S("{"));
+            gal_bputs_(C->t, &b, blk);
+            gal_bputs_(C->t, &b, S("}"));
+        } else {
+            if (!k->hasblock) continue;
+            gal_bputc_(C->t, &b, '@');
+            gal_bputs_(C->t, &b, k->name);
+            gal_bputc_(C->t, &b, ' ');
+            gal_bputs_(C->t, &b, gal_tokstext_(ts, k->pre, k->pre + k->npre));
+            gal_bputs_(C->t, &b, S("{"));
+            gal_bputs_(C->t, &b, psel);
+            gal_bputs_(C->t, &b, S("{"));
+            gal_bputs_(C->t, &b, blk);
+            gal_bputs_(C->t, &b, S("}}"));
+        }
+        gal_sheetsrc in;
+        gal_zero_(&in, (iz)sizeof(in));
+        in.css.data = b.data ? b.data : "";
+        in.css.len = b.len;
+        in.url = url;
+        in.origin = origin;
+        in.cond = cond;
+        in.layer = layer;
+        in.depth = GAL_MAX_IMPORT_DEPTH;   // no @import from nested text
+        C->nest++;
+        gal_compsheet_(C, &in);
+        C->nest--;
+    }
 }
+
 
 static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const *n);
 
@@ -15568,6 +15623,7 @@ typedef struct gal_sstate_ {
     gal_rules RS;
     gal_einfo *E;
     gal_decl **sattr; i32 *nsattr;    // style attribute declarations by element
+    gal_decl **hint; i32 *nhint;      // presentational hints by element
     gal_cstyle init;
     gal_cstyle const **pseudo;        // nelems * GAL_PSEUDO_COUNT
     gal_customs const **customs;      // by element (also in the style)
@@ -15610,7 +15666,7 @@ static gal_cstyle const *gal_parentstyle_(gal_doc *d, gal_sstate *st, i32 e)
 // Collect winners from sorted matches of one pseudo kind (0: the
 // element). Style attribute declarations are added at their place.
 static void gal_cascade_(gal_wstate *W, gal_rules const *RS, gal_match const *m, i32 n, i32 pseudo,
-                         gal_decl const *sa, i32 nsa)
+                         gal_decl const *sa, i32 nsa, gal_decl const *hn, i32 nhn)
 {
     for (i32 q = 0; q < GAL_P_COUNT; q++) { W->win[q] = 0; W->prev[q] = 0; W->wlev[q] = 0; }
     W->ncust = 0;
@@ -15619,7 +15675,8 @@ static void gal_cascade_(gal_wstate *W, gal_rules const *RS, gal_match const *m,
         gal_decl const *dv;
         i32 nd;
         u8 origin;
-        if (m[k].rule < 0) { dv = sa; nd = nsa; origin = GAL_ORIGIN_AUTHOR; }
+        if (m[k].rule == -2) { dv = hn; nd = nhn; origin = GAL_ORIGIN_AUTHOR; }
+        else if (m[k].rule < 0) { dv = sa; nd = nsa; origin = GAL_ORIGIN_AUTHOR; }
         else { dv = RS->r[m[k].rule].d; nd = RS->r[m[k].rule].nd; origin = RS->r[m[k].rule].origin; }
         for (i32 q = 0; q < nd; q++) {
             gal_decl const *dl = &dv[q];
@@ -15885,6 +15942,25 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             }
         }
     }
+    // presentational hints: author, before every author rule
+    gal_decl const *hn = st->hint ? st->hint[e] : 0;
+    i32 nhn = st->nhint ? st->nhint[e] : 0;
+    if (nhn) {
+        if (nm + 2 > W->cm) {
+            i32 nc = W->cm ? W->cm * 2 : 64;
+            gal_match *a = NEWRAW(&W->t, nc, gal_match), *b2 = NEWRAW(&W->t, nc, gal_match);
+            gal_cpy_(a, W->m, (iz)nm * (iz)sizeof(gal_match));
+            W->m = a;
+            W->tmp = b2;
+            W->cm = nc;
+        }
+        gal_match *mt = &W->m[nm++];
+        u64 lr = (u64)RS->maxrank;
+        mt->key = (u64)2 << 61 | (lr > 0xfff ? 0xfff : lr) << 49;
+        mt->rule = -2;
+        mt->imp = 0;
+        mt->pseudo = 0;
+    }
     // the style attribute: author, above every selector
     gal_decl const *sa = st->sattr ? st->sattr[e] : 0;
     i32 nsa = st->nsattr ? st->nsattr[e] : 0;
@@ -15909,7 +15985,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     }
     gal_sortmatches_(W->m, nm, W->tmp);
     // the element
-    gal_cascade_(W, RS, W->m, nm, 0, sa, nsa);
+    gal_cascade_(W, RS, W->m, nm, 0, sa, nsa, hn, nhn);
     gal_cstyle *s = &d->styles[e];
     gal_cstyle const *parent = gal_parentstyle_(d, st, e);
     b32 root = ei->parent < 0;
@@ -15924,7 +16000,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         b32 want = (pseudos >> pk & 1) || (pk == GAL_PSEUDO_MARKER && listitem);
         if (!want || s->display == GAL_DISPLAY_NONE) continue;
         if (pk == GAL_PSEUDO_MARKER && !listitem) continue;
-        gal_cascade_(W, RS, W->m, nm, pk, 0, 0);
+        gal_cascade_(W, RS, W->m, nm, pk, 0, 0, 0, 0);
         gal_cstyle *ps = NEW(&W->t, 1, gal_cstyle);
         gal_computeone_(J, W, e, ps, s, 0, s->display, 1);
         for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], pk, ps);
@@ -16079,6 +16155,191 @@ static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const 
     }
 }
 
+// ---- presentational hints ----
+
+// HTML attributes that style (the rendering section's presentational
+// hints), as CSS text for one element; empty when none apply.
+static void gal_hintlen_(gal_t *t, gal_buf *b, char const *prop, gal_str v, b32 pctok)
+{
+    v = gal_trim_(v);
+    iz i = 0;
+    while (i < v.len && (gal_isdigit_((u8)v.data[i]) || v.data[i] == '.')) i++;
+    if (!i) return;
+    iz n = 0;
+    while (prop[n]) n++;
+    gal_bput_(t, b, prop, n);
+    gal_bputc_(t, b, ':');
+    gal_bput_(t, b, v.data, i);
+    if (i < v.len && v.data[i] == '%' && pctok) gal_bputc_(t, b, '%');
+    else if (i < v.len && v.data[i] == '%') return;
+    else gal_bputs_(t, b, S("px"));
+    gal_bputc_(t, b, ';');
+}
+
+static void gal_hintcolor_(gal_t *t, gal_buf *b, char const *prop, gal_str v)
+{
+    v = gal_trim_(v);
+    if (!v.len) return;
+    iz n = 0;
+    while (prop[n]) n++;
+    gal_bput_(t, b, prop, n);
+    gal_bputc_(t, b, ':');
+    // legacy colors: "#rrggbb", "rrggbb" or a name
+    b32 hex = v.len == 6 || v.len == 3;
+    for (iz i = 0; i < v.len && hex; i++) hex = gal_ishex_((u8)v.data[i]);
+    if (hex) gal_bputc_(t, b, '#');
+    for (iz i = 0; i < v.len; i++) if (v.data[i] != ';' && v.data[i] != '}' && v.data[i] != '{') gal_bputc_(t, b, v.data[i]);
+    gal_bputc_(t, b, ';');
+}
+
+static void gal_hintalign_(gal_t *t, gal_buf *b, gal_str v, b32 block)
+{
+    v = gal_trim_(v);
+    if (gal_strieq_(v, S("left"))) gal_bputs_(t, b, block ? S("text-align:-webkit-left;") : S("text-align:left;"));
+    else if (gal_strieq_(v, S("right"))) gal_bputs_(t, b, block ? S("text-align:-webkit-right;") : S("text-align:right;"));
+    else if (gal_strieq_(v, S("center")) || gal_strieq_(v, S("middle"))) gal_bputs_(t, b, block ? S("text-align:-webkit-center;") : S("text-align:center;"));
+    else if (gal_strieq_(v, S("justify"))) gal_bputs_(t, b, S("text-align:justify;"));
+}
+
+static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
+{
+    gal_node const *n = &d->nodes[node];
+    gal_buf b = {0, 0, 0};
+    if (n->ns != GAL_NS_HTML || !n->nattr) { gal_str none = {0, 0}; return none; }
+    gal_atom a = n->name;
+    gal_str v;
+    // sizes of embedded content
+    if (a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe || a == GAL_A_embed ||
+        a == GAL_A_object || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_col ||
+        a == GAL_A_hr || (a == GAL_A_input && gal_strieq_(gal_attr_get(d, node, GAL_A_type), S("image")))) {
+        if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
+        if (a != GAL_A_hr && a != GAL_A_col && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+    }
+    if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+    if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
+        if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) {
+            if (gal_strieq_(v, S("left"))) gal_bputs_(t, &b, S("float:left;"));
+            else if (gal_strieq_(v, S("right"))) gal_bputs_(t, &b, S("float:right;"));
+            else if (gal_strieq_(v, S("middle"))) gal_bputs_(t, &b, S("vertical-align:middle;"));
+            else if (gal_strieq_(v, S("top"))) gal_bputs_(t, &b, S("vertical-align:top;"));
+            else if (gal_strieq_(v, S("bottom"))) gal_bputs_(t, &b, S("vertical-align:bottom;"));
+        }
+        if (a == GAL_A_img && (v = gal_attr_get(d, node, GAL_A_border)).data) {
+            gal_hintlen_(t, &b, "border-width", v, 0);
+            gal_bputs_(t, &b, S("border-style:solid;"));
+        }
+    }
+    // tables
+    if (a == GAL_A_table) {
+        if ((v = gal_attr_get(d, node, GAL_A_cellspacing)).data) gal_hintlen_(t, &b, "border-spacing", v, 0);
+        if ((v = gal_attr_get(d, node, GAL_A_border)).data) {
+            gal_str tv = gal_trim_(v);
+            if (!tv.len) tv = S("1");
+            gal_hintlen_(t, &b, "border-width", tv, 0);
+            gal_bputs_(t, &b, S("border-style:outset;"));
+        }
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) {
+            if (gal_strieq_(v, S("center"))) gal_bputs_(t, &b, S("margin-left:auto;margin-right:auto;"));
+            else if (gal_strieq_(v, S("left"))) gal_bputs_(t, &b, S("float:left;"));
+            else if (gal_strieq_(v, S("right"))) gal_bputs_(t, &b, S("float:right;"));
+        }
+    }
+    if (a == GAL_A_td || a == GAL_A_th) {
+        // the table's cellpadding and border
+        i32 tb = n->parent;
+        while (tb && !(d->nodes[tb].type == GAL_ELEMENT && d->nodes[tb].name == GAL_A_table)) tb = d->nodes[tb].parent;
+        if (tb) {
+            if ((v = gal_attr_get(d, tb, GAL_A_cellpadding)).data) gal_hintlen_(t, &b, "padding", v, 1);
+            gal_str bv = gal_attr_get(d, tb, GAL_A_border);
+            if (bv.data && !(gal_trim_(bv).len == 1 && gal_trim_(bv).data[0] == '0')) gal_bputs_(t, &b, S("border:1px inset;"));
+        }
+        if (gal_attr_get(d, node, GAL_A_nowrap).data) gal_bputs_(t, &b, S("white-space:nowrap;"));
+    }
+    if (a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr || a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 0);
+        if ((v = gal_attr_get(d, node, GAL_A_valign)).data) {
+            v = gal_trim_(v);
+            if (gal_strieq_(v, S("top")) || gal_strieq_(v, S("middle")) || gal_strieq_(v, S("bottom")) || gal_strieq_(v, S("baseline"))) {
+                gal_bputs_(t, &b, S("vertical-align:"));
+                gal_bputs_(t, &b, v);
+                gal_bputc_(t, &b, ';');
+            }
+        }
+    }
+    if (a == GAL_A_body || a == GAL_A_table || a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr ||
+        a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
+        if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+    }
+    if (a == GAL_A_body) {
+        if ((v = gal_attr_get(d, node, GAL_A_text)).data) gal_hintcolor_(t, &b, "color", v);
+        if ((v = gal_attr_get(d, node, GAL_A_marginwidth)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_marginheight)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
+    }
+    if (a == GAL_A_div || a == GAL_A_p || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 || a == GAL_A_h4 ||
+        a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_caption || a == GAL_A_legend) {
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div);
+    }
+    if (a == GAL_A_font) {
+        if ((v = gal_attr_get(d, node, GAL_A_color)).data) gal_hintcolor_(t, &b, "color", v);
+        if ((v = gal_attr_get(d, node, GAL_A_face)).data) {
+            gal_bputs_(t, &b, S("font-family:"));
+            for (iz i = 0; i < v.len; i++) if (v.data[i] != ';' && v.data[i] != '{' && v.data[i] != '}') gal_bputc_(t, &b, v.data[i]);
+            gal_bputc_(t, &b, ';');
+        }
+        if ((v = gal_trim_(gal_attr_get(d, node, GAL_A_size))).len) {
+            // legacy font sizes 1..7, absolute or relative to 3
+            i32 rel = v.data[0] == '+' ? 1 : v.data[0] == '-' ? -1 : 0;
+            i32 k = 0;
+            for (iz i = rel ? 1 : 0; i < v.len && gal_isdigit_((u8)v.data[i]); i++) k = k * 10 + (v.data[i] - '0');
+            if (rel) k = 3 + rel * k;
+            if (k < 1) k = 1;
+            if (k > 7) k = 7;
+            static char const *const kw[] = {"x-small", "small", "medium", "large", "x-large", "xx-large", "xxx-large"};
+            gal_bputs_(t, &b, S("font-size:"));
+            iz l = 0;
+            while (kw[k - 1][l]) l++;
+            gal_bput_(t, &b, kw[k - 1], l);
+            gal_bputc_(t, &b, ';');
+        }
+    }
+    if (a == GAL_A_hr) {
+        if ((v = gal_attr_get(d, node, GAL_A_size)).data) gal_hintlen_(t, &b, "height", v, 0);
+        if (gal_attr_get(d, node, GAL_A_noshade).data) gal_bputs_(t, &b, S("border-style:solid;background-color:gray;"));
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) {
+            if (gal_strieq_(v, S("left"))) gal_bputs_(t, &b, S("margin-left:0;margin-right:auto;"));
+            else if (gal_strieq_(v, S("right"))) gal_bputs_(t, &b, S("margin-left:auto;margin-right:0;"));
+        }
+        if ((v = gal_attr_get(d, node, GAL_A_color)).data) gal_hintcolor_(t, &b, "color", v);
+    }
+    if (a == GAL_A_ol || a == GAL_A_ul || a == GAL_A_li) {
+        if ((v = gal_trim_(gal_attr_get(d, node, GAL_A_type))).len) {
+            char const *ty = 0;
+            if (v.len == 1) {
+                switch (v.data[0]) {
+                case '1': ty = "decimal"; break;
+                case 'a': ty = "lower-alpha"; break;
+                case 'A': ty = "upper-alpha"; break;
+                case 'i': ty = "lower-roman"; break;
+                case 'I': ty = "upper-roman"; break;
+                }
+            } else if (gal_strieq_(v, S("disc"))) ty = "disc";
+            else if (gal_strieq_(v, S("circle"))) ty = "circle";
+            else if (gal_strieq_(v, S("square"))) ty = "square";
+            if (ty) {
+                gal_bputs_(t, &b, S("list-style-type:"));
+                iz l = 0;
+                while (ty[l]) l++;
+                gal_bput_(t, &b, ty, l);
+                gal_bputc_(t, &b, ';');
+            }
+        }
+    }
+    gal_str r = {b.data, b.len};
+    return r;
+}
+
 // ---- gal_style ----
 
 typedef struct {
@@ -16201,6 +16462,24 @@ static void gal_style_job_(void *arg)
         }
         st->sattr[e] = o.v;
         st->nsattr[e] = o.n;
+    }
+
+    // presentational hints
+    st->hint = NEW(t, d->nelems + 1, gal_decl *);
+    st->nhint = NEW(t, d->nelems + 1, i32);
+    for (i32 e = 0; e < d->nelems; e++) {
+        gal_str hv = gal_hints_(t, d, d->elems[e]);
+        if (!hv.len) continue;
+        gal_ctoks *ts = gal_ctokenize_(t, hv, 0);
+        gal_cpar p;
+        gal_zero_(&p, (iz)sizeof(p));
+        p.t = t;
+        p.ts = ts;
+        gal_cparse_(&p, 0, ts->n - 1, GAL_CP_DECLS);
+        gal_declv o = {0, 0, 0};
+        for (i32 q = 0; q < p.n; q++) if (p.v[q].kind == GAL_CN_DECL) gal_parsedecl_(t, cx, ts, &p.v[q], &o);
+        st->hint[e] = o.v;
+        st->nhint[e] = o.n;
     }
 
     // compile the sheets, one job each
