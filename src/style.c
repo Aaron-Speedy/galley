@@ -53,7 +53,7 @@ static char const *const gal_uacss_[] = {
     "sub { vertical-align: sub; font-size: smaller }\n"
     "sup { vertical-align: super; font-size: smaller }\n"
     "center { text-align: -webkit-center }\n"
-    "a:any-link { color: #0000ee }\n"
+    "a:any-link { color: #0000ee; text-decoration: underline; cursor: pointer }\n"
     "mark { background-color: yellow; color: black }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
     "q::before { content: open-quote } q::after { content: close-quote }\n"
@@ -1198,6 +1198,7 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     c.parent = parent;
     c.init = &st->init;
     c.root = root ? 0 : &d->styles[d->nodes[d->elems[0]].elem];
+    c.node = d->elems[e];
     c.dark = st->dark;
     *s = st->init;
     for (i32 p = 0; p < GAL_P_COUNT; p++) if (gal_props_[p].inherited) gal_copyprop_(s, parent, p);
@@ -2239,8 +2240,90 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
         break;
     }
     case GAL_PT_LP: gal_outlen_(o, (gal_len const *)f); break;
-    case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_RADIUS:
+    case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_PXLEN:
         gal_outnum_(o, *(f32 const *)f); gal_outz_(o, "px"); break;
+    case GAL_PT_RADIUS: {
+        gal_len const *r = (gal_len const *)f;
+        gal_outlen_(o, &r[0]);
+        gal_outz_(o, " ");
+        gal_outlen_(o, &r[1]);
+        break;
+    }
+    case GAL_PT_CURSOR: gal_outkw_(o, GAL_KS_CURSOR, s->cursor); break;
+    case GAL_PT_DECOLINE:
+        if (!s->text_decoration_line) gal_outz_(o, "none");
+        else {
+            b32 sp = 0;
+            static char const *const nm[] = {"underline", "overline", "line-through", "blink"};
+            for (i32 q = 0; q < 4; q++) if (s->text_decoration_line >> q & 1) { if (sp) gal_outz_(o, " "); gal_outz_(o, nm[q]); sp = 1; }
+        }
+        break;
+    case GAL_PT_IMAGES:
+        for (i32 q = 0; q < s->nbackground_image; q++) {
+            gal_image const *im = &s->background_image[q];
+            if (q) gal_outz_(o, ", ");
+            if (im->kind == GAL_IMAGE_NONE) { gal_outz_(o, "none"); continue; }
+            if (im->kind == GAL_IMAGE_URL) { gal_outz_(o, "url(\""); gal_outs_(o, im->url); gal_outz_(o, "\")"); continue; }
+            if (im->repeating) gal_outz_(o, "repeating-");
+            gal_outz_(o, im->kind == GAL_IMAGE_LINEAR ? "linear-gradient(" : im->kind == GAL_IMAGE_RADIAL ? "radial-gradient(" : "conic-gradient(");
+            if (im->kind == GAL_IMAGE_LINEAR) { gal_outnum_(o, im->angle); gal_outz_(o, "deg, "); }
+            else if (im->kind == GAL_IMAGE_CONIC) { gal_outz_(o, "from "); gal_outnum_(o, im->angle); gal_outz_(o, "deg, "); }
+            else gal_outz_(o, im->circle ? "circle, " : "ellipse, ");
+            for (i32 r = 0; r < im->nstops; r++) {
+                if (r) gal_outz_(o, ", ");
+                gal_outcolor_(o, im->stops[r].color);
+                if (im->stops[r].pos.kind != GAL_L_AUTO) { gal_outz_(o, " "); gal_outlen_(o, &im->stops[r].pos); }
+            }
+            gal_outz_(o, ")");
+        }
+        break;
+    case GAL_PT_BGPOS:
+        for (i32 q = 0; q < s->nbackground_position; q++) {
+            if (q) gal_outz_(o, ", ");
+            gal_outlen_(o, &s->background_position[2*q]);
+            gal_outz_(o, " ");
+            gal_outlen_(o, &s->background_position[2*q+1]);
+        }
+        break;
+    case GAL_PT_BGSIZE:
+        for (i32 q = 0; q < s->nbackground_size; q++) {
+            gal_bgsize const *z = &s->background_size[q];
+            if (q) gal_outz_(o, ", ");
+            if (z->kind == GAL_BGSIZE_COVER) gal_outz_(o, "cover");
+            else if (z->kind == GAL_BGSIZE_CONTAIN) gal_outz_(o, "contain");
+            else { gal_outlen_(o, &z->w); gal_outz_(o, " "); gal_outlen_(o, &z->h); }
+        }
+        break;
+    case GAL_PT_BGREPEAT:
+        for (i32 q = 0; q < s->nbackground_repeat; q++) {
+            if (q) gal_outz_(o, ", ");
+            gal_outkw_(o, GAL_KS_BGREPEAT, s->background_repeat[2*q]);
+            gal_outz_(o, " ");
+            gal_outkw_(o, GAL_KS_BGREPEAT, s->background_repeat[2*q+1]);
+        }
+        break;
+    case GAL_PT_KWLIST: {
+        u8 const *v = p == GAL_P_BACKGROUND_ORIGIN ? s->background_origin : p == GAL_P_BACKGROUND_CLIP ? s->background_clip : s->background_attachment;
+        i32 n = p == GAL_P_BACKGROUND_ORIGIN ? s->nbackground_origin : p == GAL_P_BACKGROUND_CLIP ? s->nbackground_clip : s->nbackground_attachment;
+        for (i32 q = 0; q < n; q++) { if (q) gal_outz_(o, ", "); gal_outkw_(o, pd->arg, v[q]); }
+        break;
+    }
+    case GAL_PT_SHADOW: {
+        gal_shadow const *v = p == GAL_P_BOX_SHADOW ? s->box_shadow : s->text_shadow;
+        i32 n = p == GAL_P_BOX_SHADOW ? s->nbox_shadow : s->ntext_shadow;
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, ", ");
+            gal_outcolor_(o, v[q].color);
+            gal_outz_(o, " ");
+            gal_outnum_(o, v[q].x); gal_outz_(o, "px ");
+            gal_outnum_(o, v[q].y); gal_outz_(o, "px ");
+            gal_outnum_(o, v[q].blur); gal_outz_(o, "px");
+            if (p == GAL_P_BOX_SHADOW) { gal_outz_(o, " "); gal_outnum_(o, v[q].spread); gal_outz_(o, "px"); }
+            if (v[q].inset) gal_outz_(o, " inset");
+        }
+        break;
+    }
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;

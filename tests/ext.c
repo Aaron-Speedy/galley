@@ -128,6 +128,19 @@ int main(void)
         if (v.data && v.len == 2 && !memcmp(v.data, "r2", 2)) r2 = gal_box_of(d, n);
     }
     CHECK(r1 >= 0 && r2 >= 0 && d->boxes[r2].x - d->boxes[r1].x == 20 && d->boxes[r1].y == d->boxes[r2].y, "custom display lays out a row");
+    // text decorations propagate into inline descendants, not into inline blocks
+    {
+        gal_doc *d2 = gal_parse(cx, &a, GAL_S("<p style='text-decoration:underline'><b id=x>x</b><span id=y style='display:inline-block'>y</span></p>"));
+        gal_style(d2, &m);
+        int bx = 0, by = 0;
+        for (int n = 1; n < d2->nnodes; n++) {
+            gal_str v = gal_attr_get(d2, n, GAL_A_id);
+            if (v.data && v.data[0] == 'x') bx = n;
+            if (v.data && v.data[0] == 'y') by = n;
+        }
+        CHECK(gal_style_of(d2, bx)->ndecorations == 1 && gal_style_of(d2, bx)->decorations[0].line == GAL_DECO_UNDERLINE, "decorations propagate");
+        CHECK(gal_style_of(d2, by)->ndecorations == 0, "decorations stop at inline blocks");
+    }
     printf("ext: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
     gal_freechain(&a);
     return fails != 0;

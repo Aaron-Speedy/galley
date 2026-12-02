@@ -161,6 +161,26 @@ typedef struct { float r, g, b, a; } gal_color;
     X(OBJECTFIT, COVER, "cover") X(OBJECTFIT, NONE, "none") X(OBJECTFIT, SCALE_DOWN, "scale-down")
 #define GAL_KWS_TEXTOVERFLOW(X) X(TEXTOVERFLOW, CLIP, "clip") X(TEXTOVERFLOW, ELLIPSIS, "ellipsis")
 #define GAL_KWS_POINTEREVENTS(X) X(POINTEREVENTS, AUTO, "auto") X(POINTEREVENTS, NONE, "none")
+#define GAL_KWS_DECOSTYLE(X) X(DECOSTYLE, SOLID, "solid") X(DECOSTYLE, DOUBLE, "double") \
+    X(DECOSTYLE, DOTTED, "dotted") X(DECOSTYLE, DASHED, "dashed") X(DECOSTYLE, WAVY, "wavy")
+#define GAL_KWS_BGREPEAT(X) X(BGREPEAT, REPEAT, "repeat") X(BGREPEAT, NO_REPEAT, "no-repeat") \
+    X(BGREPEAT, SPACE, "space") X(BGREPEAT, ROUND, "round")
+#define GAL_KWS_BGBOX(X) X(BGBOX, BORDER_BOX, "border-box") X(BGBOX, PADDING_BOX, "padding-box") \
+    X(BGBOX, CONTENT_BOX, "content-box") X(BGBOX, TEXT, "text")
+#define GAL_KWS_BGATTACH(X) X(BGATTACH, SCROLL, "scroll") X(BGATTACH, FIXED, "fixed") X(BGATTACH, LOCAL, "local")
+#define GAL_KWS_CURSOR(X) \
+    X(CURSOR, AUTO, "auto") X(CURSOR, DEFAULT, "default") X(CURSOR, NONE, "none") \
+    X(CURSOR, CONTEXT_MENU, "context-menu") X(CURSOR, HELP, "help") X(CURSOR, POINTER, "pointer") \
+    X(CURSOR, PROGRESS, "progress") X(CURSOR, WAIT, "wait") X(CURSOR, CELL, "cell") \
+    X(CURSOR, CROSSHAIR, "crosshair") X(CURSOR, TEXT, "text") X(CURSOR, VERTICAL_TEXT, "vertical-text") \
+    X(CURSOR, ALIAS, "alias") X(CURSOR, COPY, "copy") X(CURSOR, MOVE, "move") \
+    X(CURSOR, NO_DROP, "no-drop") X(CURSOR, NOT_ALLOWED, "not-allowed") X(CURSOR, GRAB, "grab") \
+    X(CURSOR, GRABBING, "grabbing") X(CURSOR, E_RESIZE, "e-resize") X(CURSOR, N_RESIZE, "n-resize") \
+    X(CURSOR, NE_RESIZE, "ne-resize") X(CURSOR, NW_RESIZE, "nw-resize") X(CURSOR, S_RESIZE, "s-resize") \
+    X(CURSOR, SE_RESIZE, "se-resize") X(CURSOR, SW_RESIZE, "sw-resize") X(CURSOR, W_RESIZE, "w-resize") \
+    X(CURSOR, EW_RESIZE, "ew-resize") X(CURSOR, NS_RESIZE, "ns-resize") X(CURSOR, NESW_RESIZE, "nesw-resize") \
+    X(CURSOR, NWSE_RESIZE, "nwse-resize") X(CURSOR, COL_RESIZE, "col-resize") X(CURSOR, ROW_RESIZE, "row-resize") \
+    X(CURSOR, ALL_SCROLL, "all-scroll") X(CURSOR, ZOOM_IN, "zoom-in") X(CURSOR, ZOOM_OUT, "zoom-out")
 
 #define GAL_KWENUM_(set, name, s) GAL_##set##_##name,
 enum { GAL_KWS_DISPLAY(GAL_KWENUM_) GAL_DISPLAY_COUNT_ };
@@ -196,6 +216,11 @@ enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
+enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
+enum { GAL_KWS_BGREPEAT(GAL_KWENUM_) };
+enum { GAL_KWS_BGBOX(GAL_KWENUM_) };
+enum { GAL_KWS_BGATTACH(GAL_KWENUM_) };
+enum { GAL_KWS_CURSOR(GAL_KWENUM_) };
 // Custom display types registered with gal_ext_display are numbered from
 // GAL_DISPLAY_CUSTOM up.
 #define GAL_DISPLAY_CUSTOM 64
@@ -239,6 +264,42 @@ typedef struct { gal_str name; int32_t value; int32_t reversed; } gal_counter;
 // Kinds of "content".
 enum { GAL_CONTENT_NORMAL, GAL_CONTENT_NONE, GAL_CONTENT_LIST };
 
+// Text decoration lines (a bit set).
+enum { GAL_DECO_UNDERLINE = 1, GAL_DECO_OVERLINE = 2, GAL_DECO_LINE_THROUGH = 4, GAL_DECO_BLINK = 8 };
+// A text decoration in effect on an element's text: from the element
+// itself or propagated from an ancestor (outermost first). thickness is
+// px, or negative for auto (the font's).
+typedef struct {
+    uint8_t line, style;      // GAL_DECO_ bits, GAL_DECOSTYLE_
+    gal_color color;
+    float thickness;
+    int32_t node;             // the element that set it
+} gal_decoration;
+
+// Images: background-image and list-style-image layers. Gradients are
+// parsed: stops with resolved colors and positions (a position with
+// kind GAL_L_AUTO is unspecified: spread as CSS says).
+enum { GAL_IMAGE_NONE, GAL_IMAGE_URL, GAL_IMAGE_LINEAR, GAL_IMAGE_RADIAL, GAL_IMAGE_CONIC };
+enum { GAL_RADIAL_CLOSEST_SIDE, GAL_RADIAL_CLOSEST_CORNER, GAL_RADIAL_FARTHEST_SIDE,
+       GAL_RADIAL_FARTHEST_CORNER, GAL_RADIAL_EXPLICIT };
+typedef struct { gal_color color; gal_len pos; } gal_stop;
+typedef struct {
+    uint8_t kind;             // GAL_IMAGE_
+    uint8_t repeating;        // repeating-*-gradient
+    uint8_t circle;           // radial: a circle (else an ellipse)
+    uint8_t extent;           // radial: GAL_RADIAL_
+    gal_str url;              // GAL_IMAGE_URL
+    float angle;              // linear: degrees (0 up, 90 right); conic: from angle
+    gal_len size[2];          // radial, GAL_RADIAL_EXPLICIT: radii
+    gal_len center[2];        // radial and conic: the center (x, y)
+    gal_stop const *stops; int32_t nstops;
+} gal_image;
+// background-size of a layer: cover, contain, or two sizes (auto each).
+enum { GAL_BGSIZE_LENGTHS, GAL_BGSIZE_COVER, GAL_BGSIZE_CONTAIN };
+typedef struct { uint8_t kind; gal_len w, h; } gal_bgsize;
+// A shadow (box-shadow and text-shadow), px.
+typedef struct { float x, y, blur, spread; gal_color color; uint8_t inset; } gal_shadow;
+
 // The computed style of an element. Lengths that are not percentages are
 // absolute (CSS px); colors are resolved. Lists point into the document's
 // memory and may be shared between elements.
@@ -259,8 +320,26 @@ struct gal_cstyle {
     int32_t z_index; uint8_t z_auto;
     float   opacity;
     gal_color color, background_color;
-    float   border_radius[4];        // data only (px of horizontal radii)
-    uint8_t object_fit, pointer_events, text_overflow, pad0;
+    gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
+                                     // bottom-left; [0] horizontal, [1] vertical
+    uint8_t object_fit, pointer_events, text_overflow, cursor;
+
+    // painting (data only: galley draws nothing). Background layers are
+    // the lists below, each cycled to the length of background_image.
+    gal_image  const *background_image;      int32_t nbackground_image;
+    gal_len    const *background_position;   int32_t nbackground_position;  // x, y pairs
+    gal_bgsize const *background_size;       int32_t nbackground_size;
+    uint8_t    const *background_repeat;     int32_t nbackground_repeat;    // x, y pairs
+    uint8_t    const *background_origin;     int32_t nbackground_origin;
+    uint8_t    const *background_clip;       int32_t nbackground_clip;
+    uint8_t    const *background_attachment; int32_t nbackground_attachment;
+    gal_shadow const *box_shadow; int32_t nbox_shadow;
+    gal_shadow const *text_shadow; int32_t ntext_shadow;
+    uint8_t outline_style, text_decoration_line, text_decoration_style, pad7;
+    float   outline_width, outline_offset;
+    gal_color outline_color, text_decoration_color;
+    gal_len text_decoration_thickness;       // auto, or a length
+    gal_decoration const *decorations; int32_t ndecorations;   // in effect
 
     // fonts
     gal_str const *font_family; int32_t nfont_family;
