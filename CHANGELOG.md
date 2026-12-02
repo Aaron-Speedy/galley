@@ -90,7 +90,8 @@ The first release. Everything below is new.
   a percentage-width image adds its natural width to a shrink-to-fit size.
 - `aspect-ratio` heights are definite for percentage heights inside, and
   grow to the content when min-height is auto; percentages skip anonymous
-  blocks.
+  blocks, and a block inside an inline box resolves them against its
+  block container.
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

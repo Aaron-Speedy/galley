@@ -22892,7 +22892,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             gal_lc bc;
             gal_zero_(&bc, (iz)sizeof(bc));
             bc.cbw = cw;
-            bc.cbh = -1;
+            bc.cbh = gal_childcbh_(L, b, c->cbh);   // (its anonymous wrapper is skipped)
             bc.bfc = F;
             gal_edges_(bx, cw);
             bx->x = I.cl + bx->margin[3];
