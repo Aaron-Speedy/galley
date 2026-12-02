@@ -2,6 +2,8 @@
 // Layout: flexbox (CSS Flexible Box Layout 1, section 9)
 // ----------------------------------------------------------------------
 
+static f32 gal_contentextent_(gal_L *L, i32 b);
+
 typedef struct {
     i32 box;
     f32 base;            // flex base size (border box, main axis)
@@ -122,6 +124,11 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             f32 wv = gal_boxsize_(y, &ys->width, cw, 1);
             if (wv >= 0) base = wv / ys->aspect_ratio;
         }
+        if (base < 0 && row && fb->kind == GAL_L_AUTO && ys->aspect_ratio > 0 && !ys->aspect_auto) {
+            // a definite cross size and a ratio give the main size
+            f32 hv = gal_boxsize_(y, &ys->height, ch, 0);
+            if (hv >= 0) base = hv * ys->aspect_ratio;
+        }
         if (base < 0) {
             // content: max-content (rows) or the laid-out height (columns)
             if (row) {
@@ -175,7 +182,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
                     if (iw < 0) iw = cw - f->cstart - f->cend;
                     gal_lsized_(L, f->box, iw, -1, cw, -1);
-                    content = L->B[f->box].h;
+                    // the content's own extent, not its height property
+                    content = gal_contentextent_(L, f->box);
                 }
             }
             f32 spec = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
@@ -313,7 +321,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         } else {
             f32 iw = gal_wsize_(L, f->box, &ys->width, cw, cw);
             if (iw < 0) {
-                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend) iw = cw - f->cstart - f->cend;
+                // stretched items in a single line take the container's
+                // width; in several lines they fit their content first and
+                // stretch to their line below
+                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend && !wrap) iw = cw - f->cstart - f->cend;
                 else {
                     f32 mn, mx;
                     gal_intrinsic_(L, f->box, &mn, &mx);

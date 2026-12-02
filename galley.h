@@ -17877,6 +17877,8 @@ typedef struct {
     i32 run0, run1, frag0, frag1;   // inline content: runs and fragments of its last layout
     i32 line0;               // the first line made while laying it out (-1 none)
     gal_lcache lc[2];        // measure (height auto) and final (height given)
+    f32 *gx, *gy; i32 ngx, ngy;   // grid containers: line positions (content box)
+    i32 groff, gcoff, gner, gnec;
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
@@ -20481,6 +20483,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
 static void gal_tablecollapse_(gal_L *L, i32 b);
 static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *w, f32 *h);
 
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
@@ -20609,16 +20612,25 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
             h = (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
             if (s->box_sizing == GAL_BOXSIZING_BORDER_BOX) h = x->w / s->aspect_ratio;
         }
-        if (h < 0) {
-            f32 ch = contenth;
-            if (bfc && x->kind == GAL_BOX_BLOCK) {
-                // a BFC root's auto height includes its floats
-                f32 top = x->border[0] + x->padding[0];
-                for (i32 q = 0; q < own.n; q++) if (own.f[q].y1 - top > ch) ch = own.f[q].y1 - top;
-            }
-            h = ch + gal_pbv_(x);
+        f32 ch = contenth;
+        if (bfc && x->kind == GAL_BOX_BLOCK) {
+            // a BFC root's auto height includes its floats
+            f32 top = x->border[0] + x->padding[0];
+            for (i32 q = 0; q < own.n; q++) if (own.f[q].y1 - top > ch) ch = own.f[q].y1 - top;
         }
+        f32 auto_h = ch + gal_pbv_(x);
+        if (s->height.kind == GAL_L_STRETCH && c->cbh >= 0) h = c->cbh - x->margin[0] - x->margin[2];
+        if (h < 0) h = auto_h;
         h = gal_clamph_(x, h, c->cbh);
+        // min-, max- and fit-content in min/max-height mean the content height
+        gal_len const *mx = &s->max_height, *mn = &s->min_height;
+        b32 kmx = mx->kind == GAL_L_MIN_CONTENT || mx->kind == GAL_L_MAX_CONTENT || mx->kind == GAL_L_FIT_CONTENT;
+        b32 kmn = mn->kind == GAL_L_MIN_CONTENT || mn->kind == GAL_L_MAX_CONTENT || mn->kind == GAL_L_FIT_CONTENT;
+        if (kmx && h > auto_h) h = auto_h;
+        if (kmn && h < auto_h) h = auto_h;
+        if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
+        if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
+        if (h < gal_pbv_(x)) h = gal_pbv_(x);
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
@@ -20675,6 +20687,8 @@ static void gal_labs_(gal_L *L, i32 b)
                 cbw = f1->x + f1->w - f0->x - y->border[3] - y->border[1];
                 cbh = f0->h - y->border[0] - y->border[2];
             }
+        } else if (y->kind == GAL_BOX_GRID && gal_gridabscb_(L, cb, b, &cbx, &cby, &cbw, &cbh)) {
+            // a grid area
         } else {
             cbx = y->border[3];
             cby = y->border[0];
@@ -21373,6 +21387,8 @@ static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
 // Layout: flexbox (CSS Flexible Box Layout 1, section 9)
 // ----------------------------------------------------------------------
 
+static f32 gal_contentextent_(gal_L *L, i32 b);
+
 typedef struct {
     i32 box;
     f32 base;            // flex base size (border box, main axis)
@@ -21493,6 +21509,11 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             f32 wv = gal_boxsize_(y, &ys->width, cw, 1);
             if (wv >= 0) base = wv / ys->aspect_ratio;
         }
+        if (base < 0 && row && fb->kind == GAL_L_AUTO && ys->aspect_ratio > 0 && !ys->aspect_auto) {
+            // a definite cross size and a ratio give the main size
+            f32 hv = gal_boxsize_(y, &ys->height, ch, 0);
+            if (hv >= 0) base = hv * ys->aspect_ratio;
+        }
         if (base < 0) {
             // content: max-content (rows) or the laid-out height (columns)
             if (row) {
@@ -21546,7 +21567,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
                     if (iw < 0) iw = cw - f->cstart - f->cend;
                     gal_lsized_(L, f->box, iw, -1, cw, -1);
-                    content = L->B[f->box].h;
+                    // the content's own extent, not its height property
+                    content = gal_contentextent_(L, f->box);
                 }
             }
             f32 spec = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);
@@ -21684,7 +21706,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         } else {
             f32 iw = gal_wsize_(L, f->box, &ys->width, cw, cw);
             if (iw < 0) {
-                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend) iw = cw - f->cstart - f->cend;
+                // stretched items in a single line take the container's
+                // width; in several lines they fit their content first and
+                // stretch to their line below
+                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend && !wrap) iw = cw - f->cstart - f->cend;
                 else {
                     f32 mn, mx;
                     gal_intrinsic_(L, f->box, &mn, &mx);
@@ -21959,7 +21984,7 @@ static void gal_gridresolve_(gal_doc *d, gal_tracks const *T, gal_area const *A,
 }
 
 // The number of auto-repeated tracks for an available size.
-static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap)
+static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap, f32 minsize)
 {
     if (T->rep < 0 || !T->autorep) return 1;
     f32 fixed = 0, rep = 0;
@@ -21975,8 +22000,15 @@ static i32 gal_autorepeat_(gal_tracks const *T, f32 avail, f32 gap)
         if (q >= T->rep && q < T->rep + T->nrep) rep += v + gap;
         else fixed += v + gap;
     }
-    if (avail < 0 || rep <= 0) return 1;
-    i32 n = (i32)((avail - fixed + gap) / rep);
+    if (rep <= 0) return 1;
+    i32 n;
+    if (avail >= 0) n = (i32)((avail - fixed + gap) / rep + 0.0001f);
+    else if (minsize > 0) {
+        // the fewest repetitions that fill the minimum size
+        f32 need = (minsize - fixed + gap) / rep;
+        n = (i32)need;
+        if ((f32)n < need - 0.0001f) n++;
+    } else return 1;
     if (n < 1) n = 1;
     if (n > GAL_MAX_TRACKS / (T->nrep ? T->nrep : 1)) n = GAL_MAX_TRACKS / (T->nrep ? T->nrep : 1);
     return n;
@@ -22217,6 +22249,8 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
 typedef struct {
     gal_gitem *it; i32 ni;
     gal_gtrack *rows, *cols; i32 nr, nc;
+    i32 roff, coff;       // line L is between tracks L - 1 + off and L + off
+    i32 ner, nec;         // explicit tracks
 } gal_gridset;
 
 // Place the items of grid container b; tracks are made (explicit, then
@@ -22226,9 +22260,21 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
     gal_box *x = &L->B[b];
     gal_cstyle const *s = x->style;
     gal_doc *d = L->d;
-    // explicit tracks
-    i32 crep = gal_autorepeat_(&s->grid_template_columns, availw, colgap);
-    i32 rrep = gal_autorepeat_(&s->grid_template_rows, availh, rowgap);
+    // explicit tracks; an indefinite size repeats into the max size, or
+    // fills the min size
+    f32 minw = -1, minh = -1;
+    if (availw < 0) {
+        f32 mx = gal_boxsize_(x, &s->max_width, -1, 1), mn = gal_boxsize_(x, &s->min_width, -1, 1);
+        if (mx >= 0) availw = mx - gal_pbh_(x);
+        else if (mn >= 0) minw = mn - gal_pbh_(x);
+    }
+    if (availh < 0) {
+        f32 mx = gal_boxsize_(x, &s->max_height, -1, 0), mn = gal_boxsize_(x, &s->min_height, -1, 0);
+        if (mx >= 0) availh = mx - gal_pbv_(x);
+        else if (mn >= 0) minh = mn - gal_pbv_(x);
+    }
+    i32 crep = gal_autorepeat_(&s->grid_template_columns, availw, colgap, minw);
+    i32 rrep = gal_autorepeat_(&s->grid_template_rows, availh, rowgap, minh);
     gal_track *ec = NEW(L->t, GAL_MAX_TRACKS + 1, gal_track), *er = NEW(L->t, GAL_MAX_TRACKS + 1, gal_track);
     i32 nec = gal_gridexpand_(&s->grid_template_columns, crep, ec, GAL_MAX_TRACKS);
     i32 ner = gal_gridexpand_(&s->grid_template_rows, rrep, er, GAL_MAX_TRACKS);
@@ -22448,6 +22494,8 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
             TT[k].pad0 = 1;   // collapsed: no gaps around it
         }
     }
+    G->roff = roff; G->coff = coff;
+    G->ner = ner; G->nec = nec;
     G->it = it; G->ni = n;
     G->rows = R; G->nr = nrows;
     G->cols = C; G->nc = ncols;
@@ -22459,6 +22507,7 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     gal_cstyle const *s = x->style;
     f32 cw = x->w - gal_pbh_(x);
     f32 hdef = L->X[b].hset ? x->h : gal_boxsize_(x, &s->height, c->cbh, 0);
+    if (hdef >= 0 && !L->X[b].hset) hdef = gal_clamph_(x, hdef, c->cbh);
     f32 ch = hdef >= 0 ? hdef - gal_pbv_(x) : -1;
     f32 colgap = s->column_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->column_gap, cw);
     f32 rowgap = s->row_gap.kind == GAL_L_NORMAL ? 0 : gal_lenpx_(&s->row_gap, ch >= 0 ? ch : 0);
@@ -22604,7 +22653,60 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     if (x->baseline < 0) x->baseline = -1;
     L->X[b].lastbase = x->baseline;
+    // the lines, for absolutely positioned children placed by lines: line
+    // k (0-based from the first track) at gx[k], content box coordinates
+    {
+        gal_lb *X = &L->X[b];
+        X->gx = NEW(L->t, G.nc + 1, f32);
+        X->gy = NEW(L->t, G.nr + 1, f32);
+        for (i32 k = 0; k < G.nc; k++) X->gx[k] = colx[k];
+        X->gx[G.nc] = G.nc ? colx[G.nc - 1] + G.cols[G.nc - 1].base : 0;
+        for (i32 k = 0; k < G.nr; k++) X->gy[k] = rowy[k];
+        X->gy[G.nr] = G.nr ? rowy[G.nr - 1] + G.rows[G.nr - 1].base : 0;
+        X->ngx = G.nc + 1; X->ngy = G.nr + 1;
+        X->groff = G.roff; X->gcoff = G.coff;
+        X->gner = G.ner; X->gnec = G.nec;
+    }
     *contenth = gh;
+}
+
+// The containing block of an absolutely positioned child of a grid
+// container placed by grid lines: its grid area (auto lines: the padding
+// edges). Rectangle in the container's border box coordinates; 0 when
+// the child is not placed by lines.
+static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *w, f32 *h)
+{
+    gal_box *g = &L->B[grid];
+    gal_lb *X = &L->X[grid];
+    gal_cstyle const *s = g->style, *cs = L->B[child].style;
+    if (!X->gx || L->B[child].parent != grid) return 0;
+    b32 rowsauto = cs->grid_row_start.kind == GAL_GRIDLINE_AUTO && cs->grid_row_end.kind == GAL_GRIDLINE_AUTO;
+    b32 colsauto = cs->grid_column_start.kind == GAL_GRIDLINE_AUTO && cs->grid_column_end.kind == GAL_GRIDLINE_AUTO;
+    if (rowsauto && colsauto) return 0;
+    f32 cl = g->border[3] + g->padding[3], ct = g->border[0] + g->padding[0];
+    // padding box edges
+    f32 px0 = g->border[3], py0 = g->border[0];
+    f32 px1 = g->w - g->border[1], py1 = g->h - g->border[2];
+    for (i32 ax = 0; ax < 2; ax++) {
+        gal_gridline const *a = ax ? &cs->grid_row_start : &cs->grid_column_start;
+        gal_gridline const *e = ax ? &cs->grid_row_end : &cs->grid_column_end;
+        f32 lo = ax ? py0 : px0, hi = ax ? py1 : px1;
+        if (a->kind != GAL_GRIDLINE_AUTO || e->kind != GAL_GRIDLINE_AUTO) {
+            i32 sl, el, sp;
+            b32 au;
+            gal_gridresolve_(L->d, ax ? &s->grid_template_rows : &s->grid_template_columns, s->grid_areas, s->ngrid_areas,
+                             ax, a, e, (ax ? X->gner : X->gnec) + 1, &sl, &el, &au, &sp);
+            if (!au) {
+                f32 const *lines = ax ? X->gy : X->gx;
+                i32 n = ax ? X->ngy : X->ngx, off = ax ? X->groff : X->gcoff;
+                i32 si = sl - 1 + off, ei = el - 1 + off;
+                if (a->kind != GAL_GRIDLINE_AUTO && si >= 0 && si < n) lo = lines[si] + (ax ? ct : cl);
+                if (e->kind != GAL_GRIDLINE_AUTO && ei >= 0 && ei < n) hi = lines[ei] + (ax ? ct : cl);
+            }
+        }
+        if (ax) { *y0 = lo; *h = hi - lo; } else { *x0 = lo; *w = hi - lo; }
+    }
+    return 1;
 }
 
 static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
