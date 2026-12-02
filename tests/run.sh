@@ -25,6 +25,7 @@ run() {
 run html5lib vendor/html5lib-tests
 run css vendor/css-parsing-tests
 run style
+run ext
 run threads -n 4 tests/layout/block/*.html tests/layout/flex/*.html tests/layout/grid/*.html tests/layout/table/*.html
 # ---------------------
 exit $status

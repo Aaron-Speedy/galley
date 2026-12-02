@@ -1317,6 +1317,30 @@ typedef void (*gal_atrulefn)(void *ctx, gal_doc *, gal_ctoks const *,
                              int32_t pbeg, int32_t pend, int32_t bbeg, int32_t bend);
 int32_t gal_ext_atrule(gal_ctx *, gal_str name, gal_atrulefn fn, void *ctx);
 
+// A registered custom property (as @property does): its value is parsed
+// by syntax and computed (lengths to px, colors resolved), invalid values
+// fall back to initial, and it inherits only if inherits is set. syntax is
+// "*" (any tokens) or one of <length> <number> <percentage>
+// <length-percentage> <color> <integer> <angle> <time> <resolution>
+// <custom-ident> <string> <url>, optionally followed by + (a space
+// separated list) or # (comma separated), and alternatives joined with |.
+// Sheets may register more with @property rules.
+int32_t gal_ext_property(gal_ctx *, gal_str name, gal_str syntax, int32_t inherits, gal_str initial);
+
+// A custom function: --name(arguments) anywhere a value can use var()
+// is replaced by what fn writes (CSS text) into *out (in the arena),
+// after var() in the arguments is substituted. Return 0 for an invalid
+// use (the declaration is then invalid at computed-value time).
+typedef int32_t (*gal_fnfn)(void *ctx, gal_str args, gal_arena *, gal_str *out);
+int32_t gal_ext_function(gal_ctx *, gal_str name, gal_fnfn fn, void *ctx);
+
+// A hook on computed values: called for every element (pseudo 0) and
+// generated pseudo-element after its style is computed, before its
+// children; it may read and change the style. Called from worker threads
+// when workers are given (styles of different elements, never the same).
+typedef void (*gal_computedfn)(void *ctx, gal_doc *, int32_t node, int32_t pseudo, gal_cstyle *);
+int32_t gal_ext_computed(gal_ctx *, gal_computedfn fn, void *ctx);
+
 // ----------------------------------------------------------------------
 // Layout
 // ----------------------------------------------------------------------
@@ -10087,6 +10111,9 @@ typedef struct { gal_str name; gal_pcfn fn; void *ctx; } gal_extpc;
 typedef struct { gal_str name; gal_layoutfn fn; void *ctx; } gal_extdisplay;
 typedef struct { gal_str name; f32 px, em, vw, vh; } gal_extunit;
 typedef struct { gal_str name; gal_atrulefn fn; void *ctx; } gal_extatrule;
+typedef struct { gal_str name, syntax, initial; b32 inherits; } gal_extprop;
+typedef struct { gal_str name; gal_fnfn fn; void *ctx; } gal_extfn;
+typedef struct { gal_computedfn fn; void *ctx; } gal_exthook;
 
 struct gal_ctxx {
     gal_extpc *pc; i32 npc, cpc;
@@ -10094,6 +10121,9 @@ struct gal_ctxx {
     gal_extdisplay *disp; i32 ndisp, cdisp;
     gal_extunit *units; i32 nunits, cunits;
     gal_extatrule *atrule; i32 natrule, catrule;
+    gal_extprop *props; i32 nprops, cprops;
+    gal_extfn *fns; i32 nfns, cfns;
+    gal_exthook *hooks; i32 nhooks, chooks;
     struct gal_ruleset_ *ua;    // the compiled UA rules (style section)
 };
 
@@ -10252,6 +10282,65 @@ int32_t gal_ext_display(gal_ctx *cx, gal_str name, gal_layoutfn fn, void *ctx)
     gal_extdispjob j = {cx, name, fn, ctx, -1, &t};
     if (!gal_run_(&t, &cx->host, gal_extdispjob_, &j)) return -1;
     return j.r;
+}
+
+typedef struct { gal_ctx *cx; gal_t *t; i32 kind; gal_str a, b, c; i32 flag; void *fn, *ctx; i32 r; } gal_extgen;
+
+static void gal_extgenjob_(void *arg)
+{
+    gal_extgen *j = (gal_extgen *)arg;
+    struct gal_ctxx *X = j->cx->x;
+    if (j->kind == 0) {
+        gal_extprop *p = PUSH(j->t, X->props, X->nprops, X->cprops);
+        p->name = gal_strdup_(j->t, j->a);
+        p->syntax = gal_strdup_(j->t, j->b);
+        p->initial = gal_strdup_(j->t, j->c);
+        p->inherits = j->flag;
+        j->r = X->nprops - 1;
+    } else if (j->kind == 1) {
+        gal_extfn *f = PUSH(j->t, X->fns, X->nfns, X->cfns);
+        f->name = gal_strdup_(j->t, j->a);
+        f->fn = (gal_fnfn)(uintptr_t)j->fn;
+        f->ctx = j->ctx;
+        j->r = X->nfns - 1;
+    } else {
+        gal_exthook *h = PUSH(j->t, X->hooks, X->nhooks, X->chooks);
+        h->fn = (gal_computedfn)(uintptr_t)j->fn;
+        h->ctx = j->ctx;
+        j->r = X->nhooks - 1;
+    }
+}
+
+static i32 gal_extgen_(gal_ctx *cx, i32 kind, gal_str a, gal_str b, gal_str c, i32 flag, void *fn, void *ctx)
+{
+    if (!cx || cx->sealed || !gal_ctxx_(cx)) return -1;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = cx;
+    t.arena = cx->arena;
+    gal_extgen j = {cx, &t, kind, a, b, c, flag, fn, ctx, -1};
+    if (!gal_run_(&t, &cx->host, gal_extgenjob_, &j)) return -1;
+    return j.r;
+}
+
+int32_t gal_ext_property(gal_ctx *cx, gal_str name, gal_str syntax, int32_t inherits, gal_str initial)
+{
+    if (name.len < 3 || name.data[0] != '-' || name.data[1] != '-') return -1;
+    return gal_extgen_(cx, 0, name, syntax, initial, inherits != 0, 0, 0);
+}
+
+int32_t gal_ext_function(gal_ctx *cx, gal_str name, gal_fnfn fn, void *ctx)
+{
+    if (!fn || name.len < 3 || name.data[0] != '-' || name.data[1] != '-') return -1;
+    gal_str none = {"", 0};
+    return gal_extgen_(cx, 1, name, none, none, 0, (void *)(uintptr_t)fn, ctx);
+}
+
+int32_t gal_ext_computed(gal_ctx *cx, gal_computedfn fn, void *ctx)
+{
+    if (!fn) return -1;
+    gal_str none = {"", 0};
+    return gal_extgen_(cx, 2, none, none, none, 0, (void *)(uintptr_t)fn, ctx);
 }
 // ----------------------------------------------------------------------
 // Selectors Level 4
@@ -13820,6 +13909,25 @@ static b32 gal_varsubst_(gal_cc *c, gal_cvars *V, gal_customs const *inh, gal_ct
             if (b->len > GAL_MAX_VAR_LENGTH) return 0;
             continue;
         }
+        // a custom function (gal_ext_function): its arguments substituted,
+        // then replaced by what the extension writes
+        if (k->type == GAL_T_FUNCTION && k->s.len > 2 && k->s.data[0] == '-' && k->s.data[1] == '-') {
+            struct gal_ctxx *X = c->d->cx->x;
+            i32 close = k->match < end ? k->match : end;
+            gal_extfn const *f = 0;
+            for (i32 q = 0; X && q < X->nfns && !f; q++) if (gal_streq_(X->fns[q].name, k->s)) f = &X->fns[q];
+            if (!f) return 0;
+            gal_buf args = {0, 0, 0};
+            if (!gal_varsubst_(c, V, inh, ts, i + 1, close, &args, depth + 1)) return 0;
+            gal_str in = {args.data ? args.data : "", args.len}, out = {"", 0};
+            if (!f->fn(f->ctx, in, c->t->arena, &out) || out.len < 0) return 0;
+            gal_bputs_(c->t, b, S("/**/"));
+            gal_bputs_(c->t, b, out);
+            gal_bputs_(c->t, b, S("/**/"));
+            if (b->len > GAL_MAX_VAR_LENGTH) return 0;
+            i = close + 1;
+            continue;
+        }
         // copy the token's source text; functions and blocks recurse via
         // their contents so nested var()s are found
         if (k->type == GAL_T_FUNCTION || k->type == GAL_T_LPAREN || k->type == GAL_T_LBRACKET || k->type == GAL_T_LBRACE) {
@@ -14256,6 +14364,121 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
     }
     (void)gal_isinlinelevel_;
 }
+
+// ---- registered custom properties ----
+
+static void gal_outlen_(gal_out *o, gal_len const *l);
+static void gal_outcolor_(gal_out *o, gal_color c);
+
+// Compute a registered property's value text for its syntax; 0 when it
+// does not match (the caller then uses the initial value).
+static b32 gal_typedvalue_(gal_cc *c, gal_str syntax, gal_str text, gal_buf *out)
+{
+    gal_t *t = c->t;
+    gal_str sx = gal_trim_(syntax);
+    if (sx.len == 1 && sx.data[0] == '*') { gal_bputs_(t, out, gal_trim_(text)); return 1; }
+    gal_ctoks *ts = gal_ctokenize_(t, text, 0);
+    // alternatives separated by |
+    iz a = 0;
+    while (a <= sx.len) {
+        iz e = a;
+        while (e < sx.len && sx.data[e] != '|') e++;
+        gal_str alt = gal_trim_((gal_str){sx.data + a, e - a});
+        a = e + 1;
+        i32 mult = 0;   // 1: space list, 2: comma list
+        if (alt.len && alt.data[alt.len - 1] == '+') { mult = 1; alt.len--; }
+        else if (alt.len && alt.data[alt.len - 1] == '#') { mult = 2; alt.len--; }
+        gal_vp p;
+        gal_zero_(&p, (iz)sizeof(p));
+        p.t = t;
+        p.cx = c->d->cx;
+        p.ts = ts;
+        p.end = ts->n - 1;
+        gal_buf o = {0, 0, 0};
+        b32 ok = 1, first = 1;
+        while (ok && !gal_vdone_(&p)) {
+            if (!first) {
+                if (!mult) { ok = 0; break; }
+                if (mult == 2) {
+                    gal_ctok const *k = gal_vpeek_(&p);
+                    if (!k || k->type != GAL_T_COMMA) { ok = 0; break; }
+                    p.i++;
+                    gal_bputs_(t, &o, S(", "));
+                } else gal_bputc_(t, &o, ' ');
+            }
+            first = 0;
+            gal_ctok const *k = gal_vpeek_(&p);
+            if (gal_streq_(alt, S("<length>")) || gal_streq_(alt, S("<length-percentage>"))) {
+                gal_sval v;
+                b32 lp = alt.len > 8;
+                if (!gal_plp_(&p, lp ? 0 : GAL_F_NOPCT, &v) || v.kind == GAL_V_KW) { ok = 0; break; }
+                gal_len l = gal_cclen_(c, &v);
+                gal_out tmp;
+                char buf[64];
+                tmp.buf = buf; tmp.cap = sizeof buf; tmp.len = 0;
+                gal_outlen_(&tmp, &l);
+                gal_bput_(t, &o, buf, tmp.len < (iz)sizeof buf ? tmp.len : (iz)sizeof buf);
+            } else if (gal_streq_(alt, S("<number>")) || gal_streq_(alt, S("<integer>"))) {
+                f64 v;
+                if (!gal_pnum_(&p, 0, alt.len == 9, &v)) { ok = 0; break; }
+                gal_bputnum_(t, &o, v, 6);
+            } else if (gal_streq_(alt, S("<percentage>"))) {
+                if (!k || k->type != GAL_T_PERCENTAGE) { ok = 0; break; }
+                gal_bputnum_(t, &o, k->num, 6);
+                gal_bputc_(t, &o, '%');
+                p.i++;
+            } else if (gal_streq_(alt, S("<color>"))) {
+                gal_scolor sc;
+                if (!gal_vcolor_(&p, &sc, c->dark)) { ok = 0; break; }
+                gal_color col = gal_colorresolve_(&sc, c->s->color, c->dark);
+                char buf[64];
+                gal_out tmp;
+                tmp.buf = buf; tmp.cap = sizeof buf; tmp.len = 0;
+                gal_outcolor_(&tmp, col);
+                gal_bput_(t, &o, buf, tmp.len < (iz)sizeof buf ? tmp.len : (iz)sizeof buf);
+            } else if (gal_streq_(alt, S("<angle>")) || gal_streq_(alt, S("<time>")) || gal_streq_(alt, S("<resolution>"))) {
+                i32 want = alt.data[1] == 'a' ? GAL_TY_ANGLE : alt.data[1] == 't' ? GAL_TY_TIME : GAL_TY_RES;
+                f64 v;
+                if (k && k->type == GAL_T_DIMENSION) {
+                    i32 u = gal_unitfind_(k->s);
+                    if (u < 0 || gal_units_[u].type != want) { ok = 0; break; }
+                    v = gal_tocanon_(k->num, u, 0);
+                    p.i++;
+                } else if (k && k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+                    gal_calc *cc = gal_calcparse_(&p, want, -1);
+                    if (!cc) { ok = 0; break; }
+                    v = gal_calceval_(cc, 0, 0);
+                } else { ok = 0; break; }
+                gal_bputnum_(t, &o, v, 6);
+                gal_bputs_(t, &o, want == GAL_TY_ANGLE ? S("deg") : want == GAL_TY_TIME ? S("s") : S("dppx"));
+            } else if (gal_streq_(alt, S("<custom-ident>"))) {
+                if (!k || k->type != GAL_T_IDENT) { ok = 0; break; }
+                gal_bputs_(t, &o, k->s);
+                p.i++;
+            } else if (gal_streq_(alt, S("<string>"))) {
+                if (!k || k->type != GAL_T_STRING) { ok = 0; break; }
+                gal_bputc_(t, &o, '"');
+                gal_bputs_(t, &o, k->s);
+                gal_bputc_(t, &o, '"');
+                p.i++;
+            } else if (gal_streq_(alt, S("<url>"))) {
+                if (!k || k->type != GAL_T_URL) { ok = 0; break; }
+                gal_bputs_(t, &o, S("url(\""));
+                gal_bputs_(t, &o, k->s);
+                gal_bputs_(t, &o, S("\")"));
+                p.i++;
+            } else if (alt.len && alt.data[0] != '<') {
+                // a literal identifier
+                if (!k || k->type != GAL_T_IDENT || !gal_streq_(k->s, alt)) { ok = 0; break; }
+                gal_bputs_(t, &o, alt);
+                p.i++;
+            } else { ok = 0; break; }
+        }
+        if (ok && !first) { gal_bputs_(t, out, (gal_str){o.data, o.len}); return 1; }
+        if (e >= sx.len) break;
+    }
+    return 0;
+}
 // ----------------------------------------------------------------------
 // Style: sheets, the cascade, computing every element
 // ----------------------------------------------------------------------
@@ -14372,6 +14595,7 @@ typedef struct gal_ruleset_ {
     gal_rule  *r;  i32 nr, cr;
     gal_cond  *c;  i32 nc, cc;
     gal_layer *l;  i32 nl, cl;
+    gal_extprop *props; i32 nprops, cprops;   // @property rules
 } gal_ruleset;
 
 // A style sheet of a document, before compiling.
@@ -14968,6 +15192,38 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             b32 ok = gal_supports_(t, C->cx, C->d, ts, pb, pe, 0);
             cond = gal_condnew_(C, cond, GAL_COND_FIXED, ok, 0, 0, 0);
             nest = 1;
+        } else if (gal_strieq_(name, S("property"))) {
+            // @property --name { syntax: "..."; inherits: true; initial-value: ... }
+            importsok = 0;
+            i32 i = pb;
+            while (i < pe && ts->t[i].type == GAL_T_WS) i++;
+            if (i >= pe || ts->t[i].type != GAL_T_IDENT || ts->t[i].s.len < 3 || ts->t[i].s.data[0] != '-' ||
+                ts->t[i].s.data[1] != '-' || !n->hasblock) continue;
+            gal_extprop pr;
+            gal_zero_(&pr, (iz)sizeof(pr));
+            pr.name = ts->t[i].s;
+            pr.syntax = S("*");
+            pr.inherits = -1;
+            gal_cpar q;
+            gal_zero_(&q, (iz)sizeof(q));
+            q.t = t;
+            q.ts = ts;
+            gal_cparse_(&q, n->blk, n->blk + n->nblk, GAL_CP_DECLS);
+            b32 hasinit = 0;
+            for (i32 k = 0; k < q.n; k++) {
+                gal_cssnode *dn = &q.v[k];
+                if (dn->kind != GAL_CN_DECL) continue;
+                i32 a = dn->pre, e = dn->pre + dn->npre;
+                while (a < e && ts->t[a].type == GAL_T_WS) a++;
+                while (e > a && ts->t[e-1].type == GAL_T_WS) e--;
+                if (gal_strieq_(dn->name, S("syntax")) && a < e && ts->t[a].type == GAL_T_STRING) pr.syntax = ts->t[a].s;
+                else if (gal_strieq_(dn->name, S("inherits")) && a < e) pr.inherits = gal_vident_(&ts->t[a], "true");
+                else if (gal_strieq_(dn->name, S("initial-value"))) { pr.initial = gal_tokstext_(ts, a, e); hasinit = 1; }
+            }
+            // required descriptors (initial-value only for "*")
+            if (pr.inherits < 0 || (!hasinit && !(pr.syntax.len == 1 && pr.syntax.data[0] == '*'))) continue;
+            *PUSH(t, C->R->props, C->R->nprops, C->R->cprops) = pr;
+            continue;
         } else if (gal_strieq_(name, S("container")) || gal_strieq_(name, S("scope")) ||
                    gal_strieq_(name, S("starting-style"))) {
             // container queries need layout; @scope and @starting-style
@@ -14992,6 +15248,14 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             stack[sp].cond = cond; stack[sp].layer = layer;
         }
     }
+}
+
+// gal_compsheet_ as a job (for tools that compile one sheet).
+typedef struct { gal_comp *C; gal_sheetsrc *s; } gal_compsheetarg;
+static void gal_compsheet_job_(void *arg)
+{
+    gal_compsheetarg *a = (gal_compsheetarg *)arg;
+    gal_compsheet_(a->C, a->s);
 }
 
 // Layer ranks: a post-order walk of the layer tree, so sublayers come
@@ -15200,6 +15464,7 @@ typedef struct gal_sstate_ {
     gal_customs const **customs;      // by element (also in the style)
     gal_media media;
     b32 dark;
+    gal_extprop *props; i32 nprops, cprops;   // registered custom properties
 } gal_sstate;
 
 // Scratch for one worker.
@@ -15289,6 +15554,57 @@ static void gal_sortstr_(gal_str *names, gal_str *vals, i32 n)
     }
 }
 
+// Registered custom properties: typed values, initial values when unset
+// or invalid, no inheritance unless registered so.
+static void gal_registered_(gal_cc *c, gal_cvars *V, gal_sstate *st, b32 root)
+{
+    gal_t *t = c->t;
+    gal_customs const *cur = c->s->customs, *par = root ? 0 : c->parent->customs;
+    i32 n0 = cur ? cur->n : 0;
+    gal_str *names = NEW(t, n0 + st->nprops, gal_str), *vals = NEW(t, n0 + st->nprops, gal_str);
+    i32 cnt = 0;
+    for (i32 q = 0; q < n0; q++) {
+        b32 reg = 0;
+        for (i32 r = 0; r < st->nprops && !reg; r++) reg = gal_streq_(st->props[r].name, cur->names[q]);
+        if (reg) continue;
+        names[cnt] = cur->names[q];
+        vals[cnt] = cur->values[q];
+        cnt++;
+    }
+    for (i32 r = 0; r < st->nprops; r++) {
+        gal_extprop const *P = &st->props[r];
+        // declared on this element?
+        b32 own = 0;
+        gal_str text = {0, 0};
+        for (i32 q = 0; q < V->n; q++) {
+            if (!gal_streq_(V->names[q], P->name)) continue;
+            if (V->state[q] == 2 && V->decl[q]->wide != GAL_W_INITIAL) { own = 1; text = V->out[q]; }
+            else if (V->decl[q]->wide == GAL_W_INHERIT) { own = 0; text.data = 0; }
+            break;
+        }
+        gal_buf b = {0, 0, 0};
+        b32 have = 0;
+        if (own) have = gal_typedvalue_(c, P->syntax, text, &b);
+        if (!have && !own && P->inherits && par) {
+            b32 f;
+            gal_str pv = gal_customlookup_(par, P->name, &f);
+            if (f) { gal_bputs_(t, &b, pv); have = 1; }
+        }
+        if (!have && P->initial.len) have = gal_typedvalue_(c, P->syntax, P->initial, &b);
+        if (!have) continue;
+        names[cnt] = P->name;
+        vals[cnt].data = b.data ? b.data : "";
+        vals[cnt].len = b.len;
+        cnt++;
+    }
+    gal_sortstr_(names, vals, cnt);
+    gal_customs *cs = NEW(t, 1, gal_customs);
+    cs->n = cnt;
+    cs->names = names;
+    cs->values = vals;
+    c->s->customs = cs;
+}
+
 // Compute a style from the winners in W into s.
 static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_cstyle const *parent,
                             b32 root, i32 parentdisplay, b32 pseudo)
@@ -15346,6 +15662,7 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     } else {
         s->customs = inh;
     }
+
     // order: color, fonts, line-height, then the rest
     static i32 const first[] = {
         GAL_P_COLOR, GAL_P_FONT_SIZE, GAL_P_FONT_FAMILY, GAL_P_FONT_WEIGHT, GAL_P_FONT_STYLE,
@@ -15374,6 +15691,16 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
         }
         if (W->win[p]) gal_ccdecl_(&c, &V, inh, W->win[p], W->prev[p]);
         done[p] = 1;
+    }
+    // registered custom properties compute now (em needs the font), and
+    // later var()s see their typed values
+    if (st->nprops) {
+        gal_registered_(&c, &V, st, root);
+        for (i32 q = 0; q < V.n; q++) {
+            b32 f;
+            gal_str tv = gal_customlookup_(s->customs, V.names[q], &f);
+            if (f) { V.out[q] = tv; V.state[q] = 2; }
+        }
     }
     for (i32 p = 0; p < GAL_P_COUNT; p++) {
         if (done[p] || !W->win[p]) continue;
@@ -15476,6 +15803,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     b32 root = ei->parent < 0;
     i32 pdisp = root ? GAL_DISPLAY_BLOCK : parent->display;
     gal_computeone_(J, W, e, s, parent, root, pdisp, 0);
+    struct gal_ctxx *XX = d->cx->x;
+    for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], 0, s);
     // pseudo-elements: ::before and ::after with content, ::marker on
     // list items, ::placeholder when styled
     b32 listitem = s->display == GAL_DISPLAY_LIST_ITEM || s->display == GAL_DISPLAY_INLINE_LIST_ITEM;
@@ -15486,6 +15815,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         gal_cascade_(W, RS, W->m, nm, pk, 0, 0);
         gal_cstyle *ps = NEW(&W->t, 1, gal_cstyle);
         gal_computeone_(J, W, e, ps, s, 0, s->display, 1);
+        for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], pk, ps);
         if (pk == GAL_PSEUDO_BEFORE || pk == GAL_PSEUDO_AFTER) {
             if (ps->content_kind != GAL_CONTENT_LIST || ps->display == GAL_DISPLAY_NONE) continue;
             if (pk == GAL_PSEUDO_BEFORE) s->has_before = 1; else s->has_after = 1;
@@ -15815,6 +16145,20 @@ static void gal_style_job_(void *arg)
     }
     gal_mergelayers_(t, st);
     gal_buildindex_(t, d, &st->RS);
+    // registered custom properties: the context's, then @property rules
+    // (a later registration of the same name is ignored, as CSS does)
+    {
+        struct gal_ctxx *XX = cx->x;
+        for (i32 s0 = -1; s0 < st->nsets; s0++) {
+            gal_extprop const *v = s0 < 0 ? (XX ? XX->props : 0) : st->sets[s0]->props;
+            i32 nv = s0 < 0 ? (XX ? XX->nprops : 0) : st->sets[s0]->nprops;
+            for (i32 q = 0; q < nv; q++) {
+                b32 dup = 0;
+                for (i32 r = 0; r < st->nprops && !dup; r++) dup = gal_streq_(st->props[r].name, v[q].name);
+                if (!dup) *PUSH(t, st->props, st->nprops, st->cprops) = v[q];
+            }
+        }
+    }
 
     // initial style, then levels
     gal_initstyle_(&st->init, m);
@@ -18834,7 +19178,8 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
         gal_edges_(x, c->cbw);
         if (X->replaced) {}
         else if ((x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE)) || x->parent < 0 ||
-                 (x->parent >= 0 && (L->B[x->parent].kind == GAL_BOX_FLEX || L->B[x->parent].kind == GAL_BOX_GRID))) {
+                 (x->parent >= 0 && (L->B[x->parent].kind == GAL_BOX_FLEX || L->B[x->parent].kind == GAL_BOX_GRID ||
+                                     L->B[x->parent].kind == GAL_BOX_CUSTOM))) {
             if (x->parent < 0) gal_blockwidth_(L, b, c->cbw, c->cbw);
             else gal_shrinkwidth_(L, b, c->cbw, c->cbw);
         } else gal_blockwidth_(L, b, c->cbw, c->cbw);
@@ -20335,11 +20680,6 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
                 intr |= t->min.kind != GAL_L_LEN || t->max.kind != GAL_L_LEN;
             }
             if (!intr || (hasflex && span > 1)) continue;
-            f32 areaw = 0;
-            if (rows) {
-                for (i32 k = g->c0; k < g->c1; k++) areaw += colsize[k];
-                areaw += gap * 0;   // (column gaps are added by the caller's sizes)
-            }
             f32 mnc = gal_gcontrib_(L, g, rows, mode == 2, rows ? colsize[g->c1] : 0, cbw);
             f32 mxc = gal_gcontrib_(L, g, rows, mode != 1, rows ? colsize[g->c1] : 0, cbw);
             if (rows) mnc = mxc;   // heights: one contribution
@@ -20419,8 +20759,7 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
     }
     // flexible tracks
     b32 anyflex = 0;
-    f32 sumfr = 0;
-    for (i32 k = 0; k < nt; k++) if (tr[k].flex) { anyflex = 1; sumfr += tr[k].fr; }
+    for (i32 k = 0; k < nt; k++) if (tr[k].flex) anyflex = 1;
     if (anyflex) {
         f32 frsize = 0;
         if (avail >= 0 && mode == 0) {

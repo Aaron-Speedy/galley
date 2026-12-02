@@ -225,11 +225,6 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
                 intr |= t->min.kind != GAL_L_LEN || t->max.kind != GAL_L_LEN;
             }
             if (!intr || (hasflex && span > 1)) continue;
-            f32 areaw = 0;
-            if (rows) {
-                for (i32 k = g->c0; k < g->c1; k++) areaw += colsize[k];
-                areaw += gap * 0;   // (column gaps are added by the caller's sizes)
-            }
             f32 mnc = gal_gcontrib_(L, g, rows, mode == 2, rows ? colsize[g->c1] : 0, cbw);
             f32 mxc = gal_gcontrib_(L, g, rows, mode != 1, rows ? colsize[g->c1] : 0, cbw);
             if (rows) mnc = mxc;   // heights: one contribution
@@ -309,8 +304,7 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
     }
     // flexible tracks
     b32 anyflex = 0;
-    f32 sumfr = 0;
-    for (i32 k = 0; k < nt; k++) if (tr[k].flex) { anyflex = 1; sumfr += tr[k].fr; }
+    for (i32 k = 0; k < nt; k++) if (tr[k].flex) anyflex = 1;
     if (anyflex) {
         f32 frsize = 0;
         if (avail >= 0 && mode == 0) {

@@ -316,6 +316,25 @@ static b32 gal_varsubst_(gal_cc *c, gal_cvars *V, gal_customs const *inh, gal_ct
             if (b->len > GAL_MAX_VAR_LENGTH) return 0;
             continue;
         }
+        // a custom function (gal_ext_function): its arguments substituted,
+        // then replaced by what the extension writes
+        if (k->type == GAL_T_FUNCTION && k->s.len > 2 && k->s.data[0] == '-' && k->s.data[1] == '-') {
+            struct gal_ctxx *X = c->d->cx->x;
+            i32 close = k->match < end ? k->match : end;
+            gal_extfn const *f = 0;
+            for (i32 q = 0; X && q < X->nfns && !f; q++) if (gal_streq_(X->fns[q].name, k->s)) f = &X->fns[q];
+            if (!f) return 0;
+            gal_buf args = {0, 0, 0};
+            if (!gal_varsubst_(c, V, inh, ts, i + 1, close, &args, depth + 1)) return 0;
+            gal_str in = {args.data ? args.data : "", args.len}, out = {"", 0};
+            if (!f->fn(f->ctx, in, c->t->arena, &out) || out.len < 0) return 0;
+            gal_bputs_(c->t, b, S("/**/"));
+            gal_bputs_(c->t, b, out);
+            gal_bputs_(c->t, b, S("/**/"));
+            if (b->len > GAL_MAX_VAR_LENGTH) return 0;
+            i = close + 1;
+            continue;
+        }
         // copy the token's source text; functions and blocks recurse via
         // their contents so nested var()s are found
         if (k->type == GAL_T_FUNCTION || k->type == GAL_T_LPAREN || k->type == GAL_T_LBRACKET || k->type == GAL_T_LBRACE) {
@@ -751,4 +770,119 @@ static void gal_fixup_(gal_cc *c, b32 root, i32 parentdisplay, b32 pseudo)
         s->font = c->d->cx->host.font(c->d->cx->host.ctx, &fr);
     }
     (void)gal_isinlinelevel_;
+}
+
+// ---- registered custom properties ----
+
+static void gal_outlen_(gal_out *o, gal_len const *l);
+static void gal_outcolor_(gal_out *o, gal_color c);
+
+// Compute a registered property's value text for its syntax; 0 when it
+// does not match (the caller then uses the initial value).
+static b32 gal_typedvalue_(gal_cc *c, gal_str syntax, gal_str text, gal_buf *out)
+{
+    gal_t *t = c->t;
+    gal_str sx = gal_trim_(syntax);
+    if (sx.len == 1 && sx.data[0] == '*') { gal_bputs_(t, out, gal_trim_(text)); return 1; }
+    gal_ctoks *ts = gal_ctokenize_(t, text, 0);
+    // alternatives separated by |
+    iz a = 0;
+    while (a <= sx.len) {
+        iz e = a;
+        while (e < sx.len && sx.data[e] != '|') e++;
+        gal_str alt = gal_trim_((gal_str){sx.data + a, e - a});
+        a = e + 1;
+        i32 mult = 0;   // 1: space list, 2: comma list
+        if (alt.len && alt.data[alt.len - 1] == '+') { mult = 1; alt.len--; }
+        else if (alt.len && alt.data[alt.len - 1] == '#') { mult = 2; alt.len--; }
+        gal_vp p;
+        gal_zero_(&p, (iz)sizeof(p));
+        p.t = t;
+        p.cx = c->d->cx;
+        p.ts = ts;
+        p.end = ts->n - 1;
+        gal_buf o = {0, 0, 0};
+        b32 ok = 1, first = 1;
+        while (ok && !gal_vdone_(&p)) {
+            if (!first) {
+                if (!mult) { ok = 0; break; }
+                if (mult == 2) {
+                    gal_ctok const *k = gal_vpeek_(&p);
+                    if (!k || k->type != GAL_T_COMMA) { ok = 0; break; }
+                    p.i++;
+                    gal_bputs_(t, &o, S(", "));
+                } else gal_bputc_(t, &o, ' ');
+            }
+            first = 0;
+            gal_ctok const *k = gal_vpeek_(&p);
+            if (gal_streq_(alt, S("<length>")) || gal_streq_(alt, S("<length-percentage>"))) {
+                gal_sval v;
+                b32 lp = alt.len > 8;
+                if (!gal_plp_(&p, lp ? 0 : GAL_F_NOPCT, &v) || v.kind == GAL_V_KW) { ok = 0; break; }
+                gal_len l = gal_cclen_(c, &v);
+                gal_out tmp;
+                char buf[64];
+                tmp.buf = buf; tmp.cap = sizeof buf; tmp.len = 0;
+                gal_outlen_(&tmp, &l);
+                gal_bput_(t, &o, buf, tmp.len < (iz)sizeof buf ? tmp.len : (iz)sizeof buf);
+            } else if (gal_streq_(alt, S("<number>")) || gal_streq_(alt, S("<integer>"))) {
+                f64 v;
+                if (!gal_pnum_(&p, 0, alt.len == 9, &v)) { ok = 0; break; }
+                gal_bputnum_(t, &o, v, 6);
+            } else if (gal_streq_(alt, S("<percentage>"))) {
+                if (!k || k->type != GAL_T_PERCENTAGE) { ok = 0; break; }
+                gal_bputnum_(t, &o, k->num, 6);
+                gal_bputc_(t, &o, '%');
+                p.i++;
+            } else if (gal_streq_(alt, S("<color>"))) {
+                gal_scolor sc;
+                if (!gal_vcolor_(&p, &sc, c->dark)) { ok = 0; break; }
+                gal_color col = gal_colorresolve_(&sc, c->s->color, c->dark);
+                char buf[64];
+                gal_out tmp;
+                tmp.buf = buf; tmp.cap = sizeof buf; tmp.len = 0;
+                gal_outcolor_(&tmp, col);
+                gal_bput_(t, &o, buf, tmp.len < (iz)sizeof buf ? tmp.len : (iz)sizeof buf);
+            } else if (gal_streq_(alt, S("<angle>")) || gal_streq_(alt, S("<time>")) || gal_streq_(alt, S("<resolution>"))) {
+                i32 want = alt.data[1] == 'a' ? GAL_TY_ANGLE : alt.data[1] == 't' ? GAL_TY_TIME : GAL_TY_RES;
+                f64 v;
+                if (k && k->type == GAL_T_DIMENSION) {
+                    i32 u = gal_unitfind_(k->s);
+                    if (u < 0 || gal_units_[u].type != want) { ok = 0; break; }
+                    v = gal_tocanon_(k->num, u, 0);
+                    p.i++;
+                } else if (k && k->type == GAL_T_FUNCTION && gal_isfuncname_math_(k->s)) {
+                    gal_calc *cc = gal_calcparse_(&p, want, -1);
+                    if (!cc) { ok = 0; break; }
+                    v = gal_calceval_(cc, 0, 0);
+                } else { ok = 0; break; }
+                gal_bputnum_(t, &o, v, 6);
+                gal_bputs_(t, &o, want == GAL_TY_ANGLE ? S("deg") : want == GAL_TY_TIME ? S("s") : S("dppx"));
+            } else if (gal_streq_(alt, S("<custom-ident>"))) {
+                if (!k || k->type != GAL_T_IDENT) { ok = 0; break; }
+                gal_bputs_(t, &o, k->s);
+                p.i++;
+            } else if (gal_streq_(alt, S("<string>"))) {
+                if (!k || k->type != GAL_T_STRING) { ok = 0; break; }
+                gal_bputc_(t, &o, '"');
+                gal_bputs_(t, &o, k->s);
+                gal_bputc_(t, &o, '"');
+                p.i++;
+            } else if (gal_streq_(alt, S("<url>"))) {
+                if (!k || k->type != GAL_T_URL) { ok = 0; break; }
+                gal_bputs_(t, &o, S("url(\""));
+                gal_bputs_(t, &o, k->s);
+                gal_bputs_(t, &o, S("\")"));
+                p.i++;
+            } else if (alt.len && alt.data[0] != '<') {
+                // a literal identifier
+                if (!k || k->type != GAL_T_IDENT || !gal_streq_(k->s, alt)) { ok = 0; break; }
+                gal_bputs_(t, &o, alt);
+                p.i++;
+            } else { ok = 0; break; }
+        }
+        if (ok && !first) { gal_bputs_(t, out, (gal_str){o.data, o.len}); return 1; }
+        if (e >= sx.len) break;
+    }
+    return 0;
 }

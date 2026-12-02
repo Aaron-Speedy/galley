@@ -6,6 +6,9 @@ typedef struct { gal_str name; gal_pcfn fn; void *ctx; } gal_extpc;
 typedef struct { gal_str name; gal_layoutfn fn; void *ctx; } gal_extdisplay;
 typedef struct { gal_str name; f32 px, em, vw, vh; } gal_extunit;
 typedef struct { gal_str name; gal_atrulefn fn; void *ctx; } gal_extatrule;
+typedef struct { gal_str name, syntax, initial; b32 inherits; } gal_extprop;
+typedef struct { gal_str name; gal_fnfn fn; void *ctx; } gal_extfn;
+typedef struct { gal_computedfn fn; void *ctx; } gal_exthook;
 
 struct gal_ctxx {
     gal_extpc *pc; i32 npc, cpc;
@@ -13,6 +16,9 @@ struct gal_ctxx {
     gal_extdisplay *disp; i32 ndisp, cdisp;
     gal_extunit *units; i32 nunits, cunits;
     gal_extatrule *atrule; i32 natrule, catrule;
+    gal_extprop *props; i32 nprops, cprops;
+    gal_extfn *fns; i32 nfns, cfns;
+    gal_exthook *hooks; i32 nhooks, chooks;
     struct gal_ruleset_ *ua;    // the compiled UA rules (style section)
 };
 
@@ -171,4 +177,63 @@ int32_t gal_ext_display(gal_ctx *cx, gal_str name, gal_layoutfn fn, void *ctx)
     gal_extdispjob j = {cx, name, fn, ctx, -1, &t};
     if (!gal_run_(&t, &cx->host, gal_extdispjob_, &j)) return -1;
     return j.r;
+}
+
+typedef struct { gal_ctx *cx; gal_t *t; i32 kind; gal_str a, b, c; i32 flag; void *fn, *ctx; i32 r; } gal_extgen;
+
+static void gal_extgenjob_(void *arg)
+{
+    gal_extgen *j = (gal_extgen *)arg;
+    struct gal_ctxx *X = j->cx->x;
+    if (j->kind == 0) {
+        gal_extprop *p = PUSH(j->t, X->props, X->nprops, X->cprops);
+        p->name = gal_strdup_(j->t, j->a);
+        p->syntax = gal_strdup_(j->t, j->b);
+        p->initial = gal_strdup_(j->t, j->c);
+        p->inherits = j->flag;
+        j->r = X->nprops - 1;
+    } else if (j->kind == 1) {
+        gal_extfn *f = PUSH(j->t, X->fns, X->nfns, X->cfns);
+        f->name = gal_strdup_(j->t, j->a);
+        f->fn = (gal_fnfn)(uintptr_t)j->fn;
+        f->ctx = j->ctx;
+        j->r = X->nfns - 1;
+    } else {
+        gal_exthook *h = PUSH(j->t, X->hooks, X->nhooks, X->chooks);
+        h->fn = (gal_computedfn)(uintptr_t)j->fn;
+        h->ctx = j->ctx;
+        j->r = X->nhooks - 1;
+    }
+}
+
+static i32 gal_extgen_(gal_ctx *cx, i32 kind, gal_str a, gal_str b, gal_str c, i32 flag, void *fn, void *ctx)
+{
+    if (!cx || cx->sealed || !gal_ctxx_(cx)) return -1;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = cx;
+    t.arena = cx->arena;
+    gal_extgen j = {cx, &t, kind, a, b, c, flag, fn, ctx, -1};
+    if (!gal_run_(&t, &cx->host, gal_extgenjob_, &j)) return -1;
+    return j.r;
+}
+
+int32_t gal_ext_property(gal_ctx *cx, gal_str name, gal_str syntax, int32_t inherits, gal_str initial)
+{
+    if (name.len < 3 || name.data[0] != '-' || name.data[1] != '-') return -1;
+    return gal_extgen_(cx, 0, name, syntax, initial, inherits != 0, 0, 0);
+}
+
+int32_t gal_ext_function(gal_ctx *cx, gal_str name, gal_fnfn fn, void *ctx)
+{
+    if (!fn || name.len < 3 || name.data[0] != '-' || name.data[1] != '-') return -1;
+    gal_str none = {"", 0};
+    return gal_extgen_(cx, 1, name, none, none, 0, (void *)(uintptr_t)fn, ctx);
+}
+
+int32_t gal_ext_computed(gal_ctx *cx, gal_computedfn fn, void *ctx)
+{
+    if (!fn) return -1;
+    gal_str none = {"", 0};
+    return gal_extgen_(cx, 2, none, none, none, 0, (void *)(uintptr_t)fn, ctx);
 }

@@ -19,7 +19,8 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
         gal_edges_(x, c->cbw);
         if (X->replaced) {}
         else if ((x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE)) || x->parent < 0 ||
-                 (x->parent >= 0 && (L->B[x->parent].kind == GAL_BOX_FLEX || L->B[x->parent].kind == GAL_BOX_GRID))) {
+                 (x->parent >= 0 && (L->B[x->parent].kind == GAL_BOX_FLEX || L->B[x->parent].kind == GAL_BOX_GRID ||
+                                     L->B[x->parent].kind == GAL_BOX_CUSTOM))) {
             if (x->parent < 0) gal_blockwidth_(L, b, c->cbw, c->cbw);
             else gal_shrinkwidth_(L, b, c->cbw, c->cbw);
         } else gal_blockwidth_(L, b, c->cbw, c->cbw);

@@ -408,3 +408,27 @@ int32_t gal_ext_unit(gal_ctx *, gal_str name, float px, float em, float vw, floa
 typedef void (*gal_atrulefn)(void *ctx, gal_doc *, gal_ctoks const *,
                              int32_t pbeg, int32_t pend, int32_t bbeg, int32_t bend);
 int32_t gal_ext_atrule(gal_ctx *, gal_str name, gal_atrulefn fn, void *ctx);
+
+// A registered custom property (as @property does): its value is parsed
+// by syntax and computed (lengths to px, colors resolved), invalid values
+// fall back to initial, and it inherits only if inherits is set. syntax is
+// "*" (any tokens) or one of <length> <number> <percentage>
+// <length-percentage> <color> <integer> <angle> <time> <resolution>
+// <custom-ident> <string> <url>, optionally followed by + (a space
+// separated list) or # (comma separated), and alternatives joined with |.
+// Sheets may register more with @property rules.
+int32_t gal_ext_property(gal_ctx *, gal_str name, gal_str syntax, int32_t inherits, gal_str initial);
+
+// A custom function: --name(arguments) anywhere a value can use var()
+// is replaced by what fn writes (CSS text) into *out (in the arena),
+// after var() in the arguments is substituted. Return 0 for an invalid
+// use (the declaration is then invalid at computed-value time).
+typedef int32_t (*gal_fnfn)(void *ctx, gal_str args, gal_arena *, gal_str *out);
+int32_t gal_ext_function(gal_ctx *, gal_str name, gal_fnfn fn, void *ctx);
+
+// A hook on computed values: called for every element (pseudo 0) and
+// generated pseudo-element after its style is computed, before its
+// children; it may read and change the style. Called from worker threads
+// when workers are given (styles of different elements, never the same).
+typedef void (*gal_computedfn)(void *ctx, gal_doc *, int32_t node, int32_t pseudo, gal_cstyle *);
+int32_t gal_ext_computed(gal_ctx *, gal_computedfn fn, void *ctx);

@@ -1,0 +1,142 @@
+// Extensions: every registry, through the public API.
+#define GALLEY_IMPLEMENTATION
+#define GALLEY_HOSTED
+#include "../galley.h"
+#include <stdio.h>
+#include <string.h>
+
+static int fails;
+#define CHECK(c, msg) do { if (!(c)) { printf("FAIL %s\n", msg); fails++; } } while (0)
+
+// :--even-id matches elements whose id has an even length
+static int32_t evenid(void *ctx, gal_doc *d, int32_t node, gal_str arg)
+{
+    (void)ctx; (void)arg;
+    gal_str v = gal_attr_get(d, node, GAL_A_id);
+    return v.data && v.len % 2 == 0;
+}
+// :--attr-is(name) matches elements having that attribute
+static int32_t attris(void *ctx, gal_doc *d, int32_t node, gal_str arg)
+{
+    (void)ctx;
+    gal_atom a = gal_atom_find(d, arg);
+    return a && gal_attr_get(d, node, a).data != 0;
+}
+// --double(x) -> calc(x * 2)
+static int32_t dbl(void *ctx, gal_str args, gal_arena *a, gal_str *out)
+{
+    (void)ctx;
+    char *p = gal_alloc(a, args.len + 16, 1);
+    if (!p) return 0;
+    int n = sprintf(p, "calc(%.*s * 2)", (int)args.len, args.data);
+    out->data = p;
+    out->len = n;
+    return 1;
+}
+// a computed-value hook: force headings to weight 900
+static void hook(void *ctx, gal_doc *d, int32_t node, int32_t pseudo, gal_cstyle *s)
+{
+    (void)ctx;
+    if (pseudo == 0 && d->nodes[node].name == GAL_A_h1) s->font_weight = 900;
+}
+// @--note { ... }: counts its uses
+static int notes;
+static void note(void *ctx, gal_doc *d, gal_ctoks const *ts, int32_t pb, int32_t pe, int32_t bb, int32_t be)
+{
+    (void)ctx; (void)d; (void)ts; (void)pb; (void)pe; (void)bb; (void)be;
+    notes++;
+}
+// display: --row: children side by side, each at its max-content width
+static void rowlayout(void *ctx, gal_lctx *L, int32_t box, float availw, float availh, float *w, float *h)
+{
+    (void)ctx; (void)availh;
+    gal_box const *b = 0;
+    (void)b;
+    float x = 0, hh = 0;
+    // children: walk the box tree through the document after layout is
+    // not possible here; gal_layout_child works on box numbers, which the
+    // container's first/next links give
+    extern gal_box *gal_test_boxes(gal_lctx *);
+    gal_box *B = gal_test_boxes(L);
+    for (int32_t c = B[box].first; c >= 0; c = B[c].next) {
+        float cw, ch;
+        gal_layout_child(L, c, availw / 2, -1, &cw, &ch);
+        gal_place_child(L, c, x, 0);
+        x += cw;
+        if (ch > hh) hh = ch;
+    }
+    *w = x;
+    *h = hh;
+}
+gal_box *gal_test_boxes(gal_lctx *L) { return L->B; }
+
+static char buf[1 << 16];
+
+static int has(gal_doc *d, char const *id, char const *line)
+{
+    for (int n = 1; n < d->nnodes; n++) {
+        gal_str v = gal_attr_get(d, n, GAL_A_id);
+        if (!v.data || v.len != (ptrdiff_t)strlen(id) || memcmp(v.data, id, (size_t)v.len)) continue;
+        ptrdiff_t k = gal_dump_style(d, n, 1, buf, sizeof buf - 1);
+        buf[k] = 0;
+        return strstr(buf, line) != 0;
+    }
+    return 0;
+}
+
+int main(void)
+{
+    gal_arena a = gal_newarena(1 << 20);
+    gal_ctx *cx = gal_new(&a, 0);
+    CHECK(gal_ext_pseudoclass(cx, GAL_S("--even-id"), evenid, 0) >= 0, "register pseudo-class");
+    CHECK(gal_ext_pseudoclass(cx, GAL_S("--attr-is"), attris, 0) >= 0, "register functional pseudo-class");
+    CHECK(gal_ext_uastyle(cx, GAL_S("my-card { display: block; margin: 3px }")) >= 0, "UA style");
+    CHECK(gal_ext_unit(cx, GAL_S("u"), 4, 0, 0, 0) >= 0, "unit");
+    CHECK(gal_ext_unit(cx, GAL_S("px"), 4, 0, 0, 0) < 0, "built-in unit names refused");
+    CHECK(gal_ext_property(cx, GAL_S("--size"), GAL_S("<length>"), 0, GAL_S("7px")) >= 0, "typed property");
+    CHECK(gal_ext_function(cx, GAL_S("--double"), dbl, 0) >= 0, "function");
+    CHECK(gal_ext_computed(cx, hook, 0) >= 0, "hook");
+    CHECK(gal_ext_atrule(cx, GAL_S("--note"), note, 0) >= 0, "at-rule");
+    CHECK(gal_ext_display(cx, GAL_S("--row"), rowlayout, 0) >= 0, "display");
+    gal_str html = GAL_S(
+        "<style>"
+        ":--even-id { color: red }"
+        ":--attr-is(data-x) { margin-left: 5u }"
+        "#a { --size: 2em; font-size: 10px }"
+        "#b { width: --double(5px) }"
+        "@--note something { a: b }"
+        "@property --tint { syntax: '<color>'; inherits: true; initial-value: blue }"
+        "#c { --tint: rgb(0 128 0) }"
+        ".row { display: --row; width: 100px }"
+        ".row > div { width: 20px; height: 10px }"
+        "</style>"
+        "<my-card id=card></my-card><p id=ab data-x>x</p><p id=abc>y</p>"
+        "<div id=a></div><div id=b></div><h1 id=h>t</h1><div id=c><span id=d></span></div>"
+        "<div class=row id=r><div id=r1></div><div id=r2></div></div>");
+    gal_doc *d = gal_parse(cx, &a, html);
+    CHECK(gal_ext_unit(cx, GAL_S("v"), 1, 0, 0, 0) < 0, "registration refused after use");
+    gal_media m = gal_screen(800, 600);
+    CHECK(gal_style(d, &m), "style");
+    CHECK(has(d, "ab", "\ncolor: rgb(255, 0, 0);"), ":--even-id matches");
+    CHECK(!has(d, "abc", "\ncolor: rgb(255, 0, 0);"), ":--even-id does not match odd");
+    CHECK(has(d, "ab", "margin-left: 20px;"), ":--attr-is() and the u unit");
+    CHECK(has(d, "card", "display: block;") && has(d, "card", "margin-top: 3px;"), "UA style for a new element");
+    CHECK(has(d, "a", "--size: 20px;"), "typed property computes em");
+    CHECK(has(d, "d", "--size: 7px;"), "typed non-inherited property has its initial value");
+    CHECK(has(d, "d", "--tint: rgb(0, 128, 0);"), "@property inherits");
+    CHECK(has(d, "h", "--tint: rgb(0, 0, 255);"), "@property initial value");
+    CHECK(has(d, "b", "width: 10px;"), "custom function");
+    CHECK(has(d, "h", "font-weight: 900;"), "computed-value hook");
+    CHECK(notes == 1, "custom at-rule called once");
+    CHECK(gal_layout(d, &m), "layout");
+    int r1 = -1, r2 = -1;
+    for (int n = 1; n < d->nnodes; n++) {
+        gal_str v = gal_attr_get(d, n, GAL_A_id);
+        if (v.data && v.len == 2 && !memcmp(v.data, "r1", 2)) r1 = gal_box_of(d, n);
+        if (v.data && v.len == 2 && !memcmp(v.data, "r2", 2)) r2 = gal_box_of(d, n);
+    }
+    CHECK(r1 >= 0 && r2 >= 0 && d->boxes[r2].x - d->boxes[r1].x == 20 && d->boxes[r1].y == d->boxes[r2].y, "custom display lays out a row");
+    printf("ext: %s (%d failures)\n", fails ? "FAIL" : "ok", fails);
+    gal_freechain(&a);
+    return fails != 0;
+}
