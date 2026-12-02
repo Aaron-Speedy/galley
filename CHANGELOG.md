@@ -89,6 +89,12 @@ The first release. Everything below is new.
 - A video's poster gives its natural size; a loaded image's natural size
   wins over its width and height attributes when CSS sets the size auto;
   a percentage-width image adds its natural width to a shrink-to-fit size.
+- Unavailable content as Chromium shows it: with scripting off a
+  `<canvas>` shows its fallback children; an `<object>` whose data does
+  not load (or has none) shows its children; an `<img>` that fails (or has
+  alt and no src) shows its alt text after a 16px icon space, as an
+  inline-block that ignores width and height (a sized one with empty or
+  no alt stays a replaced box). The image host returning 0 means failed.
 - `aspect-ratio` heights are definite for percentage heights inside, and
   grow to the content when min-height is auto; percentages skip anonymous
   blocks, and a block inside an inline box resolves them against its

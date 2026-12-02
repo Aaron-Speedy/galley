@@ -55,7 +55,13 @@ static void page(char const *path)
     char const *rel = strstr(path, "tests/layout/");
     rel = rel ? rel + 13 : path;
     printf("P %.*s\n", (int)(strlen(rel) - 5), rel);
-    gal_doc *d = gal_parse(cx, &a, src);
+    // scripting on, as Chromium records these pages, unless the page is
+    // marked <html data-noscript> (tools/chrome_rects.py does the same)
+    gal_parseopts po = {0};
+    po.scripting = 1;
+    for (ptrdiff_t i = 0; i + 19 <= src.len && i < 4096; i++)
+        if (!memcmp(src.data + i, "<html data-noscript", 19)) { po.scripting = 0; break; }
+    gal_doc *d = gal_parse_ex(cx, &a, src, &po);
     d->url.data = path;
     d->url.len = (ptrdiff_t)strlen(path);
     gal_media m = gal_screen(800, 600);

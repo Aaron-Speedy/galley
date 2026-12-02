@@ -173,7 +173,10 @@ static b32 gal_isreplaced_(gal_doc *d, i32 node)
         gal_str ty = gal_attr_get(d, node, GAL_A_type);
         return !gal_strieq_(ty, S("hidden"));
     }
-    return a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe ||
+    // (with scripting off, as Galley always lays out unless the document
+    // was parsed with it on, a canvas shows its fallback content)
+    if (a == GAL_A_canvas) return d->x->scripting;
+    return a == GAL_A_img || a == GAL_A_video || a == GAL_A_iframe ||
            a == GAL_A_embed || a == GAL_A_object || a == GAL_A_textarea || a == GAL_A_select ||
            a == GAL_A_meter || a == GAL_A_progress || a == GAL_A_audio || a == GAL_A_math;
 }
@@ -649,6 +652,78 @@ static i32 gal_genbox_(gal_L *L, i32 elbox, i32 elnode, gal_cstyle const *ps, i3
     return gb;
 }
 
+// What a replaced element shows when its resource is unavailable (no
+// source, or the host could not load it): 0 the replaced box as usual;
+// 1 its children (an object's fallback content); 2 an img's alt text,
+// in *alt, after a 16px broken-image icon when *icon (Chromium's alt
+// rendering: the html rendering section, "images").
+static i32 gal_fallback_(gal_L *L, i32 node, gal_cstyle const *s, gal_str *alt, b32 *icon)
+{
+    gal_doc *d = L->d;
+    gal_node const *n = &d->nodes[node];
+    gal_host const *host = &d->cx->host;
+    *icon = 0;
+    alt->data = 0; alt->len = 0;
+    if (n->ns != GAL_NS_HTML || (n->name != GAL_A_img && n->name != GAL_A_object)) return 0;
+    gal_str src;
+    f32 dens = 1, iw, ih;
+    b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens) && src.len;
+    // with no image host nothing loads (as a missing file in a browser)
+    b32 loaded = hassrc && host->image && host->image(host->ctx, gal_atom_name(d, n->name), src, &iw, &ih);
+    if (loaded) return 0;
+    if (n->name == GAL_A_object) return 1;
+    *alt = gal_attr_get(d, node, GAL_A_alt);
+    if (!hassrc && !alt->len) return 0;   // nothing to show: an empty image
+    // a size and no alt text (or quirks): a replaced box of that size
+    b32 dims = s->width.kind != GAL_L_AUTO && s->height.kind != GAL_L_AUTO;
+    if (dims && (d->mode == GAL_QUIRKS || !alt->len)) return 0;
+    *icon = alt->data == 0 || alt->len > 0;
+    return 2;
+}
+
+static gal_cstyle const *gal_anonstyle_(gal_L *L, gal_cstyle const *ps, i32 display);
+
+// An img shown as its alt text: an inline img lays out as an inline-block
+// (Chromium's alt container) holding a 16px float (the icon's place) and
+// the text.
+static void gal_altboxes_(gal_L *L, i32 bi, gal_str alt, b32 icon)
+{
+    gal_box *x = &L->B[bi];
+    i32 node = x->node;
+    gal_cstyle const *ps = x->style;
+    if (ps->display == GAL_DISPLAY_INLINE || ps->display == GAL_DISPLAY_BLOCK) {
+        // (the container is a formatting context: it holds the float)
+        gal_cstyle *ib = NEW(L->t, 1, gal_cstyle);
+        *ib = *ps;
+        ib->display = ps->display == GAL_DISPLAY_INLINE ? GAL_DISPLAY_INLINE_BLOCK : GAL_DISPLAY_FLOW_ROOT;
+        // an inline one's width and height are ignored (Chromium resets them)
+        if (ps->display == GAL_DISPLAY_INLINE) {
+            ib->width.kind = ib->height.kind = GAL_L_AUTO;
+            ib->width.haspct = ib->height.haspct = 0;
+        }
+        x->style = ib;
+        x->kind = GAL_BOX_BLOCK;
+        gal_boxflags_(x);
+    }
+    i32 cb = bi;
+    if (icon) {
+        gal_cstyle *fs = (gal_cstyle *)gal_anonstyle_(L, ps, GAL_DISPLAY_BLOCK);
+        fs->float_ = GAL_FLOAT_LEFT;
+        fs->width.kind = fs->height.kind = GAL_L_LEN;
+        fs->width.px = fs->height.px = 16;
+        fs->width.pct = fs->height.pct = 0;
+        fs->width.haspct = fs->height.haspct = 0;
+        gal_box *f = gal_bnew_(L, node, GAL_BOX_BLOCK, fs, cb);
+        f->flags |= GAL_BF_ANON;
+        gal_boxflags_(f);
+    }
+    if (alt.len) {
+        gal_box *tx = gal_bnew_(L, -1, GAL_BOX_TEXT, L->B[cb].style, cb);
+        tx->flags |= GAL_BF_INLINE | GAL_BF_ANON;
+        L->X[L->nb - 1].text = alt;
+    }
+}
+
 // Build the box tree from the styled document. Iterative: a stack of
 // DOM nodes to visit, with exit markers for counters and ::after.
 typedef struct { i32 node, pbox, exit; } gal_bstk;
@@ -709,6 +784,10 @@ static void gal_buildboxes_(gal_L *L)
             continue;
         }
         b32 rep = gal_isreplaced_(d, node);
+        gal_str alt;
+        b32 icon;
+        i32 fb = rep ? gal_fallback_(L, node, s, &alt, &icon) : 0;
+        if (fb) rep = 0;
         b32 br = n->ns == GAL_NS_HTML && n->name == GAL_A_br;
         i32 kind = rep ? GAL_BOX_REPLACED : br ? GAL_BOX_BR : gal_boxkind_(s->display);
         gal_box *b = gal_bnew_(L, node, kind, s, e.pbox);
@@ -717,6 +796,7 @@ static void gal_buildboxes_(gal_L *L)
         if (rep) { L->X[bi].replaced = 1; gal_replacedsize_(L, bi); }
         if (br) { b->flags |= GAL_BF_INLINE; b->flags &= (u16)~(GAL_BF_FLOAT | GAL_BF_ABS); }
         if (rep || br) continue;
+        if (fb == 2) { gal_altboxes_(L, bi, alt, icon); continue; }
         // ::marker, ::before, children, ::after
         b32 listitem = s->display == GAL_DISPLAY_LIST_ITEM || s->display == GAL_DISPLAY_INLINE_LIST_ITEM;
         if (listitem) {
