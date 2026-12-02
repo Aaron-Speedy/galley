@@ -2511,6 +2511,7 @@ struct gal_docx {
     gal_media smedia;       // the media of the last gal_style
     u8        hascq;        // the last gal_style made a query container
     u8        restyle;      // gal_layout is restyling: report nothing twice
+    u8        scripting;    // parsed with scripting on (gal_parseopts): canvas is then replaced
 };
 
 static void gal_ctxinit_(void *arg)
@@ -8030,6 +8031,7 @@ static void gal_parse_(void *arg)
     p->tm = NEW(t, GAL_MAX_DEPTH + 1, i32);
     p->fsok = 1;
     p->scripting = R->opts.scripting != 0;
+    d->x->scripting = (u8)p->scripting;
     p->srcdoc = R->opts.iframe_srcdoc != 0;
     gal_hmkgrow_(p);
     if (R->opts.context.len > 0) {
@@ -16407,7 +16409,88 @@ static i32 gal_wide_(gal_ctoks const *ts, i32 beg, i32 end)
 
 // Parse one declaration node into longhand declarations. Returns 0 when
 // it is invalid or unknown (nothing added).
+// Quirks mode: the hashless hex color quirk and the unitless length quirk
+// (quirks.spec.whatwg.org), for the properties listed there. 1: colors
+// only, 2: lengths, 3: both (shorthands mixing them).
+static gal_str gal_qz_(char const *z)
+{
+    iz n = 0;
+    while (z[n]) n++;
+    gal_str r = {z, n};
+    return r;
+}
+static i32 gal_quirkprop_(gal_str name)
+{
+    static char const *const col[] = {"color", "background-color", "border-color", "border-top-color",
+        "border-right-color", "border-bottom-color", "border-left-color"};
+    static char const *const both[] = {"background", "border", "border-top", "border-right", "border-bottom", "border-left"};
+    static char const *const len[] = {"background-position", "border-spacing", "border-width", "border-top-width",
+        "border-right-width", "border-bottom-width", "border-left-width", "bottom", "clip", "font-size", "height",
+        "left", "letter-spacing", "margin", "margin-top", "margin-right", "margin-bottom", "margin-left",
+        "max-height", "max-width", "min-height", "min-width", "padding", "padding-top", "padding-right",
+        "padding-bottom", "padding-left", "right", "text-indent", "top", "vertical-align", "width", "word-spacing"};
+    for (iz q = 0; q < (iz)(sizeof(col) / sizeof(col[0])); q++) if (gal_strieq_(name, gal_qz_(col[q]))) return 1;
+    for (iz q = 0; q < (iz)(sizeof(len) / sizeof(len[0])); q++) if (gal_strieq_(name, gal_qz_(len[q]))) return 2;
+    for (iz q = 0; q < (iz)(sizeof(both) / sizeof(both[0])); q++) if (gal_strieq_(name, gal_qz_(both[q]))) return 3;
+    return 0;
+}
+
+// The declaration's tokens [beg, end) with the quirks applied (top level
+// only): a number becomes px; 3 or 6 hex digits written without "#" (an
+// ident, a number or a dimension) become a hash. Null: nothing changed.
+static gal_ctoks *gal_quirktoks_(gal_t *t, gal_ctoks const *ts, i32 beg, i32 end, i32 kind)
+{
+    i32 n = end - beg;
+    gal_ctoks *q = NEW(t, 1, gal_ctoks);
+    q->src = ts->src;
+    q->n = n + 1;
+    q->t = NEW(t, n + 1, gal_ctok);
+    b32 changed = 0;
+    i32 depth = 0, close = -1;
+    for (i32 k = 0; k < n; k++) {
+        gal_ctok z = ts->t[beg + k];
+        b32 opener = z.type == GAL_T_FUNCTION || z.type == GAL_T_LPAREN || z.type == GAL_T_LBRACKET || z.type == GAL_T_LBRACE;
+        if (opener) z.match -= beg;
+        if (depth == 0 && !opener) {
+            gal_str raw = {ts->src.data + z.pos, z.len};
+            b32 hex = (raw.len == 3 || raw.len == 6);
+            for (iz i = 0; i < raw.len && hex; i++) hex = gal_ishex_((u8)raw.data[i]);
+            b32 num = z.type == GAL_T_NUMBER;
+            if ((kind & 1) && hex && (z.type == GAL_T_IDENT || z.type == GAL_T_DIMENSION || (num && kind == 1))) {
+                z.type = GAL_T_HASH;
+                z.flags = 0;
+                z.s = raw;
+                changed = 1;
+            } else if ((kind & 2) && num) {
+                z.type = GAL_T_DIMENSION;
+                z.s = S("px");
+                changed = 1;
+            }
+        }
+        if (opener && depth == 0) { depth = 1; close = z.match; }
+        else if (depth && k == close) depth = 0;
+        q->t[k] = z;
+    }
+    q->t[n].type = GAL_T_EOF;
+    q->t[n].pos = n ? q->t[n - 1].pos + q->t[n - 1].len : 0;
+    return changed ? q : 0;
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o);
 static b32 gal_parsedecl_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
+{
+    if (gal_parsedecl1_(t, cx, ts, c, o)) return 1;
+    if (!t->doc || t->doc->mode != GAL_QUIRKS) return 0;
+    i32 kind = gal_quirkprop_(c->name);
+    if (!kind) return 0;
+    gal_ctoks *q = gal_quirktoks_(t, ts, c->pre, c->pre + c->npre, kind);
+    if (!q) return 0;
+    gal_cssnode c2 = *c;
+    c2.pre = 0;
+    return gal_parsedecl1_(t, cx, q, &c2, o);
+}
+
+static b32 gal_parsedecl1_(gal_t *t, gal_ctx *cx, gal_ctoks const *ts, gal_cssnode const *c, gal_declv *o)
 {
     gal_str name = c->name;
     i32 beg = c->pre, end = c->pre + c->npre;
@@ -17842,6 +17925,15 @@ static char const *const gal_uacss_[] = {
     "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
     "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
     "nobr { white-space: nowrap }\n"
+    "marquee { display: inline-block; width: -webkit-fill-available; overflow: hidden;"
+    " text-align: initial; white-space: nowrap }\n"
+    "marquee:is([direction=up i], [direction=down i]) { overflow-x: visible; white-space: normal }\n"
+    // popovers: never open with scripts off
+    "[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content;"
+    " height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto;"
+    " color: CanvasText; background-color: Canvas }\n"
+    "[popover]:not(:popover-open):not(dialog[open]) { display: none }\n"
+    "dialog:popover-open { display: block }\n"
     "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
@@ -20162,6 +20254,13 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         }
     }
     if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+    if (a == GAL_A_marquee) {
+        if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+    }
     if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
         if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
         if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
@@ -21398,7 +21497,10 @@ static b32 gal_isreplaced_(gal_doc *d, i32 node)
         gal_str ty = gal_attr_get(d, node, GAL_A_type);
         return !gal_strieq_(ty, S("hidden"));
     }
-    return a == GAL_A_img || a == GAL_A_video || a == GAL_A_canvas || a == GAL_A_iframe ||
+    // (with scripting off, as Galley always lays out unless the document
+    // was parsed with it on, a canvas shows its fallback content)
+    if (a == GAL_A_canvas) return d->x->scripting;
+    return a == GAL_A_img || a == GAL_A_video || a == GAL_A_iframe ||
            a == GAL_A_embed || a == GAL_A_object || a == GAL_A_textarea || a == GAL_A_select ||
            a == GAL_A_meter || a == GAL_A_progress || a == GAL_A_audio || a == GAL_A_math;
 }
@@ -21874,6 +21976,78 @@ static i32 gal_genbox_(gal_L *L, i32 elbox, i32 elnode, gal_cstyle const *ps, i3
     return gb;
 }
 
+// What a replaced element shows when its resource is unavailable (no
+// source, or the host could not load it): 0 the replaced box as usual;
+// 1 its children (an object's fallback content); 2 an img's alt text,
+// in *alt, after a 16px broken-image icon when *icon (Chromium's alt
+// rendering: the html rendering section, "images").
+static i32 gal_fallback_(gal_L *L, i32 node, gal_cstyle const *s, gal_str *alt, b32 *icon)
+{
+    gal_doc *d = L->d;
+    gal_node const *n = &d->nodes[node];
+    gal_host const *host = &d->cx->host;
+    *icon = 0;
+    alt->data = 0; alt->len = 0;
+    if (n->ns != GAL_NS_HTML || (n->name != GAL_A_img && n->name != GAL_A_object)) return 0;
+    gal_str src;
+    f32 dens = 1, iw, ih;
+    b32 hassrc = gal_imgsrc_(L->t, d, node, L->m, &src, &dens) && src.len;
+    // with no image host nothing loads (as a missing file in a browser)
+    b32 loaded = hassrc && host->image && host->image(host->ctx, gal_atom_name(d, n->name), src, &iw, &ih);
+    if (loaded) return 0;
+    if (n->name == GAL_A_object) return 1;
+    *alt = gal_attr_get(d, node, GAL_A_alt);
+    if (!hassrc && !alt->len) return 0;   // nothing to show: an empty image
+    // a size and no alt text (or quirks): a replaced box of that size
+    b32 dims = s->width.kind != GAL_L_AUTO && s->height.kind != GAL_L_AUTO;
+    if (dims && (d->mode == GAL_QUIRKS || !alt->len)) return 0;
+    *icon = alt->data == 0 || alt->len > 0;
+    return 2;
+}
+
+static gal_cstyle const *gal_anonstyle_(gal_L *L, gal_cstyle const *ps, i32 display);
+
+// An img shown as its alt text: an inline img lays out as an inline-block
+// (Chromium's alt container) holding a 16px float (the icon's place) and
+// the text.
+static void gal_altboxes_(gal_L *L, i32 bi, gal_str alt, b32 icon)
+{
+    gal_box *x = &L->B[bi];
+    i32 node = x->node;
+    gal_cstyle const *ps = x->style;
+    if (ps->display == GAL_DISPLAY_INLINE || ps->display == GAL_DISPLAY_BLOCK) {
+        // (the container is a formatting context: it holds the float)
+        gal_cstyle *ib = NEW(L->t, 1, gal_cstyle);
+        *ib = *ps;
+        ib->display = ps->display == GAL_DISPLAY_INLINE ? GAL_DISPLAY_INLINE_BLOCK : GAL_DISPLAY_FLOW_ROOT;
+        // an inline one's width and height are ignored (Chromium resets them)
+        if (ps->display == GAL_DISPLAY_INLINE) {
+            ib->width.kind = ib->height.kind = GAL_L_AUTO;
+            ib->width.haspct = ib->height.haspct = 0;
+        }
+        x->style = ib;
+        x->kind = GAL_BOX_BLOCK;
+        gal_boxflags_(x);
+    }
+    i32 cb = bi;
+    if (icon) {
+        gal_cstyle *fs = (gal_cstyle *)gal_anonstyle_(L, ps, GAL_DISPLAY_BLOCK);
+        fs->float_ = GAL_FLOAT_LEFT;
+        fs->width.kind = fs->height.kind = GAL_L_LEN;
+        fs->width.px = fs->height.px = 16;
+        fs->width.pct = fs->height.pct = 0;
+        fs->width.haspct = fs->height.haspct = 0;
+        gal_box *f = gal_bnew_(L, node, GAL_BOX_BLOCK, fs, cb);
+        f->flags |= GAL_BF_ANON;
+        gal_boxflags_(f);
+    }
+    if (alt.len) {
+        gal_box *tx = gal_bnew_(L, -1, GAL_BOX_TEXT, L->B[cb].style, cb);
+        tx->flags |= GAL_BF_INLINE | GAL_BF_ANON;
+        L->X[L->nb - 1].text = alt;
+    }
+}
+
 // Build the box tree from the styled document. Iterative: a stack of
 // DOM nodes to visit, with exit markers for counters and ::after.
 typedef struct { i32 node, pbox, exit; } gal_bstk;
@@ -21934,6 +22108,10 @@ static void gal_buildboxes_(gal_L *L)
             continue;
         }
         b32 rep = gal_isreplaced_(d, node);
+        gal_str alt;
+        b32 icon;
+        i32 fb = rep ? gal_fallback_(L, node, s, &alt, &icon) : 0;
+        if (fb) rep = 0;
         b32 br = n->ns == GAL_NS_HTML && n->name == GAL_A_br;
         i32 kind = rep ? GAL_BOX_REPLACED : br ? GAL_BOX_BR : gal_boxkind_(s->display);
         gal_box *b = gal_bnew_(L, node, kind, s, e.pbox);
@@ -21942,6 +22120,7 @@ static void gal_buildboxes_(gal_L *L)
         if (rep) { L->X[bi].replaced = 1; gal_replacedsize_(L, bi); }
         if (br) { b->flags |= GAL_BF_INLINE; b->flags &= (u16)~(GAL_BF_FLOAT | GAL_BF_ABS); }
         if (rep || br) continue;
+        if (fb == 2) { gal_altboxes_(L, bi, alt, icon); continue; }
         // ::marker, ::before, children, ::after
         b32 listitem = s->display == GAL_DISPLAY_LIST_ITEM || s->display == GAL_DISPLAY_INLINE_LIST_ITEM;
         if (listitem) {
@@ -24364,6 +24543,10 @@ static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c)
     f32 w = x->w;
     gal_lbox2_(L, b, c);
     x = &L->B[b];
+    // a measure lays the subtree out again: the real layout kept in slot 1
+    // no longer describes it (a flex item measured at its line's width
+    // kept its children placed for that width)
+    if (!slot) L->X[b].lc[1].valid = 0;
     k = &L->X[b].lc[slot];
     k->valid = 1;
     k->w = w;
@@ -24493,6 +24676,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        if (x->kind == GAL_BOX_TABLE && h < auto_h) h = auto_h;   // a table never clips its rows
         // a height min- or max-height changed keeps its last child's bottom
         // margin from collapsing through it (and that margin is dropped)
         if (cbottom && h != auto_h) cbottom = 0;
@@ -26093,6 +26277,19 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         lstart[nl] = n;
         if (!n) { lstart[0] = 0; nl = 0; }
     }
+    // a column with an indefinite height: its main size is its content's
+    // (the longest line of hypothetical sizes) clamped by min-height and
+    // max-height, and the items flex into that (9.2 step 4 with 9.3)
+    f32 colspace = -1;
+    if (!row && mainsize < 0) {
+        f32 longest = 0;
+        for (i32 l = 0; l < nl; l++) {
+            f32 u = maingap * (f32)(lstart[l + 1] - lstart[l] - 1);
+            for (i32 k = lstart[l]; k < lstart[l + 1]; k++) u += it[k].hypo + it[k].mstart + it[k].mend;
+            if (u > longest) longest = u;
+        }
+        colspace = gal_clamph_(x, longest + gal_pbv_(x), c->cbh) - gal_pbv_(x);
+    }
     // resolve flexible lengths, per line (9.7)
     f32 usedmain = 0;
     for (i32 l = 0; l < nl; l++) {
@@ -26100,7 +26297,7 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 sumhypo = 0;
         for (i32 k = a; k < e; k++) sumhypo += it[k].hypo + it[k].mstart + it[k].mend;
         sumhypo += maingap * (f32)(e - a - 1);
-        f32 space = mainsize >= 0 ? mainsize : (avail < GAL_INF ? -1 : -1);
+        f32 space = mainsize >= 0 ? mainsize : colspace;
         b32 grow;
         if (space < 0) {
             // indefinite: items take their hypothetical sizes
@@ -27407,6 +27604,8 @@ static void gal_tablegrid_(gal_L *L, i32 b, gal_tgrid *G)
 }
 
 // Column minimum and maximum widths from the cells (and col elements).
+static void gal_tableautodist_(gal_tgrid const *G, f32 *cw, f32 avail);
+
 static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
 {
     i32 nc = G->ncols;
@@ -27480,15 +27679,37 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
                 f32 hmn = G->hs * (f32)(tc->cs - 1), hmx = hmn;
                 for (i32 k = tc->col; k < tc->col + tc->cs; k++) { hmn += G->colmin[k]; hmx += G->colmax[k]; }
                 if (mn > hmn) {
-                    f32 extra = (mn - hmn) / (f32)tc->cs;
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) G->colmin[k] += extra;
+                    // as Blink: the columns laid out at the cell's minimum
+                    // (the automatic distribution over the span) are
+                    // their minimums
+                    gal_tgrid S = *G;
+                    S.ncols = tc->cs;
+                    S.colmin += tc->col; S.colmax += tc->col; S.colfix += tc->col; S.colpct += tc->col;
+                    f32 *w = NEW(L->t, tc->cs, f32);
+                    gal_tableautodist_(&S, w, mn - G->hs * (f32)(tc->cs - 1));
+                    for (i32 k = 0; k < tc->cs; k++) if (w[k] > G->colmin[tc->col + k]) G->colmin[tc->col + k] = w[k];
                 }
                 if (mx > hmx) {
-                    // spread in proportion to the columns' max widths
-                    f32 sum = 0;
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) sum += G->colmax[k];
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++)
-                        G->colmax[k] += sum > 0 ? (mx - hmx) * G->colmax[k] / sum : (mx - hmx) / (f32)tc->cs;
+                    // as Blink: to the auto columns, failing those the
+                    // fixed ones, failing those all, in proportion to
+                    // their max widths
+                    for (i32 cls = 0; cls < 3; cls++) {
+                        f32 sum = 0;
+                        i32 n = 0;
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) {
+                            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+                            if (cls < 2 && c2 != cls) continue;
+                            n++;
+                            sum += G->colmax[k];
+                        }
+                        if (!n) continue;
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) {
+                            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+                            if (cls < 2 && c2 != cls) continue;
+                            G->colmax[k] += sum > 0 ? (mx - hmx) * G->colmax[k] / sum : (mx - hmx) / (f32)n;
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -27655,6 +27876,75 @@ static void gal_tableautodist_(gal_tgrid const *G, f32 *cw, f32 avail)
     }
 }
 
+// A table taller than its rows (as Blink): percentage rows take their
+// share of the height first; the rest goes to the row groups (bodies
+// before headers and footers) in proportion to their heights, and in
+// each to its unconstrained rows with a height in proportion to those,
+// failing them its unconstrained rows equally, failing those all its
+// rows in proportion (or its last row).
+static b32 gal_pctrow_(gal_L *L, i32 r)
+{
+    gal_len const *h = &L->B[r].style->height;
+    return h->kind == GAL_L_LEN && h->haspct && h->px == 0 && h->pct > 0;
+}
+
+static void gal_tablegrowrows_(gal_L *L, gal_tgrid const *G, f32 *rh, f32 const *rfix, f32 want)
+{
+    i32 nr = G->nrows;
+    f32 have = 0;
+    for (i32 r = 0; r < nr; r++) have += rh[r];
+    for (i32 r = 0; r < nr && have < want; r++) {
+        if (!gal_pctrow_(L, G->rows[r])) continue;
+        f32 t = L->B[G->rows[r]].style->height.pct * want / 100;
+        if (t <= rh[r]) continue;
+        f32 add = t - rh[r];
+        if (add > want - have) add = want - have;
+        rh[r] += add;
+        have += add;
+    }
+    if (have >= want) return;
+    f32 ex = want - have;
+    // the row groups: runs of rows with the same parent
+    for (i32 pass = 0; pass < 2 && ex > 0; pass++) {
+        f32 tot = 0;
+        i32 ng = 0;
+        for (i32 r = 0; r < nr; r++) {
+            i32 gd = L->B[L->B[G->rows[r]].parent].style->display;
+            if (pass == 0 && gd != GAL_DISPLAY_TABLE_ROW_GROUP) continue;
+            tot += rh[r];
+            // a group's height includes the spacing between its rows
+            if (r == 0 || L->B[G->rows[r]].parent != L->B[G->rows[r - 1]].parent) ng++;
+            else tot += G->vs;
+        }
+        if (!ng) continue;
+        for (i32 r0 = 0; r0 < nr;) {
+            i32 r1 = r0;
+            while (r1 + 1 < nr && L->B[G->rows[r1 + 1]].parent == L->B[G->rows[r0]].parent) r1++;
+            i32 gd = L->B[L->B[G->rows[r0]].parent].style->display;
+            if (pass == 1 || gd == GAL_DISPLAY_TABLE_ROW_GROUP) {
+                f32 gh = 0;
+                for (i32 r = r0; r <= r1; r++) gh += rh[r] + (r > r0 ? G->vs : 0);
+                f32 gx = tot > 0 ? ex * gh / tot : ex / (f32)ng;
+                f32 su = 0, sa = 0;
+                i32 nu = 0;
+                for (i32 r = r0; r <= r1; r++) {
+                    sa += rh[r];
+                    if (rfix[r] < 0 && !gal_pctrow_(L, G->rows[r])) { nu++; su += rh[r]; }
+                }
+                for (i32 r = r0; r <= r1; r++) {
+                    b32 un = rfix[r] < 0 && !gal_pctrow_(L, G->rows[r]);
+                    if (su > 0) { if (un) rh[r] += gx * rh[r] / su; }
+                    else if (nu) { if (un) rh[r] += gx / (f32)nu; }
+                    else if (sa > 0) rh[r] += gx * rh[r] / sa;
+                    else if (r == r1) rh[r] += gx;
+                }
+            }
+            r0 = r1 + 1;
+        }
+        ex = 0;
+    }
+}
+
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
 {
     gal_box *x = &L->B[b];
@@ -27728,6 +28018,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_box *cb = &L->B[tc->box];
         f32 hspec = gal_boxsize_(cb, &cb->style->height, -1, 0);
         if (hspec > cb->h) cb->h = hspec;
+        if (hspec >= 0 && tc->rs == 1 && hspec > rfix[tc->row]) rfix[tc->row] = hspec;   // a constrained row
         f32 ext = gal_contentextent_(L, tc->box);   // a cell's height is a minimum
         if (ext > cb->h) cb->h = ext;
         if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
@@ -27776,8 +28067,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     if (hspec >= 0 && nr) {
         f32 want = hspec - gal_pbv_(x) - (gridtop - x->border[0] - x->padding[0]);
         if (want > rowsum) {
-            f32 extra = (want - rowsum) / (f32)nr;
-            for (i32 r = 0; r < nr; r++) rh[r] += extra;
+            gal_tablegrowrows_(L, &G, rh, rfix, want - G.vs * (f32)(nr + 1));
             rowsum = want;
         }
     }

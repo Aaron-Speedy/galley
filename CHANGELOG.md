@@ -92,6 +92,12 @@ The first release. Everything below is new.
 - A video's poster gives its natural size; a loaded image's natural size
   wins over its width and height attributes when CSS sets the size auto;
   a percentage-width image adds its natural width to a shrink-to-fit size.
+- Unavailable content as Chromium shows it: with scripting off a
+  `<canvas>` shows its fallback children; an `<object>` whose data does
+  not load (or has none) shows its children; an `<img>` that fails (or has
+  alt and no src) shows its alt text after a 16px icon space, as an
+  inline-block that ignores width and height (a sized one with empty or
+  no alt stays a replaced box). The image host returning 0 means failed.
 - `aspect-ratio` heights are definite for percentage heights inside, and
   grow to the content when min-height is auto; percentages skip anonymous
   blocks, and a block inside an inline box resolves them against its
@@ -121,8 +127,19 @@ The first release. Everything below is new.
   without attributes take their table's `cellpadding`, and in quirks
   mode the body and cells drop default margins at their edges (lists
   and paragraphs in cells) and forms get a bottom margin.
+- Table sizing as Chromium's: automatic column widths by its guesses
+  (minimums, percentages, specified widths, maximums; a specified width
+  gives way to a narrower table), spanning cells' widths to auto columns
+  first, rowspan and table height going to rows in proportion to their
+  heights (percentage rows first, constrained rows last), and a table
+  never shorter than its rows.
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
+- A column flex container whose height is auto but clamped by
+  min-height or max-height flexes its items into that height (the
+  Tailwind `flex flex-col min-h-screen` > `flex-1` hero).
+- A box measured and then laid out again from the layout cache keeps
+  its children placed for its real size (centred flex buttons drifted).
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 - An over-constrained block's ignored margin follows its containing
@@ -145,7 +162,11 @@ The first release. Everything below is new.
   limited-quirks mode), quirky UA margins at the start of the body and
   table cells, `<html>` and `<body>` filling the viewport, percentage
   heights through auto-height blocks, `form` bottom margins, floating
-  image margins and `box-sizing` of text fields.
+  image margins and `box-sizing` of text fields; hashless hex colors
+  (`color: ff0000`) and unitless lengths in the properties the quirks
+  spec lists.
+- Popovers are hidden (with scripts off none is open) with Chromium's
+  popover defaults; `<marquee>` defaults and its size attributes.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.

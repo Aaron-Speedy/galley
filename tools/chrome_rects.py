@@ -270,6 +270,11 @@ def measure(b, path):
                {"width": VIEW_W, "height": VIEW_H, "deviceScaleFactor": 1,
                 "mobile": False}, s)
         b.send("Page.enable", None, s)
+        # Galley has no scripting: a page marked <html data-noscript> loads
+        # with scripts off (canvas fallback, noscript), as the corpus does
+        with open(path, errors="replace") as f:
+            if "<html data-noscript" in f.read(4096):
+                b.send("Emulation.setScriptExecutionDisabled", {"value": True}, s)
         b.send("Page.navigate", {"url": "file://" + os.path.abspath(path)}, s)
         b.wait_event(s, "Page.loadEventFired")
         r = b.send("Runtime.evaluate", {"expression": MEASURE_JS,

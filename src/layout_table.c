@@ -159,6 +159,8 @@ static void gal_tablegrid_(gal_L *L, i32 b, gal_tgrid *G)
 }
 
 // Column minimum and maximum widths from the cells (and col elements).
+static void gal_tableautodist_(gal_tgrid const *G, f32 *cw, f32 avail);
+
 static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
 {
     i32 nc = G->ncols;
@@ -232,15 +234,37 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
                 f32 hmn = G->hs * (f32)(tc->cs - 1), hmx = hmn;
                 for (i32 k = tc->col; k < tc->col + tc->cs; k++) { hmn += G->colmin[k]; hmx += G->colmax[k]; }
                 if (mn > hmn) {
-                    f32 extra = (mn - hmn) / (f32)tc->cs;
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) G->colmin[k] += extra;
+                    // as Blink: the columns laid out at the cell's minimum
+                    // (the automatic distribution over the span) are
+                    // their minimums
+                    gal_tgrid S = *G;
+                    S.ncols = tc->cs;
+                    S.colmin += tc->col; S.colmax += tc->col; S.colfix += tc->col; S.colpct += tc->col;
+                    f32 *w = NEW(L->t, tc->cs, f32);
+                    gal_tableautodist_(&S, w, mn - G->hs * (f32)(tc->cs - 1));
+                    for (i32 k = 0; k < tc->cs; k++) if (w[k] > G->colmin[tc->col + k]) G->colmin[tc->col + k] = w[k];
                 }
                 if (mx > hmx) {
-                    // spread in proportion to the columns' max widths
-                    f32 sum = 0;
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++) sum += G->colmax[k];
-                    for (i32 k = tc->col; k < tc->col + tc->cs; k++)
-                        G->colmax[k] += sum > 0 ? (mx - hmx) * G->colmax[k] / sum : (mx - hmx) / (f32)tc->cs;
+                    // as Blink: to the auto columns, failing those the
+                    // fixed ones, failing those all, in proportion to
+                    // their max widths
+                    for (i32 cls = 0; cls < 3; cls++) {
+                        f32 sum = 0;
+                        i32 n = 0;
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) {
+                            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+                            if (cls < 2 && c2 != cls) continue;
+                            n++;
+                            sum += G->colmax[k];
+                        }
+                        if (!n) continue;
+                        for (i32 k = tc->col; k < tc->col + tc->cs; k++) {
+                            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+                            if (cls < 2 && c2 != cls) continue;
+                            G->colmax[k] += sum > 0 ? (mx - hmx) * G->colmax[k] / sum : (mx - hmx) / (f32)n;
+                        }
+                        break;
+                    }
                 }
             }
         }
@@ -407,6 +431,75 @@ static void gal_tableautodist_(gal_tgrid const *G, f32 *cw, f32 avail)
     }
 }
 
+// A table taller than its rows (as Blink): percentage rows take their
+// share of the height first; the rest goes to the row groups (bodies
+// before headers and footers) in proportion to their heights, and in
+// each to its unconstrained rows with a height in proportion to those,
+// failing them its unconstrained rows equally, failing those all its
+// rows in proportion (or its last row).
+static b32 gal_pctrow_(gal_L *L, i32 r)
+{
+    gal_len const *h = &L->B[r].style->height;
+    return h->kind == GAL_L_LEN && h->haspct && h->px == 0 && h->pct > 0;
+}
+
+static void gal_tablegrowrows_(gal_L *L, gal_tgrid const *G, f32 *rh, f32 const *rfix, f32 want)
+{
+    i32 nr = G->nrows;
+    f32 have = 0;
+    for (i32 r = 0; r < nr; r++) have += rh[r];
+    for (i32 r = 0; r < nr && have < want; r++) {
+        if (!gal_pctrow_(L, G->rows[r])) continue;
+        f32 t = L->B[G->rows[r]].style->height.pct * want / 100;
+        if (t <= rh[r]) continue;
+        f32 add = t - rh[r];
+        if (add > want - have) add = want - have;
+        rh[r] += add;
+        have += add;
+    }
+    if (have >= want) return;
+    f32 ex = want - have;
+    // the row groups: runs of rows with the same parent
+    for (i32 pass = 0; pass < 2 && ex > 0; pass++) {
+        f32 tot = 0;
+        i32 ng = 0;
+        for (i32 r = 0; r < nr; r++) {
+            i32 gd = L->B[L->B[G->rows[r]].parent].style->display;
+            if (pass == 0 && gd != GAL_DISPLAY_TABLE_ROW_GROUP) continue;
+            tot += rh[r];
+            // a group's height includes the spacing between its rows
+            if (r == 0 || L->B[G->rows[r]].parent != L->B[G->rows[r - 1]].parent) ng++;
+            else tot += G->vs;
+        }
+        if (!ng) continue;
+        for (i32 r0 = 0; r0 < nr;) {
+            i32 r1 = r0;
+            while (r1 + 1 < nr && L->B[G->rows[r1 + 1]].parent == L->B[G->rows[r0]].parent) r1++;
+            i32 gd = L->B[L->B[G->rows[r0]].parent].style->display;
+            if (pass == 1 || gd == GAL_DISPLAY_TABLE_ROW_GROUP) {
+                f32 gh = 0;
+                for (i32 r = r0; r <= r1; r++) gh += rh[r] + (r > r0 ? G->vs : 0);
+                f32 gx = tot > 0 ? ex * gh / tot : ex / (f32)ng;
+                f32 su = 0, sa = 0;
+                i32 nu = 0;
+                for (i32 r = r0; r <= r1; r++) {
+                    sa += rh[r];
+                    if (rfix[r] < 0 && !gal_pctrow_(L, G->rows[r])) { nu++; su += rh[r]; }
+                }
+                for (i32 r = r0; r <= r1; r++) {
+                    b32 un = rfix[r] < 0 && !gal_pctrow_(L, G->rows[r]);
+                    if (su > 0) { if (un) rh[r] += gx * rh[r] / su; }
+                    else if (nu) { if (un) rh[r] += gx / (f32)nu; }
+                    else if (sa > 0) rh[r] += gx * rh[r] / sa;
+                    else if (r == r1) rh[r] += gx;
+                }
+            }
+            r0 = r1 + 1;
+        }
+        ex = 0;
+    }
+}
+
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
 {
     gal_box *x = &L->B[b];
@@ -480,6 +573,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_box *cb = &L->B[tc->box];
         f32 hspec = gal_boxsize_(cb, &cb->style->height, -1, 0);
         if (hspec > cb->h) cb->h = hspec;
+        if (hspec >= 0 && tc->rs == 1 && hspec > rfix[tc->row]) rfix[tc->row] = hspec;   // a constrained row
         f32 ext = gal_contentextent_(L, tc->box);   // a cell's height is a minimum
         if (ext > cb->h) cb->h = ext;
         if (cb->style->vertical_align == GAL_VALIGN_BASELINE && tc->rs == 1) {
@@ -528,8 +622,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     if (hspec >= 0 && nr) {
         f32 want = hspec - gal_pbv_(x) - (gridtop - x->border[0] - x->padding[0]);
         if (want > rowsum) {
-            f32 extra = (want - rowsum) / (f32)nr;
-            for (i32 r = 0; r < nr; r++) rh[r] += extra;
+            gal_tablegrowrows_(L, &G, rh, rfix, want - G.vs * (f32)(nr + 1));
             rowsum = want;
         }
     }
