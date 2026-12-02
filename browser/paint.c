@@ -1240,7 +1240,9 @@ static void paint_replaced(P *P_, int32_t b, float op)
         case GAL_OBJECTFIT_SCALE_DOWN: { float k = minf(1, minf(W / iw, H / ih)); dw = iw * k; dh = ih * k; break; }
         default: break;
         }
-        float X = cb[0] + (W - dw) / 2, Y = cb[1] + (H - dh) / 2;
+        // object-position: a share of the free space (CSS px, so scaled)
+        float X = cb[0] + gal_len_resolve(&s->object_position[0], (W - dw) / sc, (W - dw) / sc / 2) * sc;
+        float Y = cb[1] + gal_len_resolve(&s->object_position[1], (H - dh) / sc, (H - dh) / sc / 2) * sc;
         gb_canvas save = *c;
         pt_clip(c, (int)floorf(cb[0]), (int)floorf(cb[1]), (int)ceilf(cb[2]), (int)ceilf(cb[3]));
         // rounded corners clip the image to the content box's curve
