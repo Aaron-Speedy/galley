@@ -9,6 +9,6 @@ table 11 86
 ua 12 62
 wpt/css2 5 53
 wpt/flexbox 8 623
-wpt/grid 23 1455
+wpt/grid 24 1471
 wpt/sizing 1 214
-total 346 3835
+total 347 3851
