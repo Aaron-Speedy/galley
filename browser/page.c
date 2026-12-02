@@ -191,6 +191,8 @@ static void free_build(gb_page *p)
     p->doc = 0;
     free(p->clip); p->clip = 0;
     free(p->fixed); p->fixed = 0;
+    free(p->boff); p->boff = 0;
+    free(p->bscroll); p->bscroll = 0;
 }
 
 static int32_t first_elem(gal_doc *d, gal_atom name)
@@ -209,43 +211,101 @@ static void collect_text(gal_doc *d, int32_t node, gb_buf *o)
 
 static int transparent(gal_color c) { return c.a <= 0; }
 
+// The box whose clip and scroll offset apply to box b: its parent, or for
+// an absolutely positioned box the nearest positioned ancestor (none for
+// position: fixed).
+static int32_t clip_parent(gal_doc *d, int32_t b, int isfixed)
+{
+    gal_box const *x = &d->boxes[b];
+    int32_t q = x->parent;
+    if (!(x->flags & GAL_BF_ABS)) return q;
+    if (isfixed) return -1;
+    while (q >= 0) {
+        gal_box const *y = &d->boxes[q];
+        if (y->kind != GAL_BOX_TEXT && (!(y->flags & GAL_BF_ANON) || y->pseudo) && y->style && y->style->position != GAL_POSITION_STATIC) break;
+        q = y->parent;
+    }
+    return q;
+}
+
+void page_rescroll(gb_page *p)
+{
+    gal_doc *d = p->doc;
+    if (!d) return;
+    for (int32_t b = 0; b < d->nboxes; b++) {
+        gal_box const *x = &d->boxes[b];
+        gal_cstyle const *s = x->style;
+        int own = x->kind != GAL_BOX_TEXT && x->kind != GAL_BOX_MARKER && (!(x->flags & GAL_BF_ANON) || x->pseudo);
+        int isfixed = s && own && s->position == GAL_POSITION_FIXED;
+        int32_t par = x->parent;
+        p->fixed[b] = (uint8_t)(isfixed || (par >= 0 && p->fixed[par]));
+        float *c = p->clip[b], *o = p->boff[b];
+        c[0] = c[1] = -1e30f; c[2] = c[3] = 1e30f;
+        o[0] = o[1] = 0;
+        int32_t q = clip_parent(d, b, isfixed);
+        if (q < 0) continue;
+        gal_box const *y = &d->boxes[q];
+        memcpy(c, p->clip[q], sizeof p->clip[q]);
+        o[0] = p->boff[q][0];
+        o[1] = p->boff[q][1];
+        if (y->flags & GAL_BF_SCROLL) {
+            // the container's padding box, where it is now, clips; its
+            // scroll position moves what is inside
+            float x0 = y->x + y->border[3] + o[0], y0 = y->y + y->border[0] + o[1];
+            float x1 = y->x + y->w - y->border[1] + o[0], y1 = y->y + y->h - y->border[2] + o[1];
+            if (y->style->overflow_x != GAL_OVERFLOW_VISIBLE) { if (x0 > c[0]) c[0] = x0; if (x1 < c[2]) c[2] = x1; }
+            if (y->style->overflow_y != GAL_OVERFLOW_VISIBLE) { if (y0 > c[1]) c[1] = y0; if (y1 < c[3]) c[3] = y1; }
+            o[0] -= p->bscroll[q][0];
+            o[1] -= p->bscroll[q][1];
+        }
+    }
+}
+
+int32_t page_scroller(gb_page *p, int32_t node, float dx, float dy)
+{
+    gal_doc *d = p->doc;
+    if (!d || node <= 0) return -1;
+    int32_t b = -1;
+    for (int32_t n = node; n > 0 && b < 0; n = d->nodes[n].parent) b = gal_box_of(d, n);
+    for (; b >= 0; b = d->boxes[b].parent) {
+        gal_box const *y = &d->boxes[b];
+        if (!(y->flags & GAL_BF_SCROLL) || !y->style) continue;
+        int ax = y->style->overflow_x == GAL_OVERFLOW_AUTO || y->style->overflow_x == GAL_OVERFLOW_SCROLL;
+        int ay = y->style->overflow_y == GAL_OVERFLOW_AUTO || y->style->overflow_y == GAL_OVERFLOW_SCROLL;
+        float mx, my;
+        page_scroll_range(p, b, &mx, &my);
+        if ((dy > 0 && ay && p->bscroll[b][1] < my - .5f) || (dy < 0 && ay && p->bscroll[b][1] > .5f) ||
+            (dx > 0 && ax && p->bscroll[b][0] < mx - .5f) || (dx < 0 && ax && p->bscroll[b][0] > .5f)) return b;
+        if (y->style->position == GAL_POSITION_FIXED) break;
+    }
+    return -1;
+}
+
+void page_scroll_range(gb_page *p, int32_t b, float *mx, float *my)
+{
+    gal_box const *y = &p->doc->boxes[b];
+    float px1 = y->x + y->w - y->border[1], py1 = y->y + y->h - y->border[2];
+    *mx = y->ox + y->ow - px1;
+    *my = y->oy + y->oh - py1;
+    if (*mx < 0) *mx = 0;
+    if (*my < 0) *my = 0;
+}
+
 static void after_layout(gb_page *p)
 {
     gal_doc *d = p->doc;
     int32_t n = d->nboxes;
     float docw = p->media.width, doch = p->media.height;
     p->clip = gb_xalloc((ptrdiff_t)(n ? n : 1) * (ptrdiff_t)sizeof *p->clip);
+    p->boff = gb_xalloc((ptrdiff_t)(n ? n : 1) * (ptrdiff_t)sizeof *p->boff);
+    p->bscroll = gb_xalloc((ptrdiff_t)(n ? n : 1) * (ptrdiff_t)sizeof *p->bscroll);
     p->fixed = gb_xalloc(n ? n : 1);
+    p->scrolled = 0;
+    page_rescroll(p);
     for (int32_t b = 0; b < n; b++) {
         gal_box const *x = &d->boxes[b];
         gal_cstyle const *s = x->style;
-        int32_t par = x->parent;
-        float *c = p->clip[b];
-        int isfixed = s && x->kind != GAL_BOX_TEXT && !(x->flags & GAL_BF_ANON) && s->position == GAL_POSITION_FIXED;
-        p->fixed[b] = (uint8_t)(isfixed || (par >= 0 && p->fixed[par]));
-        c[0] = c[1] = -1e30f; c[2] = c[3] = 1e30f;
-        // the box whose clip applies: the parent, or for absolutely
-        // positioned boxes the nearest positioned ancestor
-        int32_t q = par;
-        if (x->flags & GAL_BF_ABS) {
-            if (isfixed) q = -1;
-            else
-                while (q >= 0) {
-                    gal_box const *y = &d->boxes[q];
-                    if (y->kind != GAL_BOX_TEXT && !(y->flags & GAL_BF_ANON) && y->style && y->style->position != GAL_POSITION_STATIC) break;
-                    q = y->parent;
-                }
-        }
-        if (q >= 0) {
-            memcpy(c, p->clip[q], sizeof p->clip[q]);
-            gal_box const *y = &d->boxes[q];
-            if (y->flags & GAL_BF_SCROLL) {
-                float x0 = y->x + y->border[3], y0 = y->y + y->border[0];
-                float x1 = y->x + y->w - y->border[1], y1 = y->y + y->h - y->border[2];
-                if (y->style->overflow_x != GAL_OVERFLOW_VISIBLE) { if (x0 > c[0]) c[0] = x0; if (x1 < c[2]) c[2] = x1; }
-                if (y->style->overflow_y != GAL_OVERFLOW_VISIBLE) { if (y0 > c[1]) c[1] = y0; if (y1 < c[3]) c[3] = y1; }
-            }
-        }
+        float const *c = p->clip[b];
         if (!p->fixed[b] && x->kind != GAL_BOX_TEXT && s && s->visibility == GAL_VISIBILITY_VISIBLE) {
             float r = x->x + x->w, bt = x->y + x->h;
             if (r > c[2]) r = c[2];
@@ -371,6 +431,13 @@ void page_build(gb_page *p, float w, float h, float scale, int dark)
             for (int32_t k = 0; k < s->nbackground_image; k++)
                 if (s->background_image[k].kind == GAL_IMAGE_URL && s->background_image[k].url.len) {
                     char *t = cstr(s->background_image[k].url);
+                    char *abs = url_resolve(p->base, t);
+                    free(t);
+                    if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
+                }
+            for (int32_t k = 0; k < s->nmask_image; k++)
+                if (s->mask_image[k].kind == GAL_IMAGE_URL && s->mask_image[k].url.len) {
+                    char *t = cstr(s->mask_image[k].url);
                     char *abs = url_resolve(p->base, t);
                     free(t);
                     if (!img_find(p, abs)) sl_add(&imgs, abs); else free(abs);
@@ -560,10 +627,43 @@ int32_t page_anchor(gb_page *p, char const *frag)
     return found;
 }
 
+// Hit testing when boxes inside scroll containers have moved, which
+// gal_hit does not know: the last box in tree order (the deepest, and
+// mostly the topmost) whose moved rectangle holds the point, inside its
+// clip; text by its runs, inline boxes by their fragments.
+static int32_t hit_scrolled(gb_page *p, float vx, float vy, float sx, float sy)
+{
+    gal_doc *d = p->doc;
+    int32_t best = 0;
+    for (int32_t b = 0; b < d->nboxes; b++) {
+        gal_box const *x = &d->boxes[b];
+        float X = vx + (p->fixed[b] ? 0 : sx) - p->boff[b][0], Y = vy + (p->fixed[b] ? 0 : sy) - p->boff[b][1];
+        float const *c = p->clip[b];
+        float px = X + p->boff[b][0], py = Y + p->boff[b][1];   // the point in clip coordinates
+        if (px < c[0] || px >= c[2] || py < c[1] || py >= c[3]) continue;
+        if (x->style && x->style->visibility != GAL_VISIBILITY_VISIBLE) continue;
+        int in = 0;
+        if (x->kind == GAL_BOX_TEXT || x->kind == GAL_BOX_MARKER) {
+            for (int32_t r = 0; r < x->nruns && !in; r++) {
+                gal_run const *u = &d->runs[x->run + r];
+                in = X >= u->x && X < u->x + u->w && Y >= u->y && Y < u->y + u->h;
+            }
+        } else if (x->kind == GAL_BOX_INLINE) {
+            for (int32_t k = 0; k < x->nfrags && !in; k++) {
+                gal_frag const *f = &d->frags[x->frag + k];
+                in = X >= f->x && X < f->x + f->w && Y >= f->y && Y < f->y + f->h;
+            }
+        } else in = X >= x->x && X < x->x + x->w && Y >= x->y && Y < x->y + x->h;
+        if (in) best = x->node;
+    }
+    return best;
+}
+
 int32_t page_hit(gb_page *p, float vx, float vy, float sx, float sy)
 {
     gal_doc *d = p->doc;
     if (!d) return 0;
+    if (p->scrolled) return hit_scrolled(p, vx, vy, sx, sy);
     // fixed boxes are at their scroll-0 place: try the viewport point first
     int32_t n = gal_hit(d, vx, vy);
     if (n) {

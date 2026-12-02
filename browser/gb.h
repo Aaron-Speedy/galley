@@ -161,6 +161,9 @@ struct gb_page {
     int32_t   canvasbox;   // the box whose background went to the canvas
     float   (*clip)[4];    // per box: x0 y0 x1 y1 clip in page px
     uint8_t  *fixed;       // per box: inside position: fixed
+    float   (*bscroll)[2]; // per scroll container: its scroll position, CSS px
+    float   (*boff)[2];    // per box: the offset its scrolled ancestors give it
+    int       scrolled;    // some container is scrolled (hit testing is ours)
     gb_times  t;
     int       ndiags;
 };
@@ -181,6 +184,12 @@ gb_image *page_image(gb_page *, char const *url);
 int32_t  page_link(gb_page *, int32_t node, char **href);
 // The node with an id or a name (for #fragments), or 0.
 int32_t  page_anchor(gb_page *, char const *frag);
+// Scroll containers inside the page: the one at or above node that can
+// scroll by (dx, dy) (or -1), its scroll range, and recomputing offsets
+// and clips after p->bscroll changed.
+int32_t  page_scroller(gb_page *, int32_t node, float dx, float dy);
+void     page_scroll_range(gb_page *, int32_t box, float *mx, float *my);
+void     page_rescroll(gb_page *);
 // The node at a point in viewport coordinates, given the scroll.
 int32_t  page_hit(gb_page *, float vx, float vy, float sx, float sy);
 

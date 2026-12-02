@@ -167,6 +167,7 @@ char const *ui_about(char const *name)
                 "<tr><td><kbd>Page Up</kbd> <kbd>Page Down</kbd> <kbd>Space</kbd></td><td>Scroll a page</td></tr>"
                 "<tr><td><kbd>Ctrl</kbd>+wheel</td><td>Zoom</td></tr>"
                 "<tr><td><kbd>Shift</kbd>+wheel</td><td>Scroll sideways</td></tr>"
+                "<tr><td>Wheel over a scrollable box</td><td>Scroll that box</td></tr>"
                 "<tr><td>Mouse back and forward buttons</td><td>History</td></tr>"
                 "<tr><td><kbd>Esc</kbd></td><td>Close the palette or find bar; leave the address bar; stop loading</td></tr>"
                 "</table><h2>Addresses</h2><p><code>https://</code> and <code>http://</code> URLs, files "
@@ -174,7 +175,7 @@ char const *ui_about(char const *name)
                 "(listed), <code>data:</code> URLs, <code>view-source:</code>URL, <code>about:help</code>, "
                 "<code>about:blank</code>. A name without a scheme gets <code>https://</code>.</p>"
                 "<h2>What it does not do</h2><p>No JavaScript (Galley has none), no forms, no text selection, "
-                "no scrolling inside scrollable boxes, no transforms, no text inside SVG images.</p>");
+                "scrollable boxes scroll with the wheel only; no transforms, no text inside SVG images.</p>");
     return b->data;
 }
 
@@ -867,6 +868,23 @@ void app_wheel(gb_app *a, float dx, float dy, int mods)
         return;
     }
     if (mods & M_SHIFT) { dx = dy; dy = 0; }
+    // a scroll container under the pointer takes the wheel first
+    if (a->page && a->page->doc && a->my >= TOOLBAR * a->dpr) {
+        float s = a->zoom * a->dpr;
+        int32_t n = page_hit(a->page, a->mx / s, (a->my - TOOLBAR * a->dpr) / s, a->sx, a->sy);
+        int32_t b = page_scroller(a->page, n, -dx, -dy);
+        if (b >= 0) {
+            float mx, my, *sc = a->page->bscroll[b];
+            page_scroll_range(a->page, b, &mx, &my);
+            sc[0] -= dx * 60; sc[1] -= dy * 60;
+            sc[0] = sc[0] < 0 ? 0 : sc[0] > mx ? mx : sc[0];
+            sc[1] = sc[1] < 0 ? 0 : sc[1] > my ? my : sc[1];
+            a->page->scrolled = 1;
+            page_rescroll(a->page);
+            app_mouse(a, a->mx, a->my);
+            return;
+        }
+    }
     scroll_by(a, -dx * 60, -dy * 60);
     app_mouse(a, a->mx, a->my);
 }

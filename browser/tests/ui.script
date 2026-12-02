@@ -36,6 +36,14 @@ title
 key ctrl+u
 wait
 shot ../.work/browser-tests/ui-source.png
+# a scroll container, a link inside it, a fragment and the page scroll
+open tests/pages/scroll.html
+wait
+move 100 100
+wheel -2
+shot ../.work/browser-tests/ui-scroll.png
+click 40 113
+shot ../.work/browser-tests/ui-fragment.png
 open about:help
 wait
 key end

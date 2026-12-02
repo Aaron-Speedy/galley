@@ -27,6 +27,10 @@
 #pragma GCC diagnostic pop
 #endif
 
+// Mask painting: images and gradients are drawn as white with their
+// alpha, so the canvas ends up holding the mask's alpha in every channel.
+static int alpha_mode;
+
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 static float minf(float a, float b) { return a < b ? a : b; }
 static float maxf(float a, float b) { return a > b ? a : b; }
@@ -57,6 +61,7 @@ static inline void blend(uint32_t *d, uint32_t c, int cov)
 // Blend a premultiplied ARGB pixel scaled by alpha (0..256).
 static inline void blend_pm(uint32_t *d, uint32_t s, int alpha)
 {
+    if (alpha_mode) { uint32_t a = s >> 24; s = a << 24 | a << 16 | a << 8 | a; }
     uint32_t sa = (s >> 24) * (uint32_t)alpha >> 8;
     if (!sa) return;
     uint32_t sr = (s >> 16 & 255) * (uint32_t)alpha >> 8, sg = (s >> 8 & 255) * (uint32_t)alpha >> 8, sb = (s & 255) * (uint32_t)alpha >> 8;
@@ -102,11 +107,22 @@ void pt_rect(gb_canvas *c, float x0, float y0, float x1, float y1, uint32_t argb
     if (!(argb >> 24) || x1 <= x0 || y1 <= y0) return;
     int ax, bx, ay, by;
     if (!span(x0, x1, c->cx0, c->cx1, &ax, &bx) || !span(y0, y1, c->cy0, c->cy1, &ay, &by)) return;
+    int opaque = (argb >> 24) == 255;
+    // the pixels fully inside: [ix0, ix1)
+    int ix0 = (int)ceilf(x0), ix1 = (int)floorf(x1);
+    if (ix0 < ax) ix0 = ax;
+    if (ix1 > bx) ix1 = bx;
     for (int y = ay; y < by; y++) {
         float cy = cover1(y, y0, y1);
         uint32_t *row = c->px + (ptrdiff_t)y * c->stride;
+        if (opaque && cy >= 1 && ix0 < ix1) {
+            for (int x = ax; x < ix0; x++) blend(row + x, argb, (int)(cover1(x, x0, x1) * 256 + .5f));
+            for (int x = ix0; x < ix1; x++) row[x] = argb;
+            for (int x = ix1 < ix0 ? ix0 : ix1; x < bx; x++) blend(row + x, argb, (int)(cover1(x, x0, x1) * 256 + .5f));
+            continue;
+        }
         for (int x = ax; x < bx; x++) {
-            float cv = cy * ((x > ax && x < bx - 1) ? 1 : cover1(x, x0, x1));
+            float cv = cy * ((x >= ix0 && x < ix1) ? 1 : cover1(x, x0, x1));
             blend(row + x, argb, (int)(cv * 256 + .5f));
         }
     }
@@ -196,6 +212,12 @@ void pt_rrect(gb_canvas *c, float x0, float y0, float x1, float y1, float const 
     for (int y = ay; y < by; y++) {
         uint32_t *row = c->px + (ptrdiff_t)y * c->stride;
         int plain = y >= y0 + top + 1 && y + 1 <= y1 - bot - 1;
+        if (plain) {   // a row clear of the corners: a plain span
+            gb_canvas row1 = *c;
+            row1.cy0 = y; row1.cy1 = y + 1;
+            pt_rect(&row1, x0, y0, x1, y1, argb);
+            continue;
+        }
         for (int x = ax; x < bx; x++) {
             float cv = plain ? cover1(x, x0, x1) * cover1(y, y0, y1) : rr_cover(x, y, x0, y0, x1, y1, r);
             if (cv > 0) blend(row + x, argb, (int)(cv * 256 + .5f));
@@ -462,8 +484,14 @@ typedef struct {
     int vx0, vy0, vx1, vy1;   // the viewport on the canvas
 } P;
 
-static float ox_of(P *P_, int32_t b) { return (float)P_->v->ox - (P_->p->fixed[b] ? 0 : P_->v->sx) * P_->scale; }
-static float oy_of(P *P_, int32_t b) { return (float)P_->v->oy - (P_->p->fixed[b] ? 0 : P_->v->sy) * P_->scale; }
+// Device position of page point 0,0 for a box: the viewport origin, less
+// the page scroll (unless fixed), plus scrolled containers' offsets.
+static float ox_of(P *P_, int32_t b) { return (float)P_->v->ox + (P_->p->boff[b][0] - (P_->p->fixed[b] ? 0 : P_->v->sx)) * P_->scale; }
+static float oy_of(P *P_, int32_t b) { return (float)P_->v->oy + (P_->p->boff[b][1] - (P_->p->fixed[b] ? 0 : P_->v->sy)) * P_->scale; }
+// The same without the box's own scroll offsets (for clips, which are
+// already in moved coordinates).
+static float cox_of(P *P_, int32_t b) { return (float)P_->v->ox - (P_->p->fixed[b] ? 0 : P_->v->sx) * P_->scale; }
+static float coy_of(P *P_, int32_t b) { return (float)P_->v->oy - (P_->p->fixed[b] ? 0 : P_->v->sy) * P_->scale; }
 
 // Set the canvas clip for a box (its overflow clip and the viewport).
 static int clip_for(P *P_, int32_t b)
@@ -471,7 +499,7 @@ static int clip_for(P *P_, int32_t b)
     gb_canvas *c = P_->c;
     c->cx0 = P_->vx0; c->cy0 = P_->vy0; c->cx1 = P_->vx1; c->cy1 = P_->vy1;
     float const *k = P_->p->clip[b];
-    float ox = ox_of(P_, b), oy = oy_of(P_, b), s = P_->scale;
+    float ox = cox_of(P_, b), oy = coy_of(P_, b), s = P_->scale;
     if (k[0] > -1e29f) pt_clip(c, (int)floorf(ox + k[0] * s), c->cy0, c->cx1, c->cy1);
     if (k[1] > -1e29f) pt_clip(c, c->cx0, (int)floorf(oy + k[1] * s), c->cx1, c->cy1);
     if (k[2] < 1e29f) pt_clip(c, c->cx0, c->cy0, (int)ceilf(ox + k[2] * s), c->cy1);
@@ -481,7 +509,8 @@ static int clip_for(P *P_, int32_t b)
 
 static int is_element_box(gal_box const *x)
 {
-    return x->kind != GAL_BOX_TEXT && !(x->flags & GAL_BF_ANON) && x->style;
+    // generated boxes (::before, ::after) are anonymous but have their own style
+    return x->kind != GAL_BOX_TEXT && x->kind != GAL_BOX_MARKER && (!(x->flags & GAL_BF_ANON) || x->pseudo) && x->style;
 }
 
 static void radii_of(gal_cstyle const *s, float w, float h, float scale, float r[4][2])
@@ -544,6 +573,7 @@ static uint32_t grad_at(gstop const *s, int n, float t, int repeating, float opa
     }
     float al = c[3] * opacity;
     if (al <= 0) return 0;
+    if (alpha_mode) return pt_color((gal_color){1, 1, 1, al}, 1);
     gal_color g = {c[0] / c[3], c[1] / c[3], c[2] / c[3], al};
     return pt_color(g, 1);
 }
@@ -830,6 +860,10 @@ static void paint_box_decor(P *P_, int32_t b, float op)
     float bb[4];
     box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
     gal_cstyle const *s = x->style;
+    if (!s->nbox_shadow) {   // off screen
+        gb_canvas const *c = P_->c;
+        if (bb[1] > (float)c->cy1 || bb[3] < (float)c->cy0 || bb[0] > (float)c->cx1 || bb[2] < (float)c->cx0) return;
+    }
     if (s->border_collapse == GAL_BORDERCOLLAPSE_COLLAPSE &&
         (s->display == GAL_DISPLAY_TABLE_CELL || s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE)) {
         // collapsed borders: Galley gives each cell half of every border;
@@ -907,6 +941,12 @@ static void paint_run(P *P_, int32_t r, float op)
     gal_cstyle const *s = x->style;
     if (!s || s->visibility != GAL_VISIBILITY_VISIBLE) return;
     if (!clip_for(P_, u->box)) return;
+    {   // off screen: nothing to shape or draw (shadows and markers reach a little further)
+        float m = (u->size * 2 + (s->ntext_shadow ? 60 : 0)) * P_->scale;
+        float X0 = ox_of(P_, u->box) + u->x * P_->scale, Y0 = oy_of(P_, u->box) + u->y * P_->scale;
+        if (Y0 - m > (float)P_->c->cy1 || Y0 + u->h * P_->scale + m < (float)P_->c->cy0 ||
+            X0 - m - u->size * 4 * P_->scale > (float)P_->c->cx1 || X0 + u->w * P_->scale + m < (float)P_->c->cx0) return;
+    }
     int ink = 0;   // tabs (Galley gives them their own runs) draw nothing
     for (ptrdiff_t i = 0; i < u->text.len && !ink; i++) ink = (uint8_t)u->text.data[i] >= 0x20;
     if (!ink) return;
@@ -1158,6 +1198,7 @@ static int makes_context(P *P_, gal_box const *x)
     gal_cstyle const *s = x->style;
     if (s->position != GAL_POSITION_STATIC) return 1;
     if (s->opacity < 1) return 1;
+    if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
     if (!s->z_auto && x->parent >= 0) {
         int pk = P_->d->boxes[x->parent].kind;
         if (pk == GAL_BOX_FLEX || pk == GAL_BOX_GRID) return 1;
@@ -1230,7 +1271,86 @@ static void paint_outlines(P *P_, items const *l, float op)
 }
 
 // Paint box b as a stacking context (or an atomic pseudo-context).
+static void paint_context_(P *P_, int32_t b, float op, int depth);
+
+// A box with mask layers: save what is under it, paint it and its
+// descendants, then mix the painting with the saved backdrop by the mask's
+// alpha (src-over is linear, so this equals compositing a masked group).
 static void paint_context(P *P_, int32_t b, float op, int depth)
+{
+    gal_box const *x = &P_->d->boxes[b];
+    gal_cstyle const *s = x->style;
+    int masked = is_element_box(x) && (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE));
+    if (!masked) { paint_context_(P_, b, op, depth); return; }
+    if (!clip_for(P_, b)) return;
+    gb_canvas *c = P_->c;
+    float bb[4];
+    box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
+    int x0 = (int)floorf(maxf(bb[0], (float)c->cx0)), y0 = (int)floorf(maxf(bb[1], (float)c->cy0));
+    int x1 = (int)ceilf(minf(bb[2], (float)c->cx1)), y1 = (int)ceilf(minf(bb[3], (float)c->cy1));
+    if (x1 <= x0 || y1 <= y0) return;
+    int w = x1 - x0, h = y1 - y0;
+    uint32_t *back = malloc((size_t)w * h * 4), *mask = malloc((size_t)w * h * 4);
+    if (!back || !mask) { free(back); free(mask); paint_context_(P_, b, op, depth); return; }
+    for (int y = 0; y < h; y++) memcpy(back + (ptrdiff_t)y * w, c->px + (ptrdiff_t)(y0 + y) * c->stride + x0, (size_t)w * 4);
+    paint_context_(P_, b, op, depth);
+    // the mask's alpha: its layers painted like backgrounds, white on black
+    for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) mask[i] = 0xff000000u;
+    gb_canvas mc = {mask - ((ptrdiff_t)y0 * w + x0), x1, y1, w, x0, y0, x1, y1};
+    gal_cstyle ms = *s;
+    ms.background_color = (gal_color){0, 0, 0, 0};
+    ms.background_image = s->mask_image; ms.nbackground_image = s->nmask_image;
+    ms.background_position = s->mask_position; ms.nbackground_position = s->nmask_position;
+    ms.background_size = s->mask_size; ms.nbackground_size = s->nmask_size;
+    ms.background_repeat = s->mask_repeat; ms.nbackground_repeat = s->nmask_repeat;
+    ms.background_origin = s->mask_origin; ms.nbackground_origin = s->nmask_origin;
+    ms.background_clip = s->mask_clip; ms.nbackground_clip = s->nmask_clip;
+    ms.nbackground_attachment = 0;
+    float bw[4], pd[4], r[4][2] = {{0}};
+    for (int i = 0; i < 4; i++) { bw[i] = x->border[i] * P_->scale; pd[i] = x->padding[i]; }
+    P mp = *P_;
+    mp.c = &mc;
+    mp.vx0 = x0; mp.vy0 = y0; mp.vx1 = x1; mp.vy1 = y1;
+    int32_t savedcanvas = P_->p->canvasbox;
+    P_->p->canvasbox = -1;
+    alpha_mode = 1;
+    paint_bg_layers(&mp, b, &ms, bb, bw, pd, r, 1, 0);
+    alpha_mode = 0;
+    P_->p->canvasbox = savedcanvas;
+    for (int y = 0; y < h; y++) {
+        uint32_t *row = c->px + (ptrdiff_t)(y0 + y) * c->stride + x0, *bk = back + (ptrdiff_t)y * w, *mk = mask + (ptrdiff_t)y * w;
+        for (int i = 0; i < w; i++) {
+            uint32_t a = mk[i] & 255, p = row[i], q = bk[i], o = 0xff000000u;
+            for (int sh = 0; sh < 24; sh += 8) {
+                int pv = (int)(p >> sh & 255), qv = (int)(q >> sh & 255);
+                o |= (uint32_t)(qv + ((pv - qv) * (int)a + 127) / 255) << sh;
+            }
+            row[i] = o;
+        }
+    }
+    free(back);
+    free(mask);
+}
+
+// A scroll container shows where it is scrolled to: a thin bar.
+static void paint_scrollbar(P *P_, int32_t b)
+{
+    gal_box const *x = &P_->d->boxes[b];
+    if ((x->flags & GAL_BF_SCROLL) && x->style && (x->style->overflow_y == GAL_OVERFLOW_AUTO || x->style->overflow_y == GAL_OVERFLOW_SCROLL)) {
+        float mx, my;
+        page_scroll_range(P_->p, b, &mx, &my);
+        if (my > .5f && clip_for(P_, b)) {
+            float bb[4], sc = P_->scale;
+            box_rect(P_, b, x->x + x->border[3], x->y + x->border[0], x->w - x->border[1] - x->border[3], x->h - x->border[0] - x->border[2], bb);
+            float vh = bb[3] - bb[1], th = maxf(vh * vh / (vh + my * sc), 12 * sc);
+            float ty = bb[1] + (vh - th) * P_->p->bscroll[b][1] / my, r[4][2];
+            for (int k = 0; k < 4; k++) r[k][0] = r[k][1] = 2 * sc;
+            pt_rrect(P_->c, bb[2] - 6 * sc, ty, bb[2] - 2 * sc, ty + th, r, 0x66000000u);
+        }
+    }
+}
+
+static void paint_context_(P *P_, int32_t b, float op, int depth)
 {
     gal_doc *d = P_->d;
     gal_box const *x = &d->boxes[b];
@@ -1253,6 +1373,8 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     for (int k = 0; k < floats.n; k++) paint_context(P_, floats.v[k].box, op, depth + 1);
     for (int k = 0; k < inl.n; k++) paint_item(P_, &inl.v[k], op, depth);
     for (; i < pos.n; i++) paint_context(P_, pos.v[i].box, op, depth + 1);
+    paint_scrollbar(P_, b);
+    for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
     items self = {0};
     add(&self, b, 0, 0);
     paint_outlines(P_, &self, op);

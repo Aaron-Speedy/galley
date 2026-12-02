@@ -24,6 +24,7 @@ static void usage(FILE *f)
         "       galley-browser --script FILE [--size WxH] [--dpr D]\n"
         "       galley-browser --layout URL [--size WxH]\n"
         "       galley-browser --times URL [--size WxH]\n"
+        "       galley-browser --styles URL [--size WxH]    every element's computed style\n"
         "       galley-browser --diff A.png B.png [--tol T] [--max-pct P] [--diff-out OUT.png]\n"
         "       galley-browser --selftest\n"
         "       galley-browser --version | --help\n"
@@ -144,13 +145,47 @@ static int dump(char const *url, int w, int h, int layout)
     char *u = url_from_input(url);
     gb_page *p = page_load(u, (float)w, (float)h, 1, 0);
     free(u);
-    if (layout && p->doc) {
+    if (layout == 2 && p->doc) {   // every element's non-initial computed values
+        gal_doc *d = p->doc;
+        char *tmp = malloc(1 << 20);
+        for (int32_t e = 0; e < d->nelems; e++) {
+            int32_t node = d->elems[e];
+            gal_str nm = gal_atom_name(d, d->nodes[node].name);
+            gal_str id = gal_attr_get(d, node, GAL_A_id), cl = gal_attr_get(d, node, GAL_A_class);
+            int32_t b = gal_box_of(d, node);
+            printf("<%.*s", (int)nm.len, nm.data);
+            if (id.data) printf(" id=\"%.*s\"", (int)id.len, id.data);
+            if (cl.data) printf(" class=\"%.*s\"", (int)cl.len, cl.data);
+            if (b >= 0) printf("> box %d at %g,%g %gx%g\n", b, d->boxes[b].x, d->boxes[b].y, d->boxes[b].w, d->boxes[b].h);
+            else printf("> no box\n");
+            ptrdiff_t n = gal_dump_style(d, node, 0, tmp, 1 << 20);
+            if (n > (1 << 20)) n = 1 << 20;
+            for (ptrdiff_t i = 0; i < n;) {
+                ptrdiff_t j = i;
+                while (j < n && tmp[j] != '\n') j++;
+                printf("    %.*s\n", (int)(j - i), tmp + i);
+                i = j + 1;
+            }
+        }
+        free(tmp);
+    } else if (layout && p->doc) {
         ptrdiff_t n = gal_dump_layout(p->doc, 0, 0);
         char *b = malloc((size_t)n + 1);
         gal_dump_layout(p->doc, b, n + 1);
         fwrite(b, 1, (size_t)n, stdout);
         free(b);
     } else if (p->doc) {
+        gb_canvas c = {0};   // one paint of the first screen, for its time
+        c.w = w; c.h = h; c.stride = w;
+        c.px = gb_xalloc((ptrdiff_t)w * h * 4);
+        pt_noclip(&c);
+        gb_view v = {0};
+        v.w = w; v.h = h;
+        page_paint(p, &c, &v);
+        double cold = p->t.paint;
+        page_paint(p, &c, &v);   // again, with glyphs and SVGs cached: a scroll's cost
+        free(c.px);
+        printf("paint   %.2f ms (first %.2f ms)\n", p->t.paint, cold);
         printf("url     %s\nfetch   %.2f ms\nparse   %.2f ms\nstyle   %.2f ms\nlayout  %.2f ms\n"
                "nodes   %d\nboxes   %d\nruns    %d\nsheets  %d\nimages  %d\nheight  %.0f\n",
                p->url, p->t.fetch, p->t.parse, p->t.style, p->t.layout, p->doc->nnodes, p->doc->nboxes,
@@ -408,6 +443,7 @@ int main(int argc, char **argv)
         else if (!strcmp(s, "--script") && i + 1 < argc) { mode = "script"; a1 = argv[++i]; }
         else if (!strcmp(s, "--layout") && i + 1 < argc) { mode = "layout"; a1 = argv[++i]; }
         else if (!strcmp(s, "--times") && i + 1 < argc) { mode = "times"; a1 = argv[++i]; }
+        else if (!strcmp(s, "--styles") && i + 1 < argc) { mode = "styles"; a1 = argv[++i]; }
         else if (!strcmp(s, "--diff") && i + 2 < argc) { mode = "diff"; a1 = argv[++i]; a2 = argv[++i]; }
         else if (!strcmp(s, "--diff-out") && i + 1 < argc) diffout = argv[++i];
         else if (!strcmp(s, "--tol") && i + 1 < argc) tol = atoi(argv[++i]);
@@ -422,6 +458,7 @@ int main(int argc, char **argv)
     if (mode && !strcmp(mode, "script")) return script(a1, w, h, dpr);
     if (mode && !strcmp(mode, "layout")) return dump(a1, w, h, 1);
     if (mode && !strcmp(mode, "times")) return dump(a1, w, h, 0);
+    if (mode && !strcmp(mode, "styles")) return dump(a1, w, h, 2);
     if (mode && !strcmp(mode, "diff")) return diff(a1, a2, diffout, tol, maxpct);
     if (mode && !strcmp(mode, "selftest")) return selftest();
     return window(url);
