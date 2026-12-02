@@ -1,0 +1,13 @@
+<!doctype html>
+<title>ua/forms: form control sizes, UA styles and box-sizing</title>
+<link rel=stylesheet href=../ahem.css>
+<style>input, select, textarea, button { font-family: Ahem } .w input[type=submit] { width: 35px } .w input[type=text] { width: 93px; height: 23px } fieldset, legend { font-family: Ahem }</style>
+<p><input> <input type=search> <input type=email> <input type=number> <input type=password size=5></p>
+<p><input type=submit> <input type=reset> <input type=button value=Btn> <button>Push</button> <button style="width:40px">W</button> <input type=submit value=S style="width:30px;height:30px"></p>
+<p><select><option>a<option>longer option</select> <select multiple><option>a<option>b</select> <select size=3><option>x</select></p>
+<p><textarea></textarea> <textarea cols=4 rows=1></textarea> <textarea style="width:50px;height:20px"></textarea></p>
+<p>X<input type=checkbox>X<input type=radio>X<input type=checkbox style="width:20px;height:20px">X</p>
+<p><input type=range> <input type=color> <input type=file></p>
+<form class=w><input type=text value=V> <input type=submit value=Go></form>
+<fieldset><legend>Legend</legend>F</fieldset>
+<fieldset style="width:100px"><legend>L</legend><input size=3></fieldset>

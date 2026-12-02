@@ -1,0 +1,11 @@
+<!doctype html>
+<title>inline/line-clamp: -webkit-line-clamp on a vertical -webkit-box: a block whose height ends after N lines; a vertical -webkit-box without it is a column</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.c{width:200px;display:-webkit-box;-webkit-box-orient:vertical;overflow:hidden} .b{display:-webkit-box;-webkit-box-orient:vertical;width:100px} .b i{display:block;height:10px;width:30px}</style>
+<div class=c style="-webkit-line-clamp:2">one two three four five six seven eight nine ten eleven twelve thirteen fourteen</div>
+<div class=c style="-webkit-line-clamp:1;padding:3px"><p style="margin:0">alpha beta gamma delta epsilon zeta</p><p>next</p></div>
+<div class=c style="-webkit-line-clamp:3">short text</div>
+<div class=c style="-webkit-line-clamp:2">one <span>two three</span> four <b>five six seven eight</b> nine ten</div>
+<div style="width:200px;line-clamp:2">one two three four five six seven eight nine ten eleven</div>
+<div class=b><i></i><i></i></div>
+<p>after</p>

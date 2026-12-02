@@ -79,6 +79,13 @@ static int has(gal_doc *d, char const *id, char const *line)
 }
 
 static int32_t img480(void *c, gal_str tag, gal_str url, float *w, float *h) { (void)c; (void)tag; (void)url; *w = 480; *h = 480; return 1; }
+static int32_t imgonlya(void *c, gal_str tag, gal_str url, float *w, float *h)
+{
+    (void)c; (void)tag;
+    if (url.len != 1 || url.data[0] != 'a') return 0;   // every other image fails to load
+    *w = 40; *h = 20;
+    return 1;
+}
 static int seq(gal_str a, gal_str b) { return a.len == b.len && (!a.len || !memcmp(a.data, b.data, (size_t)a.len)); }
 static int32_t urlfetch(void *ctx, gal_str base, gal_str url, gal_arena *ar, gal_str *out)
 {
@@ -215,6 +222,28 @@ int main(void)
         }
         CHECK(ni == 7, "seven images");
     }
+    // unavailable content: an img that fails shows its alt text, an object
+    // that fails its children; a loaded one stays replaced
+    {
+        gal_host h0 = cx->host;
+        cx->host.image = imgonlya;
+        gal_doc *d10 = gal_parse(cx, &a, GAL_S("<img src=a alt=x><img src=b alt=\"no image\">"
+            "<object data=b><span>fb</span></object><object data=a><span>fb</span></object>"));
+        gal_media m11 = gal_screen(800, 600);
+        CHECK(gal_style(d10, &m11) && gal_layout(d10, &m11), "fallback layout");
+        cx->host = h0;
+        int32_t nrep = 0, nalt = 0, nspan = 0;
+        for (int32_t q = 0; q < d10->nboxes; q++) {
+            gal_box const *x = &d10->boxes[q];
+            gal_str nm = x->node > 0 ? gal_atom_name(d10, d10->nodes[x->node].name) : GAL_S("");
+            if (x->kind == GAL_BOX_REPLACED) nrep++;
+            if (x->kind != GAL_BOX_REPLACED && seq(nm, GAL_S("img")) && x->w > 16) nalt++;
+            if (seq(nm, GAL_S("span"))) nspan++;
+        }
+        CHECK(nrep == 2, "the loaded img and object stay replaced");
+        CHECK(nalt >= 1, "the failed img shows its alt text");
+        CHECK(nspan == 1, "only the failed object shows its fallback");
+    }
     // image source selection
     {
         gal_doc *d8 = gal_parse(cx, &a, GAL_S("<picture><source media=\"(max-width:500px)\" srcset=small.png>"
@@ -280,6 +309,11 @@ int main(void)
         float pts[8], m[6];
         CHECK(pb >= 0 && gal_box_clip(d9, pb, &cs, pts, 4) == GAL_CLIP_POLYGON && cs.npts == 3, "::before clip-path");
         CHECK(pb >= 0 && gal_box_transform(d9, pb, m) == 1 && m[0] == 2, "::before transform");
+        gal_doc *d10 = gal_parse(cx, &a, GAL_S("<div style=\"position:absolute;left:10px;top:0;width:50px;height:50px;clip:rect(5px,auto,20px,10px)\"></div>"));
+        CHECK(gal_style(d10, &m9) && gal_layout(d10, &m9), "clip rect layout");
+        int32_t cb = -1;
+        for (int32_t q = 0; q < d10->nboxes; q++) if (d10->boxes[q].node > 0 && seq(gal_atom_name(d10, d10->nodes[d10->boxes[q].node].name), GAL_S("div"))) cb = q;
+        CHECK(cb >= 0 && gal_box_clip(d10, cb, &cs, 0, 0) == GAL_CLIP_INSET && cs.x == 20 && cs.y == 5 && cs.w == 40 && cs.h == 15, "clip: rect()");
     }
     // url() values resolve against their sheet's URL
     {

@@ -63,6 +63,15 @@ static char const *const gal_uacss_[] = {
     "img[align=right i]:-internal-quirks { margin-left: 3px }\n"
     "input:not([type=image i]):-internal-quirks, textarea:-internal-quirks { box-sizing: border-box }\n"
     "nobr { white-space: nowrap }\n"
+    "marquee { display: inline-block; width: -webkit-fill-available; overflow: hidden;"
+    " text-align: initial; white-space: nowrap }\n"
+    "marquee:is([direction=up i], [direction=down i]) { overflow-x: visible; white-space: normal }\n"
+    // popovers: never open with scripts off
+    "[popover] { position: fixed; top: 0; right: 0; bottom: 0; left: 0; width: fit-content;"
+    " height: fit-content; margin: auto; border: solid; padding: 0.25em; overflow: auto;"
+    " color: CanvasText; background-color: Canvas }\n"
+    "[popover]:not(:popover-open):not(dialog[open]) { display: none }\n"
+    "dialog:popover-open { display: block }\n"
     "audio:not([controls]) { display: none !important }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
@@ -90,6 +99,15 @@ static char const *const gal_uacss_[] = {
     "select { background-color: Field; color: FieldText }\n"
     "textarea { background-color: Field; color: FieldText }\n"
     "input[type=checkbox i], input[type=radio i] { margin: 3px 3px 3px 4px; padding: 0; border: 0 }\n"
+    "input[type=radio i] { margin: 3px 3px 0 5px }\n"
+    "input[type=range i] { margin: 2px; padding: 0; border: 0; background-color: transparent }\n"
+    "input[type=color i] { width: 50px; height: 27px; padding: 1px 2px; border: 1px solid ButtonBorder;"
+    " background-color: ButtonFace }\n"
+    "input[type=file i] { padding: 0; border: 0; background-color: transparent }\n"
+    "select:is([multiple], [size]):not([size='0'], [size='1']) { vertical-align: text-bottom }\n"
+    // Chromium sizes these by their border box
+    "button, input:is([type=submit i], [type=reset i], [type=button i], [type=search i], [type=checkbox i],"
+    " [type=radio i], [type=color i], [type=range i], [type=file i]), select { box-sizing: border-box }\n"
     "select { border: 1px solid }\n"
     "textarea { padding: 2px; border: 1px solid }\n"
     "option { display: block; padding: 0 2px 1px; white-space: nowrap }\n"
@@ -2383,6 +2401,13 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         }
     }
     if (a == GAL_A_tr && (v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+    if (a == GAL_A_marquee) {
+        if ((v = gal_attr_get(d, node, GAL_A_width)).data) gal_hintlen_(t, &b, "width", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_height)).data) gal_hintlen_(t, &b, "height", v, 1);
+        if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
+        if ((v = gal_attr_get(d, node, GAL_A_bgcolor)).data) gal_hintcolor_(t, &b, "background-color", v);
+    }
     if (a == GAL_A_img || a == GAL_A_object || a == GAL_A_iframe) {
         if ((v = gal_attr_get(d, node, GAL_A_hspace)).data) { gal_hintlen_(t, &b, "margin-left", v, 0); gal_hintlen_(t, &b, "margin-right", v, 0); }
         if ((v = gal_attr_get(d, node, GAL_A_vspace)).data) { gal_hintlen_(t, &b, "margin-top", v, 0); gal_hintlen_(t, &b, "margin-bottom", v, 0); }
@@ -3252,6 +3277,21 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_CLIPRECT:
+        if (s->clip_auto & 0x10) { gal_outz_(o, "auto"); break; }
+        gal_outz_(o, "rect(");
+        for (i32 q = 0; q < 4; q++) {
+            if (q) gal_outz_(o, ", ");
+            if (s->clip_auto >> q & 1) gal_outz_(o, "auto");
+            else gal_outlen_(o, &s->clip_rect[q]);
+        }
+        gal_outz_(o, ")");
+        break;
+    case GAL_PT_POSITION: {
+        gal_len const *l = (gal_len const *)f;
+        gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
+        break;
+    }
     case GAL_PT_TORIGIN:
         gal_outlen_(o, &s->transform_origin[0]); gal_outz_(o, " "); gal_outlen_(o, &s->transform_origin[1]);
         if (s->transform_origin_z) { gal_outz_(o, " "); gal_outnum_(o, s->transform_origin_z); gal_outz_(o, "px"); }
@@ -3273,6 +3313,8 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
+    case GAL_PT_CLAMP: if (*(i32 const *)f) gal_outnum_(o, *(i32 const *)f); else gal_outz_(o, "none"); break;
+    case GAL_PT_COLCOUNT: if (!s->column_count) gal_outz_(o, "auto"); else gal_outnum_(o, s->column_count); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
     case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_PAINT: {
@@ -3399,6 +3441,7 @@ ptrdiff_t gal_dump_style(gal_doc *d, int32_t node, int32_t all, char *buf, ptrdi
     gal_cstyle init = st->init;
     for (i32 q = 0; q < 4; q++) init.border_width[q] = 0;
     init.outline_width = 0;
+    init.column_rule_width = 0;
     for (i32 p = 0; p < GAL_P_COUNT; p++) {
         gal_propdef const *pd = &gal_props_[p];
         if (pd->type != GAL_PT_COLOR || pd->size != (u16)sizeof(gal_color)) continue;

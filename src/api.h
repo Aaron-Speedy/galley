@@ -796,6 +796,7 @@ struct gal_doc {
     struct gal_line   *lines;  int32_t nlines;
     struct gal_run    *runs;   int32_t nruns;
     struct gal_frag   *frags;  int32_t nfrags;
+    struct gal_colrule *colrules; int32_t ncolrules;
 
     struct gal_docx *x;          // internal state
 };

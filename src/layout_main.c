@@ -13,6 +13,8 @@ static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
 static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth);
+static void gal_relpos_(gal_L *L, i32 b, i32 a, f32 *ox, f32 *oy);
 
 // Lay out box b, reusing an earlier result when the same box was laid out
 // under the same sizes. Flex, grid and table layouts measure an item (at
@@ -89,6 +91,7 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         x->h = h;
         x->baseline = -1;
         if (X->ctlbase == -2) x->baseline = h;
+        else if (X->ctlbase == -3) x->baseline = h - 6;   // (a color well: its swatch's bottom)
         else if (X->ctlbase >= 0) {
             // a form control's text baseline, its line centred in the content box
             f32 ch = h - gal_pbv_(x);
@@ -132,10 +135,12 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         break;
     }
     default:
-        contenth = gal_lflow_(L, b, &cc, &cbottom);
+        if (gal_ismulticol_(L, b)) gal_lmulticol_(L, b, &cc, &contenth);
+        else contenth = gal_lflow_(L, b, &cc, &cbottom);
         break;
     }
     x = &L->B[b];
+    if (s->line_clamp > 0 && s->webkit_box && x->kind == GAL_BOX_BLOCK) contenth = gal_lineclamp_(L, b, nln0, contenth);
     // the first line laid out inside (list markers sit beside it): the
     // first of the new lines still current for its container
     X->line0 = -1;
@@ -179,11 +184,82 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
         if (mx->kind == GAL_L_STRETCH && c->cbh >= 0 && h > c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (mn->kind == GAL_L_STRETCH && c->cbh >= 0 && h < c->cbh - x->margin[0] - x->margin[2]) h = c->cbh - x->margin[0] - x->margin[2];
         if (h < gal_pbv_(x)) h = gal_pbv_(x);
+        if (x->kind == GAL_BOX_TABLE && h < auto_h) h = auto_h;   // a table never clips its rows
+        // a height min- or max-height changed keeps its last child's bottom
+        // margin from collapsing through it (and that margin is dropped)
+        if (cbottom && h != auto_h) cbottom = 0;
     }
     x->h = h;
     if (cbottom) gal_sadd_(&X->bstrut, x->margin[2]);
     else { X->bstrut.pos = X->bstrut.neg = 0; gal_sadd_(&X->bstrut, x->margin[2]); }
     X->wset = X->hset = 0;
+}
+
+// line-clamp (on a vertical -webkit-box, laid out as a block): the
+// content height ends after the clamp's last line, which ends in an
+// ellipsis when more lines follow. Lines after it stay (they overflow).
+// Returns the content height.
+static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth)
+{
+    gal_box *x = &L->B[b];
+    i32 want = x->style->line_clamp, n = 0, last = -1;
+    b32 more = 0;
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_line *ln = &L->ln[l];
+        gal_box *o = &L->B[ln->box];
+        if (!(l >= o->line && l < o->line + o->nlines) || ln->h <= 0) continue;   // stale or empty
+        if (n == want) { more = 1; break; }
+        n++;
+        last = l;
+    }
+    if (!more || last < 0) return contenth;
+    gal_line *ln = &L->ln[last];
+    f32 ox, oy;
+    gal_relpos_(L, ln->box, b, &ox, &oy);
+    f32 bot = oy + ln->y + ln->h;   // the clamp line's bottom, in b
+    f32 ch = bot - x->border[0] - x->padding[0];
+    // blocks between it and b end there too; in-flow boxes after them
+    // move up by what they lost
+    for (i32 a = ln->box; a >= 0 && a != b; a = L->B[a].parent) {
+        gal_box *y = &L->B[a];
+        f32 ax, ay;
+        gal_relpos_(L, a, b, &ax, &ay);
+        f32 nh = bot - ay + y->padding[2] + y->border[2];
+        if (nh >= y->h) continue;
+        f32 dy = y->h - nh;
+        y->h = nh;
+        for (i32 q = y->next; q >= 0; q = L->B[q].next)
+            if (!(L->B[q].flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && L->X[q].relto == y->parent) L->B[q].y -= dy;
+    }
+    // the ellipsis after the line's last run, cutting code points from its
+    // end (then whole earlier runs) until it fits in the line
+    f32 right = ln->x + ln->w;
+    for (i32 r = L->nrn - 1; r >= 0; r--) {
+        gal_run *rn = &L->rn[r];
+        if (rn->line != last) continue;
+        gal_str el = {"\xe2\x80\xa6", 3};
+        f32 ew;
+        gal_hostmeasure_(L->cx, rn->font, rn->size, &el, 1, &ew);
+        while (rn->text.len > 0 && rn->x + rn->w + ew > right + 0.01f) {
+            iz k = rn->text.len - 1;
+            while (k > 0 && ((u8)rn->text.data[k] & 0xc0) == 0x80) k--;
+            rn->text.len = k;
+            rn->len = rn->len > (i32)(rn->text.len) ? (i32)rn->text.len : rn->len;
+            f32 w;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &w);
+            rn->w = w + (rn->text.len ? L->B[rn->box].style->letter_spacing * (f32)gal_cpcount_(rn->text) : 0);
+        }
+        // trailing spaces left at the cut do not stay before the ellipsis
+        while (rn->text.len > 0 && rn->text.data[rn->text.len - 1] == ' ') {
+            rn->text.len--;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &rn->w);
+        }
+        if (rn->text.len == 0 && rn->x + ew > right + 0.01f) { rn->w = 0; continue; }   // keep cutting earlier runs
+        rn->ellipsis = 1;
+        rn->hyphen = 0;
+        break;
+    }
+    return ch < contenth ? ch : contenth;
 }
 
 // ---- absolute positioning ----
@@ -546,7 +622,24 @@ static void gal_finish_(gal_L *L)
         }
         L->nfr = k;
     }
-    // fragments per inline box, runs per text box
+    // fragments per inline box, runs per text box. An inline-block's
+    // content is laid out while its line is built, so its runs land
+    // between those of the text around it: group them by box (stable,
+    // keeping line order) so each box's are contiguous
+    if (L->nrn > 1 || L->nfr > 1) {
+        i32 *cnt = NEW(L->t, L->nb + 1, i32);
+        gal_run *rt = NEW(L->t, L->nrn + 1, gal_run);
+        for (i32 r = 0; r < L->nrn; r++) cnt[L->rn[r].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 r = 0; r < L->nrn; r++) rt[cnt[L->rn[r].box]++] = L->rn[r];
+        for (i32 r = 0; r < L->nrn; r++) L->rn[r] = rt[r];
+        for (i32 b = 0; b <= L->nb; b++) cnt[b] = 0;
+        gal_frag *ft = NEW(L->t, L->nfr + 1, gal_frag);
+        for (i32 f = 0; f < L->nfr; f++) cnt[L->fr[f].box + 1]++;
+        for (i32 b = 0; b < L->nb; b++) cnt[b + 1] += cnt[b];
+        for (i32 f = 0; f < L->nfr; f++) ft[cnt[L->fr[f].box]++] = L->fr[f];
+        for (i32 f = 0; f < L->nfr; f++) L->fr[f] = ft[f];
+    }
     for (i32 f = 0; f < L->nfr; f++) {
         gal_box *y = &L->B[L->fr[f].box];
         if (y->nfrags == 0) y->frag = f;
@@ -634,6 +727,10 @@ static void gal_finish_(gal_L *L)
         rn->x += dx;
         rn->y += dy;
         rn->baseline += dy;
+    }
+    for (i32 r = 0; r < L->ncr; r++) {
+        L->cr[r].x += ax[L->cr[r].box];
+        L->cr[r].y += ay[L->cr[r].box];
     }
     // inline, text and br boxes: the union of their pieces
     for (i32 b = L->nb - 1; b >= 0; b--) {
@@ -738,6 +835,7 @@ static void gal_renumber_(gal_L *L)
     for (i32 q = 0; q < L->nln; q++) L->ln[q].box = map[L->ln[q].box];
     for (i32 q = 0; q < L->nfr; q++) L->fr[q].box = map[L->fr[q].box];
     for (i32 q = 0; q < L->nrn; q++) L->rn[q].box = map[L->rn[q].box];
+    for (i32 q = 0; q < L->ncr; q++) L->cr[q].box = map[L->cr[q].box];
     L->B = nb;
     L->nb = k;
 }
@@ -1039,6 +1137,7 @@ static void gal_layout_job_(void *arg)
     gal_buildboxes_(L);
     if (!L->nb) {
         d->boxes = 0; d->nboxes = 0; d->lines = 0; d->nlines = 0; d->runs = 0; d->nruns = 0; d->frags = 0; d->nfrags = 0;
+        d->colrules = 0; d->ncolrules = 0;
         return;
     }
     gal_prepare_(L);
@@ -1078,6 +1177,7 @@ static void gal_layout_job_(void *arg)
     d->lines = L->ln; d->nlines = L->nln;
     d->runs = L->rn; d->nruns = L->nrn;
     d->frags = L->fr; d->nfrags = L->nfr;
+    d->colrules = L->cr; d->ncolrules = L->ncr;
 }
 
 static int32_t gal_layout1_(gal_doc *d, gal_media const *m);
@@ -1267,6 +1367,18 @@ int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_clippath const *c = x->style ? x->style->clip_path : 0;
+    if (!c && x->style && !(x->style->clip_auto & 0x10) && (x->flags & GAL_BF_ABS) && x->kind != GAL_BOX_TEXT) {
+        // clip: rect() on an absolutely positioned box, from its border
+        // box's top left; auto sides are the border box's edges
+        gal_cstyle const *s = x->style;
+        f32 e[4];
+        for (i32 q = 0; q < 4; q++) e[q] = (s->clip_auto >> q & 1) ? (q == 1 ? x->w : q == 2 ? x->h : 0) : s->clip_rect[q].px;
+        out->x = x->x + e[3]; out->y = x->y + e[0];
+        out->w = e[1] - e[3]; out->h = e[2] - e[0];
+        if (out->w < 0) out->w = 0;
+        if (out->h < 0) out->h = 0;
+        return GAL_CLIP_INSET;
+    }
     if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
@@ -1385,6 +1497,7 @@ ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
             gal_outz_(&o, "\" ");
             gal_outnum_(&o, rn->x); gal_outz_(&o, ","); gal_outnum_(&o, rn->y); gal_outz_(&o, " ");
             gal_outnum_(&o, rn->w); gal_outz_(&o, "x"); gal_outnum_(&o, rn->h);
+            if (rn->ellipsis) gal_outz_(&o, " ellipsis");
             gal_outz_(&o, "\n");
         }
     }

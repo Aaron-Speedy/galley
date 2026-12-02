@@ -37,6 +37,13 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- Body's overflow goes to the viewport when the root's is visible: body
+  is then used as visible (no clip, no formatting context), as in
+  Chromium (wix.com came out one viewport tall).
+- `clip: rect()` on absolutely positioned boxes (through `gal_box_clip`),
+  `-webkit-gradient(linear, ...)`, legacy `-webkit-linear-gradient()`
+  directions and angles, and `-webkit-calc()`.
+- `object-position` (computed, for hosts that paint `object-fit`).
 - Relative color syntax (CSS Color 5): `rgb(from <color> r g b / alpha)`
   and the same for hsl, hwb, lab, lch, oklab, oklch and color(), with
   channel keywords in calc(); currentcolor origins resolve per element.
@@ -88,6 +95,12 @@ The first release. Everything below is new.
 - A video's poster gives its natural size; a loaded image's natural size
   wins over its width and height attributes when CSS sets the size auto;
   a percentage-width image adds its natural width to a shrink-to-fit size.
+- Unavailable content as Chromium shows it: with scripting off a
+  `<canvas>` shows its fallback children; an `<object>` whose data does
+  not load (or has none) shows its children; an `<img>` that fails (or has
+  alt and no src) shows its alt text after a 16px icon space, as an
+  inline-block that ignores width and height (a sized one with empty or
+  no alt stays a replaced box). The image host returning 0 means failed.
 - `aspect-ratio` heights are definite for percentage heights inside, and
   grow to the content when min-height is auto; percentages skip anonymous
   blocks, and a block inside an inline box resolves them against its
@@ -106,6 +119,13 @@ The first release. Everything below is new.
   boxes span them); relative, absolute and fixed positioning; flexbox;
   grid; tables (automatic and fixed layout, collapsing borders);
   replaced elements; list markers, counters and generated content.
+- Multi-column layout (css-multicol-1): `column-count`, `column-width`,
+  `columns`, `column-gap` (normal is 1em), `column-fill`, `column-span:
+  all`, `column-rule` and its longhands (and `-webkit-` names). Content
+  is balanced across columns (or fills them to a definite height), cut
+  between lines and blocks with orphans and widows of 2; a block that
+  spans columns keeps its first fragment as its box. Column rules are in
+  `doc->colrules` (`gal_colrule`).
 - Form controls sized as Chromium sizes them (text fields from the
   font's average character width, buttons and selects from their text),
   with their text baselines.
@@ -117,6 +137,12 @@ The first release. Everything below is new.
   without attributes take their table's `cellpadding`, and in quirks
   mode the body and cells drop default margins at their edges (lists
   and paragraphs in cells) and forms get a bottom margin.
+- Table sizing as Chromium's: automatic column widths by its guesses
+  (minimums, percentages, specified widths, maximums; a specified width
+  gives way to a narrower table), spanning cells' widths to auto columns
+  first, rowspan and table height going to rows in proportion to their
+  heights (percentage rows first, constrained rows last), and a table
+  never shorter than its rows.
 - A flex container's intrinsic width counts its gaps (a shrink-to-fit
   wrapping flex row no longer wraps its own items, webflow.com).
 - A column flex container whose height is auto but clamped by
@@ -156,19 +182,47 @@ The first release. Everything below is new.
   limited-quirks mode), quirky UA margins at the start of the body and
   table cells, `<html>` and `<body>` filling the viewport, percentage
   heights through auto-height blocks, `form` bottom margins, floating
-  image margins and `box-sizing` of text fields.
+  image margins and `box-sizing` of text fields; hashless hex colors
+  (`color: ff0000`) and unitless lengths in the properties the quirks
+  spec lists.
+- Popovers are hidden (with scripts off none is open) with Chromium's
+  popover defaults; `<marquee>` defaults and its size attributes.
+- Form controls: buttons, selects and checkable, range, color and file
+  inputs are sized by their border box as in Chromium, with no natural
+  ratio (a set width leaves the height alone); list-box selects, range,
+  color and file inputs get Chromium's sizes; radio margins. A
+  fieldset's first legend sits in its top border, shrink-to-fit.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
 - Absolutely positioned boxes: a block-level static position goes beside
   floats (and at the right in rtl); an inline containing block (a
   relative `<span>`) is found again for every absolute child.
+- A last child's bottom margin collapses through a parent with
+  min-height, unless min- or max-height changed the parent's height:
+  then it is dropped (as in Chromium).
 - Line ends: collapsible spaces hanging at a line's end are left out
   of the inline boxes closed there and put a `<br>` after the content;
   inline boxes closing right after a `<br>` end on its line; in quirks
   mode a `<br>` gives the line height only when nothing precedes it on
   the line. Tables reset an inherited `-webkit-center`/`-left`/`-right`
   to `start`, so cells in a `<center>` table are not centred.
+- `-webkit-line-clamp` (and `line-clamp`) with `display: -webkit-box`
+  and `-webkit-box-orient: vertical`: laid out as a block whose height
+  ends after the clamp's last line; that line's last run is cut to fit
+  an ellipsis and flagged (`gal_run.ellipsis`). A vertical
+  `-webkit-box` without a clamp is a flex column.
+- Text runs and inline fragments are grouped by box: text after an
+  inline-block on the same line is no longer lost to the inline-block's
+  own runs (slashdot story titles).
+- A line beside floats must fit the band over its whole height: a line
+  holding a tall or wide inline-block, or a word wider than the room
+  left, moves down to where the floats in the way end, as in Chromium.
+- Static positions of absolutely positioned boxes as in Chromium: an
+  originally inline one between blocks sits where `text-align` puts an
+  empty line's start; ones just before inline content join its
+  anonymous block (and its first line); a block-level one with nothing
+  before it on a line stays on that line.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding

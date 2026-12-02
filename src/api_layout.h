@@ -84,7 +84,19 @@ typedef struct gal_run {
     int32_t font;          // the host's font handle
     float size;            // font size, px
     int32_t hyphen;        // ends where a hyphen should be drawn
+    int32_t ellipsis;      // an ellipsis (U+2026, the run's font) is drawn
+                           // at x + w: the last line a line-clamp keeps
+                           // (the run's text was cut to make room for it)
 } gal_run;
+
+// A column rule (column-rule) of a multi-column container: the rectangle
+// between two columns that have content, column-rule-width wide and the
+// column set's height tall. Paint it with the box's column_rule_style and
+// column_rule_color (as one side of a border).
+typedef struct gal_colrule {
+    int32_t box;           // the multicol container
+    float x, y, w, h;
+} gal_colrule;
 
 // Lay out the styled document (gal_style first) for the media. Returns 0
 // on failure (out of memory: see gal_failed).
