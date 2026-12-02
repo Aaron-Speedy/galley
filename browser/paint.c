@@ -402,7 +402,7 @@ void pt_image(gb_canvas *c, gb_image const *im, float x0, float y0, float x1, fl
         if (h < 1) h = 1;
         uint32_t const *px = image_raster((gb_image *)im, w, h);
         if (!px) return;
-        gb_image r = {w, h, (uint32_t *)px, 1, 0, 0, 0, 0};
+        gb_image r = {w, h, (uint32_t *)px, 1, 0, 0, 0, 0, 0, 1};
         pt_image(c, &r, rx0, ry0, rx0 + (float)w, ry0 + (float)h, alpha);
         return;
     }
