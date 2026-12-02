@@ -123,6 +123,8 @@ typedef struct {
     int ok;                // a size is known
     void *svg;             // a parsed SVG (nanosvg), drawn at any size
     uint32_t *rpx; int rw, rh;   // the SVG's last rasterization
+    int stretch;           // an SVG without a viewBox: scaled to the box on each axis
+    float xs;              // the x scale applied to its paths so far (stretching)
 } gb_image;
 // Decode bytes into an image. Returns 1 when a size is known.
 int  image_decode(void const *data, ptrdiff_t len, char const *ctype, gb_image *out);
