@@ -348,6 +348,13 @@ void font_metrics(void *ctx, int32_t font, float size, gal_metrics *m)
     m->zero = hb_font_get_nominal_glyph(f->hb, '0', &g) ? (adv = hb_font_get_glyph_h_advance(f->hb, g), adv / f->upem * size) : .5f * size;
     m->ideo = hb_font_get_nominal_glyph(f->hb, 0x6c34, &g) ? hb_font_get_glyph_h_advance(f->hb, g) / f->upem * size : size;
     m->underline = ft->underline_position ? -ft->underline_position / u * size : .1f * size;
+    // text field sizes, as Chromium takes them (SimpleFontData rounds
+    // both): OS/2 xAvgCharWidth, and the font's bounding box width (Skia's
+    // fXMax - fXMin) as the widest glyph
+    if (os2 && os2->xAvgCharWidth > 0) {
+        m->avgchar = roundf(os2->xAvgCharWidth / u * size);
+        m->maxchar = roundf((float)(ft->bbox.xMax - ft->bbox.xMin) / u * size);
+    }
     font_unlock();
 }
 
