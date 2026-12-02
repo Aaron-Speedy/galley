@@ -24,5 +24,12 @@ The first version of the browser, built in Galley's repository under
   `--times`, `--diff` and `--selftest`.
 - Tests: `run_tests.sh`, with page and UI references, and hostile input
   and network failures under ASan and UBSan.
-- `tools/chrome_shot.py`: headless Chromium screenshots with scripts off,
-  for comparison.
+- `tools/chrome_shot.py`: headless Chromium screenshots with scripts off
+  (or on, with `--js`), for comparison.
+- Real-world corpus work (`tools/corpus.py`, `tests/corpus/sites.txt`):
+  web fonts (@font-face: WOFF2, WOFF, TrueType, OpenType, weight and
+  style matching, unicode-range); transforms; group opacity; clip-path;
+  rounded clipping of overflow and images; inline SVG (with `<use>` of
+  local symbols); srcset, `<picture>` and video posters through
+  `gal_image_source`; SVGs without a viewBox stretch to the box; linked
+  resources resolve against `<base href>`.
