@@ -488,7 +488,20 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                 gal_piece *pc = &L->pc[TX->pc + p.p];
                 if (pc->kind == GAL_PK_BREAK) { p.p++; forced = 1; break; }
                 if (!any && pc->kind == GAL_PK_SPACE && pc->hang) { p.p++; if (p.k == s.k) s = p; continue; }
-                if (pc->brk && any) { brk = p; wbrk = wnohang; }
+                if (pc->brk && any) {
+                    // a break before an inline box's first word goes before
+                    // its start (the box begins on the next line)
+                    brk = p;
+                    wbrk = wnohang;
+                    if (p.p == 0) {
+                        f32 ew = 0;
+                        while (brk.k > s.k && gal_iat_(L, b, brk.k - 1)->kind == GAL_II_OPEN) {
+                            brk.k--;
+                            ew += gal_istart_(&L->B[gal_iat_(L, b, brk.k)->box]);
+                        }
+                        if (brk.k != p.k) { brk.p = 0; wbrk = wnohang - ew; }
+                    }
+                }
                 f32 pw = pc->w;
                 if (pc->kind == GAL_PK_TAB) {
                     gal_cstyle const *ts = L->B[it->box].style;
@@ -1874,7 +1887,10 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
     gal_len const *mnh = &x->style->min_height;
     b32 minh = mnh->kind == GAL_L_LEN && (mnh->px != 0 || (mnh->haspct && mnh->pct != 0));
-    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset && !minh;
+    // (min-height does not stop it: gal_lbox2_ drops the child's margins
+    // when min- or max-height changed the height, as Chromium does)
+    (void)minh;
+    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset;
     *collapsebottom = cb;
     f32 end;
     if (cb && seen) {

@@ -3252,6 +3252,16 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             }
         }
         break;
+    case GAL_PT_CLIPRECT:
+        if (s->clip_auto & 0x10) { gal_outz_(o, "auto"); break; }
+        gal_outz_(o, "rect(");
+        for (i32 q = 0; q < 4; q++) {
+            if (q) gal_outz_(o, ", ");
+            if (s->clip_auto >> q & 1) gal_outz_(o, "auto");
+            else gal_outlen_(o, &s->clip_rect[q]);
+        }
+        gal_outz_(o, ")");
+        break;
     case GAL_PT_POSITION: {
         gal_len const *l = (gal_len const *)f;
         gal_outlen_(o, &l[0]); gal_outz_(o, " "); gal_outlen_(o, &l[1]);
@@ -3278,6 +3288,7 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
     case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
     case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
+    case GAL_PT_CLAMP: if (*(i32 const *)f) gal_outnum_(o, *(i32 const *)f); else gal_outz_(o, "none"); break;
     case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
     case GAL_PT_OPACITY: gal_outnum_(o, *(f32 const *)f); break;
     case GAL_PT_PAINT: {

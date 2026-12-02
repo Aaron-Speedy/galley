@@ -472,7 +472,7 @@ static void gal_cvalue_(gal_vp *p)
         if (p->ts->t[close].type == GAL_T_EOF || close > p->end) close = close > p->end ? p->end : close;
         gal_str name = k->s;
         p->i++;
-        if (k->type == GAL_T_LPAREN || gal_strieq_(name, S("calc"))) {
+        if (k->type == GAL_T_LPAREN || gal_strieq_(name, S("calc")) || gal_strieq_(name, S("-webkit-calc"))) {
             i32 end = p->end;
             p->end = close;
             gal_csum_(p);
@@ -573,7 +573,7 @@ static void gal_csum_(gal_vp *p)
 
 static b32 gal_isfuncname_math_(gal_str s)
 {
-    static char const *const names[] = {"calc", "min", "max", "clamp", "mod", "rem", "sin", "cos",
+    static char const *const names[] = {"calc", "-webkit-calc", "min", "max", "clamp", "mod", "rem", "sin", "cos",
         "tan", "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot", "log", "exp", "abs", "sign", "round"};
     for (i32 i = 0; i < countof(names); i++) {
         iz n = 0;
