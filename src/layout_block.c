@@ -428,6 +428,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         i32 nopen2 = nopen;
         gal_ipos p = pos;
         b32 blockline = 0;
+        i32 blockk = -1;
         while (gal_ipos_ok_(L, b, p)) {
             gal_iitem *it = gal_iat_(L, b, p.k);
             if (it->kind == GAL_II_TEXT) {
@@ -601,13 +602,15 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (it->kind == GAL_II_BLOCK) {
                 if (any) break;   // ends the current line first
                 blockline = 1;
+                blockk = p.k;
                 p.k++; p.p = 0;
                 break;
             }
         }
         if (blockline) {
             // a block-level box inside inline content: on its own, full width
-            i32 bb = gal_iat_(L, b, s.k)->box;
+            // (the line may start at inline boxes opened before it)
+            i32 bb = gal_iat_(L, b, blockk)->box;
             gal_box *bx = &L->B[bb];
             gal_lc bc;
             gal_zero_(&bc, (iz)sizeof(bc));
@@ -623,6 +626,8 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             I.y = bx->y + bx->h + bx->margin[2];
             // the inline boxes open around it span it
             L->X[bb].relto = b;
+            for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
+            nopen = nopen2;
             pos = p;
             I.first = 0;
             continue;

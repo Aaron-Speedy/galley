@@ -1,0 +1,8 @@
+[
+
+"", ["error"foo", [], null],
+
+"@foo bar; \t/* comment */", ["at-rule", " "], []
+],
+->", ["", ["error", "extra-input**/
+]

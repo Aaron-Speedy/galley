@@ -21095,6 +21095,7 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         i32 nopen2 = nopen;
         gal_ipos p = pos;
         b32 blockline = 0;
+        i32 blockk = -1;
         while (gal_ipos_ok_(L, b, p)) {
             gal_iitem *it = gal_iat_(L, b, p.k);
             if (it->kind == GAL_II_TEXT) {
@@ -21268,13 +21269,15 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             if (it->kind == GAL_II_BLOCK) {
                 if (any) break;   // ends the current line first
                 blockline = 1;
+                blockk = p.k;
                 p.k++; p.p = 0;
                 break;
             }
         }
         if (blockline) {
             // a block-level box inside inline content: on its own, full width
-            i32 bb = gal_iat_(L, b, s.k)->box;
+            // (the line may start at inline boxes opened before it)
+            i32 bb = gal_iat_(L, b, blockk)->box;
             gal_box *bx = &L->B[bb];
             gal_lc bc;
             gal_zero_(&bc, (iz)sizeof(bc));
@@ -21290,6 +21293,8 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             I.y = bx->y + bx->h + bx->margin[2];
             // the inline boxes open around it span it
             L->X[bb].relto = b;
+            for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
+            nopen = nopen2;
             pos = p;
             I.first = 0;
             continue;
@@ -22721,6 +22726,19 @@ static void gal_reloffset_(gal_L *L, i32 b)
 }
 
 // Make every position absolute (page coordinates), in tree order.
+// Whether inline box b holds an in-flow block-level box (through inline
+// boxes only).
+static b32 gal_spansblock_(gal_L const *L, i32 b)
+{
+    for (i32 c = L->B[b].first; c >= 0; c = L->B[c].next) {
+        gal_box const *y = &L->B[c];
+        if (y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & (GAL_BF_ABS | GAL_BF_FLOAT))) continue;
+        if (!(y->flags & GAL_BF_INLINE)) return 1;
+        if (y->kind == GAL_BOX_INLINE && gal_spansblock_(L, c)) return 1;
+    }
+    return 0;
+}
+
 static void gal_finish_(gal_L *L)
 {
     // drop lines (and their runs and fragments) left by earlier layouts of
@@ -22851,8 +22869,12 @@ static void gal_finish_(gal_L *L)
         if (x->kind != GAL_BOX_INLINE && x->kind != GAL_BOX_TEXT) continue;
         f32 x0 = GAL_INF, y0 = GAL_INF, x1 = -GAL_INF, y1 = -GAL_INF;
         if (x->kind == GAL_BOX_INLINE) {
+            // around a block-level box, Chromium leaves out the empty
+            // pieces before and after it
+            b32 spans = gal_spansblock_(L, b);
             for (i32 f = x->frag; f < x->frag + x->nfrags; f++) {
                 gal_frag *fr = &L->fr[f];
+                if (spans && fr->w <= 0) continue;
                 if (fr->x < x0) x0 = fr->x;
                 if (fr->y < y0) y0 = fr->y;
                 if (fr->x + fr->w > x1) x1 = fr->x + fr->w;
@@ -22861,7 +22883,8 @@ static void gal_finish_(gal_L *L)
             // block-level boxes inside it make it span them
             for (i32 c = x->first; c >= 0; c = L->B[c].next) {
                 gal_box *y = &L->B[c];
-                if (!(y->flags & GAL_BF_INLINE) && !(y->flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && y->kind != GAL_BOX_TEXT) {
+                b32 blk = !(y->flags & GAL_BF_INLINE) && !(y->flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && y->kind != GAL_BOX_TEXT;
+                if (blk || (y->kind == GAL_BOX_INLINE && y->w > 0 && gal_spansblock_(L, c))) {
                     if (y->x - y->margin[3] < x0) x0 = y->x - y->margin[3];
                     if (y->y < y0) y0 = y->y;
                     if (y->x + y->w + y->margin[1] > x1) x1 = y->x + y->w + y->margin[1];
