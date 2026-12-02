@@ -1751,6 +1751,10 @@ typedef struct gal_run {
     int32_t ellipsis;      // an ellipsis (U+2026, the run's font) is drawn
                            // at x + w: the last line a line-clamp keeps
                            // (the run's text was cut to make room for it)
+                           // or text-overflow: ellipsis cut the line there
+    int32_t smallcaps;     // synthesized small capitals (font-variant-caps
+                           // small-caps): text is the lowercase letters
+                           // uppercased, size is 0.7 of the font size
 } gal_run;
 
 // A column rule (column-rule) of a multi-column container: the rectangle
@@ -25129,6 +25133,7 @@ static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *
 // height. Children are positioned relative to b.
 static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c);
 static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth);
+static void gal_textoverflow_(gal_L *L, i32 b, i32 nln0);
 static void gal_relpos_(gal_L *L, i32 b, i32 a, f32 *ox, f32 *oy);
 
 // Lay out box b, reusing an earlier result when the same box was laid out
@@ -25256,6 +25261,8 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     }
     x = &L->B[b];
     if (s->line_clamp > 0 && s->webkit_box && x->kind == GAL_BOX_BLOCK) contenth = gal_lineclamp_(L, b, nln0, contenth);
+    if (s->text_overflow == GAL_TEXTOVERFLOW_ELLIPSIS && s->overflow_x != GAL_OVERFLOW_VISIBLE && x->kind == GAL_BOX_BLOCK)
+        gal_textoverflow_(L, b, nln0);
     // the first line laid out inside (list markers sit beside it): the
     // first of the new lines still current for its container
     X->line0 = -1;
@@ -25310,6 +25317,55 @@ static void gal_lbox2_(gal_L *L, i32 b, gal_lc const *c)
     X->wset = X->hset = 0;
 }
 
+// An ellipsis at the end of line ln, cutting code points from the end of
+// its last run (then whole earlier runs) until it fits before right.
+// past: runs starting at or after right stay as they are (text-overflow:
+// the host clips them).
+static void gal_ellipsize_(gal_L *L, i32 line, f32 right, b32 past)
+{
+    for (i32 r = L->nrn - 1; r >= 0; r--) {
+        gal_run *rn = &L->rn[r];
+        if (rn->line != line) continue;
+        if (past && rn->x >= right - 0.01f) continue;
+        gal_str el = {"\xe2\x80\xa6", 3};
+        f32 ew;
+        gal_hostmeasure_(L->cx, rn->font, rn->size, &el, 1, &ew);
+        while (rn->text.len > 0 && rn->x + rn->w + ew > right + 0.01f) {
+            iz k = rn->text.len - 1;
+            while (k > 0 && ((u8)rn->text.data[k] & 0xc0) == 0x80) k--;
+            rn->text.len = k;
+            rn->len = rn->len > (i32)(rn->text.len) ? (i32)rn->text.len : rn->len;
+            f32 w;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &w);
+            rn->w = w + (rn->text.len ? L->B[rn->box].style->letter_spacing * (f32)gal_cpcount_(rn->text) : 0);
+        }
+        // trailing spaces left at the cut do not stay before the ellipsis
+        while (rn->text.len > 0 && rn->text.data[rn->text.len - 1] == ' ') {
+            rn->text.len--;
+            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &rn->w);
+        }
+        if (rn->text.len == 0 && rn->x + ew > right + 0.01f) { rn->w = 0; continue; }   // keep cutting earlier runs
+        rn->ellipsis = 1;
+        rn->hyphen = 0;
+        break;
+    }
+}
+
+// text-overflow: ellipsis on a block container that clips: each of its
+// lines that overflows the content box ends in an ellipsis.
+static void gal_textoverflow_(gal_L *L, i32 b, i32 nln0)
+{
+    for (i32 l = nln0; l < L->nln; l++) {
+        gal_line *ln = &L->ln[l];
+        gal_box *o = &L->B[ln->box];
+        if (!(l >= o->line && l < o->line + o->nlines) || ln->h <= 0) continue;   // stale or empty
+        if (ln->box != b && !((o->flags & GAL_BF_ANON) && o->parent == b)) continue;
+        f32 right = ln->x + ln->w, end = right;
+        for (i32 r = 0; r < L->nrn; r++) if (L->rn[r].line == l && L->rn[r].x + L->rn[r].w > end) end = L->rn[r].x + L->rn[r].w;
+        if (end > right + 0.01f) gal_ellipsize_(L, l, right, 1);
+    }
+}
+
 // line-clamp (on a vertical -webkit-box, laid out as a block): the
 // content height ends after the clamp's last line, which ends in an
 // ellipsis when more lines follow. Lines after it stay (they overflow).
@@ -25346,34 +25402,7 @@ static f32 gal_lineclamp_(gal_L *L, i32 b, i32 nln0, f32 contenth)
         for (i32 q = y->next; q >= 0; q = L->B[q].next)
             if (!(L->B[q].flags & (GAL_BF_ABS | GAL_BF_FLOAT)) && L->X[q].relto == y->parent) L->B[q].y -= dy;
     }
-    // the ellipsis after the line's last run, cutting code points from its
-    // end (then whole earlier runs) until it fits in the line
-    f32 right = ln->x + ln->w;
-    for (i32 r = L->nrn - 1; r >= 0; r--) {
-        gal_run *rn = &L->rn[r];
-        if (rn->line != last) continue;
-        gal_str el = {"\xe2\x80\xa6", 3};
-        f32 ew;
-        gal_hostmeasure_(L->cx, rn->font, rn->size, &el, 1, &ew);
-        while (rn->text.len > 0 && rn->x + rn->w + ew > right + 0.01f) {
-            iz k = rn->text.len - 1;
-            while (k > 0 && ((u8)rn->text.data[k] & 0xc0) == 0x80) k--;
-            rn->text.len = k;
-            rn->len = rn->len > (i32)(rn->text.len) ? (i32)rn->text.len : rn->len;
-            f32 w;
-            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &w);
-            rn->w = w + (rn->text.len ? L->B[rn->box].style->letter_spacing * (f32)gal_cpcount_(rn->text) : 0);
-        }
-        // trailing spaces left at the cut do not stay before the ellipsis
-        while (rn->text.len > 0 && rn->text.data[rn->text.len - 1] == ' ') {
-            rn->text.len--;
-            gal_hostmeasure_(L->cx, rn->font, rn->size, &rn->text, 1, &rn->w);
-        }
-        if (rn->text.len == 0 && rn->x + ew > right + 0.01f) { rn->w = 0; continue; }   // keep cutting earlier runs
-        rn->ellipsis = 1;
-        rn->hyphen = 0;
-        break;
-    }
+    gal_ellipsize_(L, last, ln->x + ln->w, 0);
     return ch < contenth ? ch : contenth;
 }
 

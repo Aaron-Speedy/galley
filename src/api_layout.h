@@ -87,6 +87,10 @@ typedef struct gal_run {
     int32_t ellipsis;      // an ellipsis (U+2026, the run's font) is drawn
                            // at x + w: the last line a line-clamp keeps
                            // (the run's text was cut to make room for it)
+                           // or text-overflow: ellipsis cut the line there
+    int32_t smallcaps;     // synthesized small capitals (font-variant-caps
+                           // small-caps): text is the lowercase letters
+                           // uppercased, size is 0.7 of the font size
 } gal_run;
 
 // A column rule (column-rule) of a multi-column container: the rectangle
