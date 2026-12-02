@@ -21493,6 +21493,11 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             f32 wv = gal_boxsize_(y, &ys->width, cw, 1);
             if (wv >= 0) base = wv / ys->aspect_ratio;
         }
+        if (base < 0 && row && fb->kind == GAL_L_AUTO && ys->aspect_ratio > 0 && !ys->aspect_auto) {
+            // a definite cross size and a ratio give the main size
+            f32 hv = gal_boxsize_(y, &ys->height, ch, 0);
+            if (hv >= 0) base = hv * ys->aspect_ratio;
+        }
         if (base < 0) {
             // content: max-content (rows) or the laid-out height (columns)
             if (row) {
@@ -21684,7 +21689,10 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         } else {
             f32 iw = gal_wsize_(L, f->box, &ys->width, cw, cw);
             if (iw < 0) {
-                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend) iw = cw - f->cstart - f->cend;
+                // stretched items in a single line take the container's
+                // width; in several lines they fit their content first and
+                // stretch to their line below
+                if (f->align == GAL_ALIGN_STRETCH && !f->acstart && !f->acend && !wrap) iw = cw - f->cstart - f->cend;
                 else {
                     f32 mn, mx;
                     gal_intrinsic_(L, f->box, &mn, &mx);
