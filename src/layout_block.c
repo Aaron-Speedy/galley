@@ -295,7 +295,17 @@ static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x-
 static f32 gal_childcbh_(gal_L *L, i32 b, f32 cbh)
 {
     gal_box *x = &L->B[b];
-    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    gal_cstyle const *s = x->style;
+    // an anonymous block is skipped when resolving percentages (CSS 2.1 10.1)
+    if ((x->flags & GAL_BF_ANON) && !(x->flags & GAL_BF_INLINE) && !L->X[b].hset) return cbh;
+    f32 h0 = gal_boxsize_(x, &s->height, cbh, 0);
+    if (h0 < 0 && !L->X[b].hset && s->aspect_ratio > 0 && !s->aspect_auto && !L->X[b].replaced && L->X[b].wset) {
+        // a height from aspect-ratio and the width is definite (as the
+        // box's own height is computed in gal_lbox2_)
+        h0 = s->box_sizing == GAL_BOXSIZING_BORDER_BOX ? x->w / s->aspect_ratio
+                                                        : (x->w - gal_pbh_(x)) / s->aspect_ratio + gal_pbv_(x);
+        h0 = gal_clamph_(x, h0, cbh);
+    }
     return h0 >= 0 ? h0 - gal_pbv_(x) : (L->X[b].hset ? x->h - gal_pbv_(x) : -1);
 }
 
@@ -1258,6 +1268,8 @@ static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw)
 // The used width of an in-flow block-level box in a block container
 // (CSS 2.1 10.3.3), and its horizontal margins. avail is the width of the
 // space it goes in (the containing block, or less beside floats).
+static f32 gal_replratio_(gal_L *L, i32 b);
+
 static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
 {
     gal_box *x = &L->B[b];
@@ -1266,6 +1278,9 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
     f32 w = gal_wsize_(L, b, &s->width, cbw, avail);
     b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    // a replaced box with a ratio and no natural width fills, as a
+    // block does (an svg with only a viewBox)
+    if (L->X[b].replaced && !L->X[b].hasiw && !L->X[b].hasih && gal_replratio_(L, b) > 0) shrink = 0;
     b32 fill = 0;
     if (w < 0) {
         if (shrink) {
@@ -1342,6 +1357,16 @@ static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     L->X[b].wset = 1;
 }
 
+// The preferred aspect ratio of a replaced box (width over height), or 0.
+static f32 gal_replratio_(gal_L *L, i32 b)
+{
+    gal_cstyle const *s = L->B[b].style;
+    f32 ratio = L->X[b].ir;
+    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
+    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    return ratio;
+}
+
 // Replaced elements: CSS 2.1 10.3.2 and 10.6.2 with min and max.
 static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *oh)
 {
@@ -1352,14 +1377,19 @@ static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *
     f32 w = gal_boxsize_(x, &s->width, cbw, 1), h = gal_boxsize_(x, &s->height, cbh, 0);
     if (w >= 0) w -= pbh;
     if (h >= 0) h -= pbv;
-    f32 ratio = X->ir;
-    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
-    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    f32 ratio = gal_replratio_(L, b);
     if (w < 0 && h < 0) {
         if (X->hasiw) w = X->iw;
         if (X->hasih) h = X->ih;
         if (w < 0 && h >= 0 && ratio > 0) w = h * ratio;
         if (h < 0 && w >= 0 && ratio > 0) h = w / ratio;
+        if (w < 0 && ratio > 0 && cbw >= 0) {
+            // a ratio and no natural size (an svg with only a viewBox):
+            // the width fills the containing block (as Chromium does)
+            f32 m = (s->margin[1].kind == GAL_L_AUTO ? 0 : x->margin[1]) + (s->margin[3].kind == GAL_L_AUTO ? 0 : x->margin[3]);
+            w = cbw - pbh - m;
+            if (w < 0) w = 0;
+        }
         if (w < 0) w = 300;
         if (h < 0) h = ratio > 0 ? w / ratio : 150;
         // min and max with the ratio kept (CSS 2.1 10.4 table, simplified)
@@ -1473,11 +1503,16 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         // does not size it
     } else if (X->replaced) {
         f32 w, h;
-        // a percentage width contributes as zero (as Chromium does); a
-        // percentage max-width is ignored here (min-content is zeroed below)
-        gal_replacedsizes_(L, b, s->width.haspct ? 0 : -1, -1, &w, &h);
+        // a percentage width is auto here: an image's natural width (an
+        // unloaded one has none: zero, as Chromium does); a percentage
+        // max-width is ignored here (min-content is zeroed below)
+        gal_replacedsizes_(L, b, s->width.haspct && !X->loaded ? 0 : -1, -1, &w, &h);
         mn = mx = w - pb;
         if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
+        // a ratio with no natural size and no width (an svg with only a
+        // viewBox): it fills where it can, and contributes nothing to a
+        // shrink-to-fit size (as Chromium does)
+        if (!X->hasiw && !X->hasih && s->width.kind == GAL_L_AUTO && gal_replratio_(L, b) > 0) mn = mx = 0;
     } else if (x->kind == GAL_BOX_FLEX) {
         gal_flexintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_GRID) {
