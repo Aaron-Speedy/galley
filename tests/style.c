@@ -19,7 +19,7 @@ static tcase const cases[] = {
     {"<pre><span id=t style='font-family:serif'>x</span></pre>", "t", "font-size", "16px"},
     {"<code style='font-size:20px'><b id=t>x</b></code>", "t", "font-size", "20px"},
     {"<center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},
-    {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "-webkit-center"},
+    {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},   // reset on the table in both modes (Chromium measured: tests/layout/inline/text-align-center)
     {"<!doctype html><style>p:-internal-quirks{color:red} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
     {"<del id=t>x</del>", "t", "text-decoration-line", "line-through"},
     {"<abbr title=a id=t>x</abbr>", "t", "text-decoration-style", "dotted"},

@@ -1,0 +1,12 @@
+<title>inline/quirks-line-height: quirks mode (no doctype): only boxes with text or edges give a line its height</title>
+<link rel=stylesheet href=../ahem.css>
+<style>html{height:300px} body{height:250px} div{width:300px;font-size:20px;line-height:30px} .s{font-size:10px;line-height:12px} .ib{display:inline-block;width:10px;height:10px}</style>
+<div><span class=s>X</span></div>
+<div><span class=s>X<br></span>X</div>
+<div><span class=ib></span> </div>
+<div><span class=ib></span><span class=s>X</span></div>
+<div><span class=s>X</span> <span class=s>X</span></div>
+<div><span class=s style="padding-left:2px">X</span></div>
+<div><br><span class=s>X</span></div>
+<div><span class=s>X</span><br><span class=s><br></span>X</div>
+<div><span class=s style="vertical-align:10px">X</span><span class=s>X</span></div>

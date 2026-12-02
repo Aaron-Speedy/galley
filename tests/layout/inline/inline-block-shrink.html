@@ -1,5 +1,9 @@
 <!doctype html>
-<title>inline/inline-block-shrink: inline block shrink</title>
+<title>inline/inline-block-shrink: inline block shrink; trailing collapsible spaces do not count in max-content</title>
 <link rel=stylesheet href=../ahem.css>
-<style>span{display:inline-block;border:1px solid}</style>
+<style>span{display:inline-block;border:1px solid} .f{float:left;clear:left}</style>
 <div><span>XX XXX</span></div>
+<div class=f>XX </div>
+<div class=f>XX <br>X </div>
+<div class=f><b>XX </b> </div>
+<div class=f>XX <span>X </span> </div>

@@ -115,6 +115,12 @@ The first release. Everything below is new.
 - `<center>` and `align` attributes centre (or right-align) block-level
   children; `<nobr>`; hidden `<audio>` without controls; trailing
   spaces no longer widen cells; `cellpadding` reaches plain cells.
+- Line ends: collapsible spaces hanging at a line's end are left out
+  of the inline boxes closed there and put a `<br>` after the content;
+  inline boxes closing right after a `<br>` end on its line; in quirks
+  mode a `<br>` gives the line height only when nothing precedes it on
+  the line. Tables reset an inherited `-webkit-center`/`-left`/`-right`
+  to `start`, so cells in a `<center>` table are not centred.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
