@@ -2175,7 +2175,8 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (n->ns != GAL_NS_HTML || !n->nattr) { gal_str none = {0, 0}; return none; }
+    // (cells take hints from their table's attributes)
+    if (n->ns != GAL_NS_HTML || (!n->nattr && n->name != GAL_A_td && n->name != GAL_A_th)) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
     // sizes of embedded content
