@@ -105,7 +105,9 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         gal_cstyle const *ys = y->style;
         gal_edges_(y, cw);
         // margins in main and cross terms (top right bottom left)
+        // (main-start is the physical end when the direction is reversed)
         i32 ms = row ? 3 : 0, me = row ? 1 : 2, cs0 = row ? 0 : 3, ce = row ? 2 : 1;
+        if (rev) { i32 tmp = ms; ms = me; me = tmp; }
         f->mstart = y->margin[ms]; f->mend = y->margin[me];
         f->cstart = y->margin[cs0]; f->cend = y->margin[ce];
         f->amstart = ys->margin[ms].kind == GAL_L_AUTO;
