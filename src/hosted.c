@@ -56,6 +56,38 @@ gal_str gal_readfile(gal_arena *a, char const *path)
     return r;
 }
 
+int32_t gal_hostfetch(void *ctx, gal_str base, gal_str url, gal_arena *a, gal_str *out)
+{
+    char path[4096];
+    iz n = 0;
+    b32 allowabs = ctx && *(int32_t *)ctx;
+    if (url.len > 7 && gal_strieq_((gal_str){url.data, 7}, S("file://"))) { url.data += 7; url.len -= 7; }
+    for (iz i = 0; i < url.len; i++) if (url.data[i] == ':' ) return 0;   // other schemes
+    if (url.len && url.data[0] == '/') {
+        if (!allowabs) return 0;
+    } else {
+        if (base.len > 7 && gal_strieq_((gal_str){base.data, 7}, S("file://"))) { base.data += 7; base.len -= 7; }
+        iz slash = -1;
+        for (iz i = 0; i < base.len; i++) if (base.data[i] == '/') slash = i;
+        if (slash >= 0) {
+            if (slash + 1 >= (iz)sizeof(path)) return 0;
+            gal_cpy_(path, base.data, slash + 1);
+            n = slash + 1;
+        }
+    }
+    // the query and fragment are not part of a file name
+    iz ul = 0;
+    while (ul < url.len && url.data[ul] != '?' && url.data[ul] != '#') ul++;
+    if (n + ul + 1 > (iz)sizeof(path)) return 0;
+    gal_cpy_(path + n, url.data, ul);
+    n += ul;
+    path[n] = 0;
+    gal_str r = gal_readfile(a, path);
+    if (!r.data) return 0;
+    *out = r;
+    return 1;
+}
+
 // gal_hostthreads: each run makes its threads and joins them; jobs are
 // taken from a shared counter. Runs are few (a handful per document
 // stage), so thread creation is not worth a pool's complexity.

@@ -541,10 +541,12 @@ static void gal_cproduct_(gal_vp *p)
     gal_cvalue_(p);
     i32 n = 1;
     for (;;) {
+        i32 save = p->i;   // the sum needs to see the whitespace before + or -
         gal_ctok const *k = gal_vpeek_(p);
-        if (p->bad || !k) break;
+        if (p->bad || !k) { p->i = save; break; }
         if (gal_vdelim_(k, '*')) { p->i++; gal_cvalue_(p); n++; continue; }
         if (gal_vdelim_(k, '/')) { p->i++; gal_cvalue_(p); gal_cemit_(p, GAL_C_INV, 0, 1, 0); n++; continue; }
+        p->i = save;
         break;
     }
     if (n > 1) gal_cemit_(p, GAL_C_MUL, 0, n, 0);
@@ -1123,6 +1125,15 @@ static struct { char const *name; u32 rgb; } const gal_syscolors_[] = {
     {"selecteditem", 0x0060df}, {"selecteditemtext", 0xffffff}, {"mark", 0xffff00},
     {"marktext", 0x000000}, {"graytext", 0x808080}, {"accentcolor", 0x0060df},
     {"accentcolortext", 0xffffff},
+    // deprecated system colors (CSS Color 4, appendix A)
+    {"activeborder", 0x767676}, {"activecaption", 0xffffff}, {"appworkspace", 0xffffff},
+    {"background", 0xffffff}, {"buttonhighlight", 0xefefef}, {"buttonshadow", 0xefefef},
+    {"captiontext", 0x000000}, {"inactiveborder", 0x767676}, {"inactivecaption", 0xffffff},
+    {"inactivecaptiontext", 0x808080}, {"infobackground", 0xffffff}, {"infotext", 0x000000},
+    {"menu", 0xffffff}, {"menutext", 0x000000}, {"scrollbar", 0xffffff},
+    {"threeddarkshadow", 0x767676}, {"threedface", 0xc0c0c0}, {"threedhighlight", 0x767676},
+    {"threedlightshadow", 0x767676}, {"threedshadow", 0x767676}, {"window", 0xffffff},
+    {"windowframe", 0x767676}, {"windowtext", 0x000000},
 };
 
 // Parse a hue: a number (degrees) or an angle; none allowed.

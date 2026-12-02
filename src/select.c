@@ -415,6 +415,8 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
         }
         count++;
     }
+    // anything consumed (some branches above continue past count++)
+    count += i > *pi;
     *pi = i;
     return count > 0;
 }

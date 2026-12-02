@@ -1692,3 +1692,271 @@ gal_media gal_screen(float width, float height)
     m.font_size = 16;
     return m;
 }
+
+// ---- dumping computed values ----
+
+static void gal_outnum_(gal_out *o, f64 v)
+{
+    char tmp[64];
+    i32 n = 0;
+    if (v < 0) { tmp[n++] = '-'; v = -v; }
+    u64 w = (u64)(v * 1000 + 0.5);
+    u64 ip = w / 1000, fp = w % 1000;
+    if (n && !w) n = 0;
+    char rev[24];
+    i32 r = 0;
+    do { rev[r++] = (char)('0' + ip % 10); ip /= 10; } while (ip);
+    while (r) tmp[n++] = rev[--r];
+    if (fp) {
+        tmp[n++] = '.';
+        tmp[n++] = (char)('0' + fp / 100);
+        tmp[n++] = (char)('0' + fp / 10 % 10);
+        tmp[n++] = (char)('0' + fp % 10);
+        while (tmp[n-1] == '0') n--;
+    }
+    gal_out_(o, tmp, n);
+}
+
+static void gal_outlen_(gal_out *o, gal_len const *l)
+{
+    switch (l->kind) {
+    case GAL_L_AUTO: gal_outz_(o, "auto"); return;
+    case GAL_L_NONE: gal_outz_(o, "none"); return;
+    case GAL_L_NORMAL: gal_outz_(o, "normal"); return;
+    case GAL_L_MIN_CONTENT: gal_outz_(o, "min-content"); return;
+    case GAL_L_MAX_CONTENT: gal_outz_(o, "max-content"); return;
+    case GAL_L_CONTENT: gal_outz_(o, "content"); return;
+    case GAL_L_STRETCH: gal_outz_(o, "stretch"); return;
+    case GAL_L_FR: gal_outnum_(o, l->px); gal_outz_(o, "fr"); return;
+    case GAL_L_CALC: gal_outz_(o, "calc(...)"); return;
+    case GAL_L_FIT_CONTENT:
+        if (!l->hasarg) { gal_outz_(o, "fit-content"); return; }
+        gal_outz_(o, "fit-content(");
+        break;
+    }
+    if (l->haspct && l->px != 0) {
+        gal_outz_(o, "calc(");
+        gal_outnum_(o, l->pct);
+        gal_outz_(o, "% + ");
+        gal_outnum_(o, l->px);
+        gal_outz_(o, "px)");
+    } else if (l->haspct) {
+        gal_outnum_(o, l->pct);
+        gal_outz_(o, "%");
+    } else {
+        gal_outnum_(o, l->px);
+        gal_outz_(o, "px");
+    }
+    if (l->kind == GAL_L_FIT_CONTENT) gal_outz_(o, ")");
+}
+
+static void gal_outcolor_(gal_out *o, gal_color c)
+{
+    b32 a = c.a < 1;
+    gal_outz_(o, a ? "rgba(" : "rgb(");
+    f32 v[3] = {c.r, c.g, c.b};
+    for (i32 q = 0; q < 3; q++) {
+        if (q) gal_outz_(o, ", ");
+        f64 x = v[q] * 255;
+        gal_outnum_(o, (f64)(i64)(x + (x < 0 ? -0.5 : 0.5)));
+    }
+    if (a) { gal_outz_(o, ", "); gal_outnum_(o, c.a); }
+    gal_outz_(o, ")");
+}
+
+static void gal_outkw_(gal_out *o, i32 set, i32 v)
+{
+    if (v >= 0 && v < gal_kwsets_[set].n) gal_outs_(o, gal_kwsets_[set].s[v]);
+    else gal_outnum_(o, v);
+}
+
+static void gal_outtracks_(gal_doc *d, gal_out *o, gal_tracks const *T)
+{
+    if (T->subgrid) { gal_outz_(o, "subgrid"); return; }
+    if (!T->n) { gal_outz_(o, "none"); return; }
+    for (i32 q = 0; q < T->n; q++) {
+        if (q) gal_outz_(o, " ");
+        if (q == T->rep) gal_outz_(o, T->autorep == 1 ? "repeat(auto-fill, " : "repeat(auto-fit, ");
+        if (T->maxnames && T->nnames[q]) {
+            gal_outz_(o, "[");
+            for (i32 k = 0; k < T->nnames[q]; k++) {
+                if (k) gal_outz_(o, " ");
+                gal_outs_(o, gal_atom_name(d, T->names[q * T->maxnames + k]));
+            }
+            gal_outz_(o, "] ");
+        }
+        gal_track const *t = &T->t[q];
+        b32 same = t->min.kind == t->max.kind && t->min.px == t->max.px && t->min.pct == t->max.pct;
+        if (t->max.kind == GAL_L_FR && t->min.kind == GAL_L_AUTO) gal_outlen_(o, &t->max);
+        else if (same) gal_outlen_(o, &t->min);
+        else if (t->max.kind == GAL_L_FIT_CONTENT) gal_outlen_(o, &t->max);
+        else {
+            gal_outz_(o, "minmax(");
+            gal_outlen_(o, &t->min);
+            gal_outz_(o, ", ");
+            gal_outlen_(o, &t->max);
+            gal_outz_(o, ")");
+        }
+        if (q == T->rep + T->nrep - 1 && T->rep >= 0) gal_outz_(o, ")");
+    }
+}
+
+// One property's computed value as CSS text.
+static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
+{
+    gal_propdef const *pd = &gal_props_[p];
+    char const *f = (char const *)s + pd->off;
+    switch (pd->type) {
+    case GAL_PT_KW: gal_outkw_(o, pd->arg, *(u8 const *)f); break;
+    case GAL_PT_DISPLAY: {
+        i32 v = *(u8 const *)f;
+        if (v >= GAL_DISPLAY_CUSTOM && d->cx->x && v - GAL_DISPLAY_CUSTOM < d->cx->x->ndisp) gal_outs_(o, d->cx->x->disp[v - GAL_DISPLAY_CUSTOM].name);
+        else gal_outkw_(o, GAL_KS_DISPLAY, v);
+        break;
+    }
+    case GAL_PT_ALIGN: {
+        i32 v = *(u8 const *)f;
+        if (v & GAL_ALIGN_SAFE) gal_outz_(o, "safe ");
+        if (v & GAL_ALIGN_UNSAFE) gal_outz_(o, "unsafe ");
+        if (v & GAL_ALIGN_LEGACYF) gal_outz_(o, "legacy ");
+        gal_outkw_(o, GAL_KS_ALIGN, v & 0x1f);
+        break;
+    }
+    case GAL_PT_LP: gal_outlen_(o, (gal_len const *)f); break;
+    case GAL_PT_BWIDTH: case GAL_PT_SPACING: case GAL_PT_RADIUS:
+        gal_outnum_(o, *(f32 const *)f); gal_outz_(o, "px"); break;
+    case GAL_PT_COLOR: gal_outcolor_(o, *(gal_color const *)f); break;
+    case GAL_PT_NUM: gal_outnum_(o, *(f32 const *)f); break;
+    case GAL_PT_INT: gal_outnum_(o, *(i32 const *)f); break;
+    case GAL_PT_ZINDEX: if (s->z_auto) gal_outz_(o, "auto"); else gal_outnum_(o, s->z_index); break;
+    case GAL_PT_OPACITY: gal_outnum_(o, s->opacity); break;
+    case GAL_PT_ASPECT:
+        if (s->aspect_auto && s->aspect_ratio <= 0) gal_outz_(o, "auto");
+        else { if (s->aspect_auto) gal_outz_(o, "auto "); gal_outnum_(o, s->aspect_ratio); gal_outz_(o, " / 1"); }
+        break;
+    case GAL_PT_FFAMILY:
+        for (i32 q = 0; q < s->nfont_family; q++) { if (q) gal_outz_(o, ", "); gal_outs_(o, s->font_family[q]); }
+        break;
+    case GAL_PT_FSIZE: gal_outnum_(o, s->font_size); gal_outz_(o, "px"); break;
+    case GAL_PT_FWEIGHT: gal_outnum_(o, s->font_weight); break;
+    case GAL_PT_FSTYLE: gal_outkw_(o, GAL_KS_FONTSTYLE, s->font_style); break;
+    case GAL_PT_FSTRETCH: gal_outnum_(o, s->font_stretch); gal_outz_(o, "%"); break;
+    case GAL_PT_LHEIGHT:
+        if (s->line_height_isnum) gal_outnum_(o, s->line_height_num);
+        else gal_outlen_(o, &s->line_height);
+        break;
+    case GAL_PT_VALIGN:
+        if (s->vertical_align == GAL_VALIGN_LENGTH) gal_outlen_(o, &s->vertical_align_len);
+        else gal_outkw_(o, GAL_KS_VALIGN, s->vertical_align);
+        break;
+    case GAL_PT_TABSIZE: gal_outnum_(o, s->tab_size); if (!s->tab_size_isnum) gal_outz_(o, "px"); break;
+    case GAL_PT_LISTTYPE:
+        if (s->list_style_type_isstr) { gal_outz_(o, "\""); gal_outs_(o, s->list_style_type); gal_outz_(o, "\""); }
+        else gal_outs_(o, s->list_style_type);
+        break;
+    case GAL_PT_IMAGE:
+        if (!s->list_style_image.len) gal_outz_(o, "none");
+        else { gal_outz_(o, "url(\""); gal_outs_(o, s->list_style_image); gal_outz_(o, "\")"); }
+        break;
+    case GAL_PT_CONTENT:
+        if (s->content_kind == GAL_CONTENT_NORMAL) { gal_outz_(o, "normal"); break; }
+        if (s->content_kind == GAL_CONTENT_NONE) { gal_outz_(o, "none"); break; }
+        for (i32 q = 0; q < s->ncontent; q++) {
+            gal_content const *c = &s->content[q];
+            if (q) gal_outz_(o, " ");
+            switch (c->kind) {
+            case GAL_CONTENT_STRING: gal_outz_(o, "\""); gal_outs_(o, c->s); gal_outz_(o, "\""); break;
+            case GAL_CONTENT_ATTR: gal_outz_(o, "attr("); gal_outs_(o, c->s); gal_outz_(o, ")"); break;
+            case GAL_CONTENT_COUNTER: gal_outz_(o, "counter("); gal_outs_(o, c->s); gal_outz_(o, ")"); break;
+            case GAL_CONTENT_COUNTERS: gal_outz_(o, "counters("); gal_outs_(o, c->s); gal_outz_(o, ")"); break;
+            case GAL_CONTENT_OPEN_QUOTE: gal_outz_(o, "open-quote"); break;
+            case GAL_CONTENT_CLOSE_QUOTE: gal_outz_(o, "close-quote"); break;
+            case GAL_CONTENT_NO_OPEN_QUOTE: gal_outz_(o, "no-open-quote"); break;
+            case GAL_CONTENT_NO_CLOSE_QUOTE: gal_outz_(o, "no-close-quote"); break;
+            case GAL_CONTENT_URL: gal_outz_(o, "url(\""); gal_outs_(o, c->s); gal_outz_(o, "\")"); break;
+            }
+        }
+        break;
+    case GAL_PT_COUNTERS: {
+        gal_counter const *v = p == GAL_P_COUNTER_RESET ? s->counter_reset : p == GAL_P_COUNTER_INCREMENT ? s->counter_increment : s->counter_set;
+        i32 n = p == GAL_P_COUNTER_RESET ? s->ncounter_reset : p == GAL_P_COUNTER_INCREMENT ? s->ncounter_increment : s->ncounter_set;
+        if (!n) gal_outz_(o, "none");
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, " ");
+            if (v[q].reversed) gal_outz_(o, "reversed(");
+            gal_outs_(o, v[q].name);
+            if (v[q].reversed) gal_outz_(o, ")");
+            gal_outz_(o, " ");
+            gal_outnum_(o, v[q].value);
+        }
+        break;
+    }
+    case GAL_PT_QUOTES:
+        if (s->nquotes < 0) gal_outz_(o, "auto");
+        else if (!s->nquotes) gal_outz_(o, "none");
+        for (i32 q = 0; q < s->nquotes; q++) { if (q) gal_outz_(o, " "); gal_outz_(o, "\""); gal_outs_(o, s->quotes[q]); gal_outz_(o, "\""); }
+        break;
+    case GAL_PT_TRACKS: gal_outtracks_(d, o, (gal_tracks const *)f); break;
+    case GAL_PT_AREAS:
+        if (!s->ngrid_areas) { gal_outz_(o, "none"); break; }
+        for (i32 q = 0; q < s->ngrid_areas; q++) {
+            gal_area const *a = &s->grid_areas[q];
+            if (q) gal_outz_(o, ", ");
+            gal_outs_(o, gal_atom_name(d, a->name));
+            gal_outz_(o, " ");
+            gal_outnum_(o, a->row0); gal_outz_(o, "/"); gal_outnum_(o, a->col0); gal_outz_(o, "/");
+            gal_outnum_(o, a->row1); gal_outz_(o, "/"); gal_outnum_(o, a->col1);
+        }
+        break;
+    case GAL_PT_GRIDFLOW: gal_outkw_(o, GAL_KS_GRIDFLOW, s->grid_auto_flow); break;
+    case GAL_PT_GRIDLINE: {
+        gal_gridline const *g = (gal_gridline const *)f;
+        if (g->kind == GAL_GRIDLINE_AUTO) { gal_outz_(o, "auto"); break; }
+        if (g->kind == GAL_GRIDLINE_SPAN) gal_outz_(o, "span ");
+        if (g->n) gal_outnum_(o, g->n);
+        if (g->name) {
+            if (g->n) gal_outz_(o, " ");
+            if (g->name > 0) gal_outs_(o, gal_atom_name(d, g->name)); else gal_outz_(o, "?");
+        }
+        break;
+    }
+    case GAL_PT_BSPACING:
+        gal_outnum_(o, s->border_spacing[0]); gal_outz_(o, "px ");
+        gal_outnum_(o, s->border_spacing[1]); gal_outz_(o, "px");
+        break;
+    }
+}
+
+ptrdiff_t gal_dump_style(gal_doc *d, int32_t node, int32_t all, char *buf, ptrdiff_t cap)
+{
+    gal_out o = {buf, cap < 0 ? 0 : cap, 0};
+    gal_cstyle const *s = gal_style_of(d, node);
+    if (!s) return 0;
+    gal_sstate *st = d->x->style;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) {
+        gal_propdef const *pd = &gal_props_[p];
+        if (!all) {
+            // differs from the initial value? (border widths: initially
+            // zero, as border styles are none)
+            gal_cstyle init = st->init;
+            for (i32 q = 0; q < 4; q++) init.border_width[q] = 0;
+            char const *a = (char const *)s + pd->off, *b = (char const *)&init + pd->off;
+            b32 same = 1;
+            for (i32 k = 0; k < pd->size && same; k++) same = a[k] == b[k];
+            if (same) continue;
+        }
+        gal_outs_(&o, pd->name);
+        gal_outz_(&o, ": ");
+        gal_outprop_(d, &o, s, p);
+        gal_outz_(&o, ";\n");
+    }
+    if (s->customs) {
+        for (i32 q = 0; q < s->customs->n; q++) {
+            gal_outs_(&o, s->customs->names[q]);
+            gal_outz_(&o, ": ");
+            gal_outs_(&o, s->customs->values[q]);
+            gal_outz_(&o, ";\n");
+        }
+    }
+    return o.len;
+}
