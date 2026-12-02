@@ -28,6 +28,7 @@ static void usage(FILE *f)
         "       galley-browser --times URL [--size WxH]\n"
         "       galley-browser --styles URL [--size WxH]    every element's computed style\n"
         "       galley-browser --diff A.png B.png [--tol T] [--max-pct P] [--diff-out OUT.png]\n"
+        "       galley-browser --score A.png B.png [--limit PX]   (corpus likeness, %% of 16px cells)\n"
         "       galley-browser --selftest\n"
         "       galley-browser --version | --help\n"
         "Keys: Ctrl+K opens the command palette; F1 shows every key.\n");
@@ -236,6 +237,59 @@ static int diff(char const *pa, char const *pb, char const *out, int tol, double
     image_free(&a); image_free(&b);
     net_free(&fa); net_free(&fb);
     return pct <= maxpct ? 0 : 1;
+}
+
+// A rough likeness of two page shots for corpus triage: both are cut to
+// the top `lim` px and split into 16 px cells; a cell of A matches when
+// the cell of B at the same place, or one cell up or down, has a mean
+// colour within 24 per channel. Prints "score P heights HA HB" (P the
+// percentage of matching cells, over the taller of the two cut heights,
+// so missing content counts).
+static int score(char const *pa, char const *pb, int lim)
+{
+    gb_fetch fa, fb;
+    gb_image a = {0}, b = {0};
+    char *ua = url_from_input(pa), *ub = url_from_input(pb);
+    int ok = net_get(ua, &fa, 1 << 28) && image_decode(fa.body.data, fa.body.len, "image/png", &a);
+    ok = ok && net_get(ub, &fb, 1 << 28) && image_decode(fb.body.data, fb.body.len, "image/png", &b);
+    free(ua); free(ub);
+    if (!ok || !a.px || !b.px) { fprintf(stderr, "galley-browser: cannot read %s or %s\n", pa, pb); return 2; }
+    enum { C = 16 };
+    int w = (a.w < b.w ? a.w : b.w) / C;
+    int ha = (a.h < lim ? a.h : lim) / C, hb = (b.h < lim ? b.h : lim) / C;
+    int hmax = ha > hb ? ha : hb;
+    float *ma = gb_xalloc((ptrdiff_t)w * ha * 3 * 4), *mb = gb_xalloc((ptrdiff_t)w * hb * 3 * 4);
+    for (int k = 0; k < 2; k++) {
+        gb_image *im = k ? &b : &a; float *m = k ? mb : ma; int hh = k ? hb : ha;
+        for (int cy = 0; cy < hh; cy++)
+            for (int cx = 0; cx < w; cx++) {
+                float sum[3] = {0, 0, 0};
+                for (int y = cy * C; y < cy * C + C; y++)
+                    for (int x = cx * C; x < cx * C + C; x++) {
+                        uint32_t p = im->px[(ptrdiff_t)y * im->w + x];
+                        sum[0] += (float)(p >> 16 & 255); sum[1] += (float)(p >> 8 & 255); sum[2] += (float)(p & 255);
+                    }
+                for (int c = 0; c < 3; c++) m[((ptrdiff_t)cy * w + cx) * 3 + c] = sum[c] / (C * C);
+            }
+    }
+    long match = 0;
+    for (int cy = 0; cy < ha; cy++)
+        for (int cx = 0; cx < w; cx++) {
+            int hit = 0;
+            for (int dy = -1; dy <= 1 && !hit; dy++) {
+                int y = cy + dy;
+                if (y < 0 || y >= hb) continue;
+                float const *p = &ma[((ptrdiff_t)cy * w + cx) * 3], *q = &mb[((ptrdiff_t)y * w + cx) * 3];
+                hit = fabsf(p[0] - q[0]) < 24 && fabsf(p[1] - q[1]) < 24 && fabsf(p[2] - q[2]) < 24;
+            }
+            match += hit;
+        }
+    double pct = hmax && w ? 100.0 * (double)match / ((double)hmax * w) : 100;
+    printf("score %.1f heights %d %d\n", pct, a.h, b.h);
+    free(ma); free(mb);
+    image_free(&a); image_free(&b);
+    net_free(&fa); net_free(&fb);
+    return 0;
 }
 
 // Checks of the parts with no pixels: URL resolution (RFC 3986's
@@ -473,7 +527,7 @@ int main(int argc, char **argv)
     int w = 1024, h = 768, full = 0, chrome = 0, dark = 0;
     float zoom = 1, dpr = 1;
     char const *mode = 0, *a1 = 0, *a2 = 0, *url = 0, *diffout = 0;
-    int tol = 8;
+    int tol = 8, limit = 3072;
     double maxpct = 0.5;
     for (int i = 1; i < argc; i++) {
         char const *s = argv[i];
@@ -491,6 +545,8 @@ int main(int argc, char **argv)
         else if (!strcmp(s, "--times") && i + 1 < argc) { mode = "times"; a1 = argv[++i]; }
         else if (!strcmp(s, "--styles") && i + 1 < argc) { mode = "styles"; a1 = argv[++i]; }
         else if (!strcmp(s, "--diff") && i + 2 < argc) { mode = "diff"; a1 = argv[++i]; a2 = argv[++i]; }
+        else if (!strcmp(s, "--score") && i + 2 < argc) { mode = "score"; a1 = argv[++i]; a2 = argv[++i]; }
+        else if (!strcmp(s, "--limit") && i + 1 < argc) limit = atoi(argv[++i]);
         else if (!strcmp(s, "--diff-out") && i + 1 < argc) diffout = argv[++i];
         else if (!strcmp(s, "--tol") && i + 1 < argc) tol = atoi(argv[++i]);
         else if (!strcmp(s, "--max-pct") && i + 1 < argc) maxpct = atof(argv[++i]);
@@ -506,6 +562,7 @@ int main(int argc, char **argv)
     if (mode && !strcmp(mode, "times")) return dump(a1, w, h, 0);
     if (mode && !strcmp(mode, "styles")) return dump(a1, w, h, 2);
     if (mode && !strcmp(mode, "diff")) return diff(a1, a2, diffout, tol, maxpct);
+    if (mode && !strcmp(mode, "score")) return score(a1, a2, limit);
     if (mode && !strcmp(mode, "selftest")) return selftest();
     return window(url);
 }
