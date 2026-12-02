@@ -187,15 +187,19 @@ int main(void)
     }
     // a block image with max-width: 100% and auto width (natural 480x480)
     {
-        gal_host h0 = cx->host;
-        cx->host.image = img480;
-        gal_doc *d9 = gal_parse(cx, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
+        gal_host hi;
+        memset(&hi, 0, sizeof hi);
+        hi.image = img480;
+        gal_ctx *cxi = gal_new(&a, &hi);
+        gal_doc *d9 = gal_parse(cxi, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
             "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"
-            "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"));
+            "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"
+            "<video poster=a></video><img src=a width=100 height=100 style=\"width:auto;height:auto\">"
+            "<div style=\"display:inline-block\"><img src=a style=\"width:50%\"></div>"
+            "<div style=\"width:300px;aspect-ratio:3/1\"><img src=a style=\"width:100%;height:100%\"></div>"));
         gal_media m10 = gal_screen(800, 600);
         m10.dpr = 2;
         CHECK(gal_style(d9, &m10) && gal_layout(d9, &m10), "image layout");
-        cx->host = h0;
         int32_t ni = 0;
         for (int32_t q = 0; q < d9->nboxes; q++) {
             gal_box const *x = &d9->boxes[q];
@@ -203,22 +207,28 @@ int main(void)
             if (ni == 0) CHECK(x->w == 103 && x->h == 103, "max-width 100% block image");
             if (ni == 1) CHECK(x->w == 240 && x->h == 240, "a 2x candidate is half its natural size");
             if (ni == 2) CHECK(x->w == 200 && x->h == 200, "a block image inside an inline box (block-in-inline)");
+            if (ni == 3) CHECK(x->w == 480 && x->h == 480, "a video's poster sizes it");
+            if (ni == 4) CHECK(x->w == 480 && x->h == 480, "a loaded image's natural size, not its attributes");
+            if (ni == 5) CHECK(x->w == 240 && d9->boxes[x->parent].w == 480, "a percentage width: the natural width in shrink-to-fit");
+            if (ni == 6) CHECK(x->w == 300 && x->h == 100, "a percentage height against an aspect-ratio height");
             ni++;
         }
-        CHECK(ni == 3, "three images");
+        CHECK(ni == 7, "seven images");
     }
     // image source selection
     {
         gal_doc *d8 = gal_parse(cx, &a, GAL_S("<picture><source media=\"(max-width:500px)\" srcset=small.png>"
             "<source type=image/jxl srcset=a.jxl><source type=\"image/webp\" srcset=\"a.webp 1x, a2.webp 2x\"><img id=a src=a.png></picture>"
             "<img id=b srcset=\"w400.jpg 400w, w800.jpg 800w, w1600.jpg 1600w\" sizes=\"(min-width: 2000px) 10px, 50vw\">"
-            "<img id=c src=c1.png srcset=\"c2.png 2x,c3.png 3x\"><video id=d poster=p.jpg></video><img id=e>"));
+            "<img id=c src=c1.png srcset=\"c2.png 2x,c3.png 3x\"><video id=d poster=p.jpg></video><img id=e>"
+            "<img id=f loading=lazy width=200 srcset=\"w400.jpg 400w, w800.jpg 800w\" sizes=\"auto, 50vw\">"
+            "<img id=g width=200 srcset=\"w400.jpg 400w, w800.jpg 800w\" sizes=\"auto, 50vw\">"));
         gal_media m8 = gal_screen(800, 600), m9 = gal_screen(400, 600);
         m8.dpr = 2;
-        int32_t ids[5] = {0, 0, 0, 0, 0};
+        int32_t ids[7] = {0, 0, 0, 0, 0, 0, 0};
         for (int32_t n = 1; n < d8->nnodes; n++) {
             gal_str v = gal_attr_get(d8, n, GAL_A_id);
-            if (v.len == 1 && v.data[0] >= 'a' && v.data[0] <= 'e') ids[v.data[0] - 'a'] = n;
+            if (v.len == 1 && v.data[0] >= 'a' && v.data[0] <= 'g') ids[v.data[0] - 'a'] = n;
         }
         gal_str u;
         float dn;
@@ -230,6 +240,9 @@ int main(void)
         CHECK(gal_image_source(d8, ids[2], &m8, &u, &dn) && seq(u, GAL_S("c2.png")) && dn == 2, "2x at dpr 2");
         CHECK(gal_image_source(d8, ids[3], &m8, &u, &dn) && seq(u, GAL_S("p.jpg")), "video poster");
         CHECK(!gal_image_source(d8, ids[4], &m8, &u, &dn), "no source");
+        // sizes=auto: a lazy image's width (200 at dpr 2: 400w), else the next entry (50vw: 800w)
+        CHECK(gal_image_source(d8, ids[5], &m8, &u, &dn) && seq(u, GAL_S("w400.jpg")) && dn == 2, "sizes auto, lazy");
+        CHECK(gal_image_source(d8, ids[6], &m8, &u, &dn) && seq(u, GAL_S("w800.jpg")) && dn == 2, "sizes auto, not lazy");
     }
     // clip-path shapes and transforms in page px
     {
@@ -257,13 +270,14 @@ int main(void)
     }
     // url() values resolve against their sheet's URL
     {
-        gal_doc *d6 = gal_parse(cx, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));
+        gal_host hf;
+        memset(&hf, 0, sizeof hf);
+        hf.fetch = urlfetch;
+        gal_ctx *cxf = gal_new(&a, &hf);
+        gal_doc *d6 = gal_parse(cxf, &a, GAL_S("<link rel=stylesheet href=../css/s.css><p style=\"list-style-image:url(i/l.png)\">x"));
         d6->url = GAL_S("https://ex.com/a/b/page.html?q=1");
-        gal_host h0 = cx->host;
-        cx->host.fetch = urlfetch;
         gal_media m6 = gal_screen(800, 600);
         CHECK(gal_style(d6, &m6), "style with relative urls");
-        cx->host = h0;
         gal_cstyle const *s6 = 0;
         for (int32_t q = 0; q < 16 && !s6; q++) { gal_cstyle const *z = gal_style_of(d6, q); if (z && z->list_style_image.len) s6 = z; }
         CHECK(s6 && s6->nbackground_image == 1 && seq(s6->background_image[0].url, GAL_S("https://ex.com/a/img/x.png")), "sheet-relative background url");

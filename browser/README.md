@@ -67,6 +67,7 @@ None of these opens a window; they never start a video driver.
     galley-browser --times URL [--size WxH]      # Galley's timings
     galley-browser --diff A.png B.png [--tol T] [--max-pct P]
                    [--diff-out OUT.png]
+    galley-browser --score A.png B.png [--limit PX]
     galley-browser --selftest
 
 `--shot` renders a page; with `--full`, the whole page height; with
@@ -79,7 +80,25 @@ TEXT`. See `tests/ui.script`.
 `tools/chrome_shot.py` takes headless Chromium's screenshots of the same
 pages, with scripts disabled, for comparison:
 
-    browser/tools/chrome_shot.py --size 1024x768 URL OUT.png
+    browser/tools/chrome_shot.py --size 1024x768 [--js] URL OUT.png
+
+`--js` lets the page's scripts run, to tell differences that come from
+scripts apart from Galley's own.
+
+## The real-world corpus
+
+`tests/corpus/sites.txt` lists real sites of every kind (small
+businesses, WordPress and site builders, docs, news, government, shops,
+reference). `tools/corpus.py` shoots each with the browser and with
+headless Chromium (scripts off and on) and scores them with `--score`:
+the percentage of 16 px cells, over the top 4096 px, whose mean color
+matches within a cell of the same place. It also marks sites that block
+one of the browsers (bot checks, HTTP errors), which say nothing about
+Galley.
+
+    browser/tools/corpus.py [--out DIR] [--only PATTERN] [--galley-only]
+
+The results go to `.work/corpus/` (shots, logs and `scores.tsv`).
 
 ## Tests
 
@@ -134,13 +153,17 @@ Portions of this software are copyright The FreeType Project
 - Boxes with `overflow: auto` or `scroll` scroll with the wheel only (no
   keys, no dragging); hit testing inside a scrolled box is the browser's
   own (tree order), not Galley's painting-order gal_hit.
-- Opacity is applied per primitive, not as a group, so overlapping
-  children of a translucent box show through each other.
-- Text in SVG images is not drawn (nanosvg has no text). `mask-image`
-  is not shown.
-- Galley's own limits apply: no transforms, no multi-column layout, no
-  writing modes other than horizontal, no bidi reordering (see Galley's
-  STATUS.md).
+- Transforms, group opacity and clip-path paint through an offscreen
+  layer resampled bilinearly, so scaled-up content is softer than
+  Chromium's, which rasterizes again at the new scale.
+- Text in SVG images is not drawn (nanosvg has no text), nor are SVG
+  filters, masks or patterns. Inline `<svg>` is drawn by serializing it
+  for nanosvg: presentation attributes and `currentColor` work, CSS
+  rules aimed at SVG elements do not. `clip-path: url(#...)` is ignored.
+- Video, audio, canvas and iframes draw nothing (a video shows its
+  poster).
+- Galley's own limits apply: no multi-column layout, no writing modes
+  other than horizontal, no bidi reordering (see Galley's STATUS.md).
 
 ## License
 

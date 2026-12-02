@@ -1,0 +1,29 @@
+<!doctype html>
+<title>replaced/svg-canvas-iframe: natural sizes of svg, canvas, iframe, video, object</title>
+<link rel=stylesheet href=../ahem.css>
+<style>body{width:400px}div{margin:0}iframe,object,embed{border:0}</style>
+<div><svg id=s1 viewBox="0 0 24 24" width="48px"></svg></div>
+<div><svg id=s2 width="24" height="12"></svg></div>
+<div><svg id=s3></svg></div>
+<div><svg id=s4 viewBox="0 0 100 50"></svg></div>
+<div><svg id=s5 viewBox="0 0 100 50" style="display:block"></svg></div>
+<div><svg id=s6 viewBox="0 0 24 24" style="width:30px"></svg></div>
+<div><svg id=s7 width="100%" viewBox="0 0 10 5"></svg></div>
+<div><svg id=s8 height="20" viewBox="0 0 40 10"></svg></div>
+<div><svg id=s9 width="50%" height="30"></svg></div>
+<div><svg id=s10 viewBox="0,0,30,10" style="height:20px"></svg></div>
+<div style="width:100px"><svg id=s11 viewBox="0 0 300 100" style="max-width:100%"></svg></div>
+<div style="display:flex;width:300px"><svg id=s12 viewBox="0 0 24 24" width="20" height="20"></svg><svg id=s13 viewBox="0 0 10 10"></svg></div>
+<div style="display:flex;width:300px"><canvas width="20" height="20"></canvas><svg viewBox="0 0 10 10" width="100"></svg><div style="width:300px"></div></div>
+<div style="width:50px"><svg viewBox="0 0 10 10" width="100"></svg></div>
+<div style="display:inline-block"><svg viewBox="0 0 10 10"></svg></div>
+<div style="float:left"><svg viewBox="0 0 10 5"></svg></div>
+<div style="width:300px;aspect-ratio:3/1"><div style="height:50%"></div><canvas style="height:50%;width:auto"></canvas></div>
+<div style="clear:both"><canvas id=c1 width="600"></canvas></div>
+<div><canvas id=c2 height="50"></canvas></div>
+<div><canvas id=c3 width="200" height="100" style="width:100px"></canvas></div>
+<div><iframe id=f1 width="600"></iframe></div>
+<div><iframe id=f2 height="40"></iframe></div>
+<div><video id=v1 width="200"></video></div>
+<div><video id=v2></video></div>
+<div><object id=o1 width="120"></object></div>
