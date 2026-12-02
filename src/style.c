@@ -130,6 +130,7 @@ typedef struct gal_ruleset_ {
     gal_cond  *c;  i32 nc, cc;
     gal_layer *l;  i32 nl, cl;
     gal_extprop *props; i32 nprops, cprops;   // @property rules
+    gal_fontface *ff; i32 *ffcond; i32 nff, cff, cffc;   // @font-face rules and their conditions
 } gal_ruleset;
 
 // A style sheet of a document, before compiling.
@@ -686,6 +687,159 @@ static void gal_ext_atrule_(gal_comp *C, gal_ctoks const *ts, gal_cssnode const 
 // Walk a sheet's rules with an explicit stack of nested blocks.
 typedef struct { gal_cssnode *v; i32 n, i; i32 cond, layer; } gal_cframe;
 
+// Parse a unicode-range list ("U+0-7F, U+4??, u+0400-04FF") into lo, hi
+// pairs; 0 when invalid.
+static b32 gal_urange_(gal_t *t, gal_str v, uint32_t **out, i32 *nout)
+{
+    uint32_t *r = 0;
+    i32 n = 0, cap = 0;
+    iz i = 0;
+    for (;;) {
+        while (i < v.len && (v.data[i] == ' ' || v.data[i] == '\t' || v.data[i] == '\n')) i++;
+        if (i + 2 > v.len || (v.data[i] != 'U' && v.data[i] != 'u') || v.data[i + 1] != '+') return 0;
+        i += 2;
+        uint32_t lo = 0, hi = 0;
+        i32 nd = 0, nq = 0;
+        while (i < v.len && nd + nq < 6) {
+            char c = v.data[i];
+            i32 h = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+            if (h >= 0 && !nq) { lo = lo * 16 + (uint32_t)h; hi = hi * 16 + (uint32_t)h; nd++; }
+            else if (c == '?') { lo = lo * 16; hi = hi * 16 + 15; nq++; }
+            else break;
+            i++;
+        }
+        if (!nd && !nq) return 0;
+        if (!nq && i < v.len && v.data[i] == '-') {
+            i++;
+            hi = 0;
+            i32 m = 0;
+            while (i < v.len && m < 6) {
+                char c = v.data[i];
+                i32 h = c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
+                if (h < 0) break;
+                hi = hi * 16 + (uint32_t)h;
+                m++;
+                i++;
+            }
+            if (!m) return 0;
+        }
+        if (hi > 0x10ffff) hi = 0x10ffff;
+        if (lo <= hi && n < 4096) {
+            *PUSH(t, r, n, cap) = lo;
+            *PUSH(t, r, n, cap) = hi;
+        }
+        while (i < v.len && (v.data[i] == ' ' || v.data[i] == '\t' || v.data[i] == '\n')) i++;
+        if (i >= v.len) break;
+        if (v.data[i] != ',') return 0;
+        i++;
+    }
+    *out = r;
+    *nout = n / 2;
+    return 1;
+}
+
+// An @font-face rule's descriptors; 0 when it has no family or no source.
+static b32 gal_fontface_(gal_t *t, gal_ctoks const *ts, gal_cssnode const *n, gal_str base, gal_fontface *ff)
+{
+    gal_zero_(ff, (iz)sizeof(*ff));
+    ff->base = base;
+    ff->weight[0] = ff->weight[1] = 400;
+    ff->stretch[0] = ff->stretch[1] = 100;
+    gal_cpar q;
+    gal_zero_(&q, (iz)sizeof(q));
+    q.t = t;
+    q.ts = ts;
+    gal_cparse_(&q, n->blk, n->blk + n->nblk, GAL_CP_DECLS);
+    for (i32 k = 0; k < q.n; k++) {
+        gal_cssnode *dn = &q.v[k];
+        if (dn->kind != GAL_CN_DECL) continue;
+        i32 a = dn->pre, e = dn->pre + dn->npre;
+        while (a < e && ts->t[a].type == GAL_T_WS) a++;
+        while (e > a && ts->t[e-1].type == GAL_T_WS) e--;
+        if (a >= e) continue;
+        gal_ctok const *k0 = &ts->t[a];
+        if (gal_strieq_(dn->name, S("font-family"))) {
+            if (k0->type == GAL_T_STRING && a + 1 == e) ff->family = k0->s;
+            else {
+                b32 ok = 1;
+                for (i32 i = a; i < e; i++) ok &= ts->t[i].type == GAL_T_IDENT || ts->t[i].type == GAL_T_WS;
+                if (ok) ff->family = gal_tokstext_(ts, a, e);
+            }
+        } else if (gal_strieq_(dn->name, S("src"))) {
+            gal_fontsrc *v = 0;
+            i32 nv = 0, cv = 0;
+            for (i32 i = a; i < e;) {
+                gal_fontsrc fs;
+                gal_zero_(&fs, (iz)sizeof(fs));
+                b32 ok = 0;
+                gal_ctok const *k = &ts->t[i];
+                if (k->type == GAL_T_URL) { fs.url = k->s; ok = 1; i++; }
+                else if (k->type == GAL_T_FUNCTION && (gal_strieq_(k->s, S("url")) || gal_strieq_(k->s, S("local")))) {
+                    b32 loc = gal_strieq_(k->s, S("local"));
+                    i32 j = i + 1, end = k->match > i ? k->match : e;
+                    while (j < end && ts->t[j].type == GAL_T_WS) j++;
+                    if (j < end && ts->t[j].type == GAL_T_STRING) { if (loc) fs.local = ts->t[j].s; else fs.url = ts->t[j].s; ok = 1; }
+                    else if (loc && j < end) { i32 z = end; while (z > j && ts->t[z-1].type == GAL_T_WS) z--; fs.local = gal_tokstext_(ts, j, z); ok = fs.local.len > 0; }
+                    i = end + 1;
+                } else { i++; continue; }
+                // hints, up to the comma
+                while (i < e && ts->t[i].type != GAL_T_COMMA) {
+                    gal_ctok const *h = &ts->t[i];
+                    if (h->type == GAL_T_FUNCTION && gal_strieq_(h->s, S("format"))) {
+                        i32 j = i + 1, end = h->match > i ? h->match : e;
+                        while (j < end && ts->t[j].type == GAL_T_WS) j++;
+                        if (j < end) fs.format = ts->t[j].s;
+                        i = end + 1;
+                    } else if (h->type == GAL_T_FUNCTION) i = (h->match > i ? h->match : e) + 1;
+                    else i++;
+                }
+                if (i < e) i++;
+                if (ok && nv < 64) *PUSH(t, v, nv, cv) = fs;
+            }
+            ff->src = v;
+            ff->nsrc = nv;
+        } else if (gal_strieq_(dn->name, S("font-weight"))) {
+            i32 w[2] = {0, 0}, nw = 0;
+            for (i32 i = a; i < e && nw < 2; i++) {
+                gal_ctok const *k = &ts->t[i];
+                if (k->type == GAL_T_WS) continue;
+                if (k->type == GAL_T_NUMBER && k->num >= 1 && k->num <= 1000) w[nw++] = (i32)k->num;
+                else if (gal_vident_(k, "normal")) w[nw++] = 400;
+                else if (gal_vident_(k, "bold")) w[nw++] = 700;
+                else if (gal_vident_(k, "auto")) { w[0] = w[1] = 0; nw = 0; break; }
+                else { nw = -1; break; }
+            }
+            if (nw == 1) w[1] = w[0];
+            if (nw >= 0) { ff->weight[0] = w[0] < w[1] ? w[0] : w[1]; ff->weight[1] = w[0] < w[1] ? w[1] : w[0]; }
+        } else if (gal_strieq_(dn->name, S("font-style"))) {
+            if (gal_vident_(k0, "italic")) ff->style = GAL_FONTSTYLE_ITALIC;
+            else if (gal_vident_(k0, "oblique")) ff->style = GAL_FONTSTYLE_OBLIQUE;
+        } else if (gal_strieq_(dn->name, S("font-stretch"))) {
+            static char const *const kw[] = {"ultra-condensed", "extra-condensed", "condensed", "semi-condensed", "normal",
+                                             "semi-expanded", "expanded", "extra-expanded", "ultra-expanded"};
+            static f32 const pc[] = {50, 62.5f, 75, 87.5f, 100, 112.5f, 125, 150, 200};
+            f32 v[2] = {100, 100};
+            i32 nv = 0;
+            for (i32 i = a; i < e && nv < 2; i++) {
+                gal_ctok const *k = &ts->t[i];
+                if (k->type == GAL_T_WS) continue;
+                if (k->type == GAL_T_PERCENTAGE) v[nv++] = (f32)k->num;
+                else for (i32 z = 0; z < 9; z++) if (gal_vident_(k, kw[z])) { v[nv++] = pc[z]; break; }
+            }
+            if (nv == 1) v[1] = v[0];
+            if (nv) { ff->stretch[0] = v[0] < v[1] ? v[0] : v[1]; ff->stretch[1] = v[0] < v[1] ? v[1] : v[0]; }
+        } else if (gal_strieq_(dn->name, S("font-display"))) {
+            static char const *const kw[] = {"auto", "block", "swap", "fallback", "optional"};
+            for (i32 z = 0; z < 5; z++) if (gal_vident_(k0, kw[z])) ff->display = (u8)z;
+        } else if (gal_strieq_(dn->name, S("unicode-range"))) {
+            uint32_t *r;
+            i32 nr;
+            if (gal_urange_(t, gal_tokstext_(ts, a, e), &r, &nr)) { ff->range = r; ff->nrange = nr; }
+        }
+    }
+    return ff->family.len > 0 && ff->nsrc > 0;
+}
+
 static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
 {
     gal_t *t = C->t;
@@ -844,6 +998,16 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             // required descriptors (initial-value only for "*")
             if (pr.inherits < 0 || (!hasinit && !(pr.syntax.len == 1 && pr.syntax.data[0] == '*'))) continue;
             *PUSH(t, C->R->props, C->R->nprops, C->R->cprops) = pr;
+            continue;
+        } else if (gal_strieq_(name, S("font-face"))) {
+            importsok = 0;
+            if (!n->hasblock) continue;
+            gal_fontface ff;
+            if (!gal_fontface_(t, ts, n, src->url, &ff)) continue;
+            i32 nff0 = C->R->nff;
+            *PUSH(t, C->R->ff, C->R->nff, C->R->cff) = ff;
+            C->R->nff = nff0;
+            *PUSH(t, C->R->ffcond, C->R->nff, C->R->cffc) = cond;
             continue;
         } else if (gal_strieq_(name, S("container")) || gal_strieq_(name, S("scope")) ||
                    gal_strieq_(name, S("starting-style"))) {
@@ -2045,6 +2209,22 @@ static void gal_style_job_(void *arg)
                 if (!dup) *PUSH(t, st->props, st->nprops, st->cprops) = v[q];
             }
         }
+    }
+
+    // @font-face rules that apply, for the host to load before matching
+    {
+        gal_fontface *v = 0;
+        i32 nv = 0, cv = 0;
+        for (i32 s0 = 0; s0 < st->nsets; s0++) {
+            gal_ruleset *R = st->sets[s0];
+            if (!R->nff) continue;
+            u8 *memo = NEW(t, R->nc + 1, u8);
+            for (i32 q = 0; q < R->nff; q++)
+                if (gal_condeval_(t, R, R->ffcond[q], m, memo)) *PUSH(t, v, nv, cv) = R->ff[q];
+        }
+        d->fontfaces = v;
+        d->nfontfaces = nv;
+        if (cx->host.fontface) for (i32 q = 0; q < nv; q++) cx->host.fontface(cx->host.ctx, &v[q]);
     }
 
     // initial style, then levels

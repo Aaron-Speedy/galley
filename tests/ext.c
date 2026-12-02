@@ -157,6 +157,23 @@ int main(void)
         float w3 = d3->boxes[gal_box_of(d3, p)].w;
         CHECK(w1 == 784 && w2 == 100 && w3 == 784, "relayout follows the media");
     }
+    // @font-face rules: reported in order when their conditions hold
+    {
+        gal_doc *d5 = gal_parse(cx, &a, GAL_S("<style>@font-face{font-family:\"A B\";src:local(Foo),url(a.woff2) format(\"woff2\"),url('b.ttf');"
+            "font-weight:300 700;font-style:italic;unicode-range:U+0-7F,u+4??}"
+            "@media (max-width:100px){@font-face{font-family:Never;src:url(n.woff)}}"
+            "@font-face{font-family:NoSrc}@font-face{font-family:Two Words;src:url(c.woff);font-display:swap}</style><p>x"));
+        gal_media m5 = gal_screen(800, 600);
+        CHECK(gal_style(d5, &m5), "style with @font-face");
+        gal_fontface const *f = d5->fontfaces;
+        CHECK(d5->nfontfaces == 2, "two faces apply");
+        if (d5->nfontfaces == 2) {
+            CHECK(f[0].family.len == 3 && f[0].nsrc == 3 && f[0].src[0].local.len == 3 && f[0].src[1].format.len == 5 &&
+                  f[0].src[2].url.len == 5 && f[0].weight[0] == 300 && f[0].weight[1] == 700 && f[0].style == GAL_FONTSTYLE_ITALIC &&
+                  f[0].nrange == 2 && f[0].range[1] == 0x7f && f[0].range[2] == 0x400 && f[0].range[3] == 0x4ff, "first face's descriptors");
+            CHECK(f[1].family.len == 9 && f[1].display == 2 && f[1].weight[0] == 400, "second face");
+        }
+    }
     // out of memory at every stage: fixed arenas of growing sizes; each
     // run unwinds to the entry point and reports failure, or succeeds
     {

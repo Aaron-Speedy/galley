@@ -22,7 +22,8 @@ The first release. Everything below is new.
   `of S`, attribute operators and flags, form and structural states.
 - The cascade: origins, `!important`, cascade layers, `revert`, style
   attributes, presentational hints, CSS Nesting, `@media` (levels 3 and
-  4, ranges), `@supports`, `@import`, `<link>`, `@property`.
+  4, ranges), `@supports`, `@import`, `<link>`, `@property`,
+  `@font-face` (reported to the host to load).
 - Values and Units 4 (`calc()` and every math function, with type
   checking), Color 4 and 5, custom properties and `var()`.
 - About 140 longhands and 45 shorthands; computed values with the HTML

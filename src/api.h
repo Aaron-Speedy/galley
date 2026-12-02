@@ -189,6 +189,29 @@ typedef struct {
     float          stretch;   // percent, 100 normal
 } gal_fontreq;
 
+// An @font-face rule (CSS Fonts 4) for the host to load. Galley loads no
+// fonts itself: gal_style reports every face whose rule applies in the
+// media to gal_host.fontface, in cascade order, before any element is
+// styled, so that the font callback can then match its family. The same
+// faces are reported again on every gal_style call, and also kept in
+// doc->fontfaces. Strings point into the style sheet's text.
+typedef struct {
+    gal_str url;          // url(...) as written: resolve against the face's base
+    gal_str local;        // local("name"), or empty
+    gal_str format;       // format(...) hint ("woff2"), or empty
+} gal_fontsrc;
+typedef struct {
+    gal_str family;                       // the font-family descriptor
+    gal_fontsrc const *src;  int32_t nsrc;
+    gal_str base;                         // URL of the sheet it is in (empty: the document's)
+    int32_t weight[2];                    // a range; normal: 400 400 (auto: 0 0)
+    float   stretch[2];                   // percent; normal: 100 100
+    uint8_t style;                        // GAL_FONTSTYLE_NORMAL, _ITALIC, _OBLIQUE
+    uint8_t display;                      // font-display: 0 auto, 1 block, 2 swap, 3 fallback, 4 optional
+    uint8_t pad[2];
+    uint32_t const *range;   int32_t nrange;   // unicode-range as lo, hi pairs (none: every code point)
+} gal_fontface;
+
 // Vertical metrics of a font at a size, in CSS pixels.
 typedef struct {
     float ascent, descent;   // both positive
@@ -235,6 +258,9 @@ struct gal_host {
     // Font matching: a handle for the best font for the request (any
     // value the host likes; galley only passes it back). Null: 0.
     int32_t (*font)(void *ctx, gal_fontreq const *);
+    // An @font-face rule that applies (see gal_fontface). Called on the
+    // thread that called gal_style, before font is. Null: ignored.
+    void    (*fontface)(void *ctx, gal_fontface const *);
     // Metrics of a font at a size. Null: the Ahem font's (ascent 0.8em,
     // descent 0.2em, x-height 0.8em, every advance 1em).
     void    (*metrics)(void *ctx, int32_t font, float size, gal_metrics *);
@@ -756,6 +782,7 @@ struct gal_doc {
 
     // Filled by gal_style and gal_layout (see below).
     struct gal_cstyle *styles;   // per element, by elem index
+    gal_fontface const *fontfaces; int32_t nfontfaces;   // @font-face rules that apply
     struct gal_box    *boxes;  int32_t nboxes;
     struct gal_line   *lines;  int32_t nlines;
     struct gal_run    *runs;   int32_t nruns;

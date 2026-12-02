@@ -56,6 +56,11 @@ Every callback is optional; `ctx` in `gal_host` is passed to each.
   generic families), weight, style and stretch, to a handle of the
   host's choosing. Called from style workers, once per element whose
   font differs from its parent's.
+- `fontface(ctx, &face)`: an `@font-face` rule whose conditions hold,
+  reported by `gal_style` before any element is styled (and kept in
+  `doc->fontfaces`). Load the font (fetch `src` against `base`) and make
+  `font` match its family, weight, style and stretch. Faces are reported
+  again on each `gal_style`; keep a set. On the calling thread.
 - `breaks(ctx, text, lang, out)`: line break opportunities, one class
   per byte (`GAL_BRK_`). Plug UAX #14 or a hyphenator in here. The
   default allows breaks after spaces, after hyphens between letters,
