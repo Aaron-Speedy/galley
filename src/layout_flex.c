@@ -179,6 +179,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 rw, rh;
                     gal_replacedsizes_(L, f->box, cw, ch, &rw, &rh);
                     content = rw;
+                    // an <svg> has no content-based minimum in Chromium
+                    if (L->d->nodes[y->node].ns == GAL_NS_SVG) content = 0;
                 }
             } else {
                 content = f->base;

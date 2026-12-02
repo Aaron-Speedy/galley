@@ -252,6 +252,12 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->z_auto = 1;
     s->aspect_auto = 1;
     s->opacity = 1;
+    s->fill.kind = GAL_PAINT_COLOR;
+    s->fill.color.a = 1;
+    s->fill_opacity = s->stroke_opacity = 1;
+    s->stroke_miterlimit = 4;
+    s->stroke_width.kind = GAL_L_LEN;
+    s->stroke_width.px = 1;
     static gal_str const serif = {"serif", 5};
     s->font_family = &serif;
     s->nfont_family = 1;
@@ -626,7 +632,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
     case GAL_PT_ALIGN:
         *(u8 *)f = (u8)v->kw;
         break;
-    case GAL_PT_LP:
+    case GAL_PT_LP: case GAL_PT_SVGLEN:
         *(gal_len *)f = gal_cclen_(c, v);
         break;
     case GAL_PT_BWIDTH:
@@ -645,7 +651,28 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         if (v->kind == GAL_V_KW) { s->z_auto = 1; s->z_index = 0; }
         else { s->z_auto = 0; s->z_index = (i32)v->num; }
         break;
-    case GAL_PT_OPACITY: s->opacity = gal_clampf_(v->num, 0, 1); break;
+    case GAL_PT_OPACITY: *(f32 *)f = gal_clampf_(v->num, 0, 1); break;
+    case GAL_PT_PAINT: {
+        gal_spaint const *sp = (gal_spaint const *)v->p;
+        gal_paint *o = (gal_paint *)f;
+        gal_zero_(o, (iz)sizeof(*o));
+        o->kind = sp->kind;
+        o->fallback = sp->fallback;
+        o->url = sp->url;
+        if (sp->kind == GAL_PAINT_COLOR || (sp->kind == GAL_PAINT_URL && sp->fallback == GAL_PAINT_COLOR))
+            o->color = gal_colorresolve_(&sp->color, s->color, c->dark);
+        break;
+    }
+    case GAL_PT_DASH: {
+        if (v->kind == GAL_V_KW) { s->stroke_dasharray = 0; s->nstroke_dasharray = 0; break; }
+        gal_sval const *sv = (gal_sval const *)v->p;
+        i32 n = (i32)v->num;
+        gal_len *o = NEW(c->t, n, gal_len);
+        for (i32 q = 0; q < n; q++) o[q] = gal_cclen_(c, &sv[q]);
+        s->stroke_dasharray = o;
+        s->nstroke_dasharray = n;
+        break;
+    }
     case GAL_PT_ASPECT: s->aspect_ratio = v->num; s->aspect_auto = (u8)(v->kw || v->num <= 0); break;
     case GAL_PT_FFAMILY:
         s->font_family = (gal_str const *)v->p;
@@ -825,6 +852,7 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CONTAIN: s->contain = (u8)v->num; break;
     case GAL_PT_FILTER: {
         gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
         i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;

@@ -1,0 +1,9 @@
+<!doctype html>
+<title>block/contain: size, layout and paint containment</title>
+<link rel=stylesheet href=../ahem.css>
+<div style="contain:strict;padding:2px"><p>X</p></div>
+<div style="contain:layout;width:100px;height:50px;margin-left:30px"><i style="position:absolute;top:5px;left:5px;width:10px;height:10px;display:block"></i></div>
+<div style="contain:paint;width:100px;height:20px;margin:0 0 0 20px"><i style="position:fixed;bottom:5px;right:5px;width:10px;height:10px;display:block"></i></div>
+<div style="float:left;contain:inline-size;padding:1px">XXX</div>
+<div style="display:inline-block;contain:size;padding:3px">XX</div>
+<div style="contain:content"><p style="margin:10px 0">X</p></div>
