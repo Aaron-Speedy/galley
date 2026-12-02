@@ -16408,7 +16408,7 @@ static char const *const gal_uacss_[] = {
     "tfoot { display: table-footer-group; vertical-align: middle; border-color: inherit }\n"
     "tr { display: table-row; vertical-align: inherit; border-color: inherit }\n"
     "td, th { display: table-cell; vertical-align: inherit; padding: 1px }\n"
-    "th { font-weight: bold; text-align: -webkit-center }\n"
+    "th { font-weight: bold; text-align: center }\n"   // Blink: -internal-center, which leaves blocks alone
     "h1 { font-size: 2em; margin-top: 0.67em; margin-bottom: 0.67em; font-weight: bold }\n"
     "h2 { font-size: 1.5em; margin-top: 0.83em; margin-bottom: 0.83em; font-weight: bold }\n"
     "h3 { font-size: 1.17em; margin-top: 1em; margin-bottom: 1em; font-weight: bold }\n"
@@ -16430,6 +16430,7 @@ static char const *const gal_uacss_[] = {
     // quirks mode (Chromium's quirks.css): tables do not inherit text styles
     "table:-internal-quirks { white-space: normal; line-height: normal; font-weight: normal;"
     " font-size: medium; font-style: normal; text-align: start }\n"
+    "form:-internal-quirks { margin-bottom: 1em }\n"
     "u, ins { text-decoration: underline } s, strike, del { text-decoration: line-through }\n"
     "abbr[title], acronym[title] { text-decoration: underline dotted }\n"
     "ruby { display: ruby } rt { display: ruby-text }\n"
@@ -18547,7 +18548,8 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
 {
     gal_node const *n = &d->nodes[node];
     gal_buf b = {0, 0, 0};
-    if (n->ns != GAL_NS_HTML || !n->nattr) { gal_str none = {0, 0}; return none; }
+    // cells take their table's cellpadding and border even without attributes
+    if (n->ns != GAL_NS_HTML || (!n->nattr && n->name != GAL_A_td && n->name != GAL_A_th)) { gal_str none = {0, 0}; return none; }
     gal_atom a = n->name;
     gal_str v;
     // sizes of embedded content
@@ -18615,7 +18617,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
         if (gal_attr_get(d, node, GAL_A_nowrap).data) gal_bputs_(t, &b, S("white-space:nowrap;"));
     }
     if (a == GAL_A_td || a == GAL_A_th || a == GAL_A_tr || a == GAL_A_tbody || a == GAL_A_thead || a == GAL_A_tfoot) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 0);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, 1);   // aligns nested tables too
         if ((v = gal_attr_get(d, node, GAL_A_valign)).data) {
             v = gal_trim_(v);
             if (gal_strieq_(v, S("top")) || gal_strieq_(v, S("middle")) || gal_strieq_(v, S("bottom")) || gal_strieq_(v, S("baseline"))) {
@@ -18653,7 +18655,7 @@ static gal_str gal_hints_(gal_t *t, gal_doc *d, i32 node)
     }
     if (a == GAL_A_div || a == GAL_A_p || a == GAL_A_h1 || a == GAL_A_h2 || a == GAL_A_h3 || a == GAL_A_h4 ||
         a == GAL_A_h5 || a == GAL_A_h6 || a == GAL_A_caption || a == GAL_A_legend) {
-        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div);
+        if ((v = gal_attr_get(d, node, GAL_A_align)).data) gal_hintalign_(t, &b, v, a == GAL_A_div || a == GAL_A_caption);
     }
     if (a == GAL_A_font) {
         if ((v = gal_attr_get(d, node, GAL_A_color)).data) gal_hintcolor_(t, &b, "color", v);
@@ -21849,15 +21851,69 @@ static f32 gal_estcontentw_(gal_box *x, f32 cbw)
 
 static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw);
 
+// Quirks mode: the body and table cells drop the user agent's default
+// margins (Blink's "quirky" margins: p, lists, headings, form...) that
+// reach their top, and cells those that reach their bottom. A margin
+// counts as the default when it has the UA's value.
+static b32 gal_quirkycont_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    if (L->d->mode != GAL_QUIRKS || (x->flags & GAL_BF_ANON) || x->node <= 0) return 0;
+    return x->style->display == GAL_DISPLAY_TABLE_CELL || L->d->nodes[x->node].name == GAL_A_body;
+}
+
+static b32 gal_quirkymargin_(gal_L *L, i32 b, i32 side)
+{
+    gal_box *x = &L->B[b];
+    if (L->d->mode != GAL_QUIRKS || (x->flags & GAL_BF_ANON) || x->node <= 0) return 0;
+    gal_node const *n = &L->d->nodes[x->node];
+    if (n->ns != GAL_NS_HTML) return 0;
+    f32 k;
+    switch (n->name) {
+    case GAL_A_p: case GAL_A_ul: case GAL_A_ol: case GAL_A_dl: case GAL_A_dir: case GAL_A_menu:
+    case GAL_A_blockquote: case GAL_A_pre: case GAL_A_listing: case GAL_A_xmp: case GAL_A_plaintext:
+    case GAL_A_h3: k = 1; break;
+    case GAL_A_h1: k = 0.67f; break;
+    case GAL_A_h2: k = 0.83f; break;
+    case GAL_A_h4: k = 1.33f; break;
+    case GAL_A_h5: k = 1.67f; break;
+    case GAL_A_h6: k = 2.33f; break;
+    case GAL_A_form: if (side != 2) return 0; k = 1; break;
+    default: return 0;
+    }
+    gal_len const *m = &x->style->margin[side];
+    f32 want = k * x->style->font_size;
+    return m->kind == GAL_L_LEN && !m->haspct && m->px > 0 && m->px > want - 0.05f && m->px < want + 0.05f;
+}
+
+// The bottom margins of in-flow block b and its last children that
+// collapse together, without the quirky ones (for a quirky cell's end).
+static gal_strut gal_quirkbotstrut_(gal_L *L, i32 b, i32 depth)
+{
+    gal_box *x = &L->B[b];
+    gal_strut s = {0, 0};
+    if (!gal_quirkymargin_(L, b, 2)) gal_sadd_(&s, x->margin[2]);
+    if (depth > 64 || gal_isbfc_(L, b) || x->border[2] || x->padding[2] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK ||
+        x->style->height.kind != GAL_L_AUTO) return s;
+    for (i32 c = x->last; c >= 0; c = L->B[c].prev) {
+        gal_box *y = &L->B[c];
+        if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
+        gal_sjoin_(&s, gal_quirkbotstrut_(L, c, depth + 1));
+        break;
+    }
+    return s;
+}
+
 // Margins collapsing at the top of in-flow block b (its own and, through
 // it, its first children's), and whether it is empty (margins collapse
-// through it).
-static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
+// through it). quirk: b is at the top of a quirky container.
+static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 quirk)
 {
     gal_box *x = &L->B[b];
     gal_edges_(x, cbw);
     gal_strut s = {0, 0};
-    gal_sadd_(&s, x->margin[0]);
+    if (!(quirk && gal_quirkymargin_(L, b, 0))) gal_sadd_(&s, x->margin[0]);
+    quirk = quirk || gal_quirkycont_(L, b);
     if (depth > 64 || gal_isbfc_(L, b) || x->border[0] || x->padding[0] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK) return s;
     f32 inner = gal_estcontentw_(x, cbw);
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
@@ -21869,7 +21925,7 @@ static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
             for (i32 q = y->prev; q >= 0 && !fl; q = L->B[q].prev) fl = (L->B[q].flags & GAL_BF_FLOAT) != 0;
             if (fl) break;
         }
-        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1));
+        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1, quirk));
         if (y->style->clear != GAL_CLEAR_NONE) break;
         if (!gal_isempty_(L, c, inner)) break;
         // an empty child: its bottom margin joins too, then the next child
@@ -21959,8 +22015,16 @@ static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
     if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
     else if (ml) x->margin[3] = rest;
     else if (mr) x->margin[1] = rest;
-    else if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
-    else x->margin[1] = avail - w - x->margin[3];
+    else {
+        // a parent's legacy -webkit-center/-webkit-right (<center>,
+        // align=center) moves blocks with fixed margins (Blink does this)
+        i32 pta = x->parent >= 0 ? L->B[x->parent].style->text_align : -1;
+        if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_CENTER) x->margin[3] += rest / 2;
+        else if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_RIGHT && s->direction != GAL_DIRECTION_RTL) x->margin[3] += rest;
+        else if (rest > 0 && pta == GAL_TEXTALIGN_WEBKIT_LEFT && s->direction == GAL_DIRECTION_RTL) x->margin[1] += rest;
+        if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+        else x->margin[1] = avail - w - x->margin[3];
+    }
     x->w = w;
     L->X[b].wset = 1;
 }
@@ -22259,7 +22323,7 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
             continue;
         }
         // an in-flow block-level child
-        gal_strut ts = gal_topstrut_(L, ch, cw, 0);
+        gal_strut ts = gal_topstrut_(L, ch, cw, 0, !seen && gal_quirkycont_(L, b));
         gal_strut s = pend;
         if (!(collapsetop && !seen)) gal_sjoin_(&s, ts);
         f32 yy = cursor + gal_sres_(s);
@@ -22356,6 +22420,14 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     b32 minh = mnh->kind == GAL_L_LEN && (mnh->px != 0 || (mnh->haspct && mnh->pct != 0));
     b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset && !minh;
     *collapsebottom = cb;
+    if (seen && !cb && x->style->display == GAL_DISPLAY_TABLE_CELL && gal_quirkycont_(L, b)) {
+        for (i32 q = x->last; q >= 0; q = L->B[q].prev) {
+            gal_box *y = &L->B[q];
+            if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
+            if (y->y + y->h == cursor) pend = gal_quirkbotstrut_(L, q, 0);
+            break;
+        }
+    }
     f32 end;
     if (cb && seen) {
         end = cursor;
@@ -25252,10 +25324,16 @@ static f32 gal_contentextent_(gal_L *L, i32 b)
     for (i32 l = x->line; l < x->line + x->nlines && l < L->nln; l++) {
         if (L->ln[l].box == b && L->ln[l].y + L->ln[l].h > bot) bot = L->ln[l].y + L->ln[l].h;
     }
+    // quirks mode: a cell drops the default margins reaching its bottom
+    i32 lastflow = -1;
+    if (gal_quirkycont_(L, b))
+        for (i32 c = x->last; c >= 0 && lastflow < 0; c = L->B[c].prev)
+            if (L->B[c].kind == GAL_BOX_BLOCK && !gal_isoof_(&L->B[c])) lastflow = c;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->kind == GAL_BOX_INLINE || y->kind == GAL_BOX_TEXT || y->kind == GAL_BOX_BR || (y->flags & (GAL_BF_ABS | GAL_BF_INLINE)) || y->kind == GAL_BOX_MARKER) continue;
-        if (y->y + y->h + y->margin[2] > bot) bot = y->y + y->h + y->margin[2];
+        f32 mb = c == lastflow ? gal_sres_(gal_quirkbotstrut_(L, c, 0)) : y->margin[2];
+        if (y->y + y->h + mb > bot) bot = y->y + y->h + mb;
     }
     return bot + x->padding[2] + x->border[2];
 }

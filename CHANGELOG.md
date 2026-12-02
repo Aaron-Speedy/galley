@@ -60,6 +60,11 @@ The first release. Everything below is new.
 - Form controls sized as Chromium sizes them (text fields from the
   font's average character width, buttons and selects from their text),
   with their text baselines.
+- Legacy table pages: `<center>` and `align=center|right` on divs and
+  table parts move nested tables and blocks (`-webkit-center`), cells
+  without attributes take their table's `cellpadding`, and in quirks
+  mode the body and cells drop default margins at their edges (lists
+  and paragraphs in cells) and forms get a bottom margin.
 - Output as flat arrays of boxes, line boxes, inline fragments and text
   runs; `gal_box_of`, `gal_hit`, `gal_dump_layout`.
 
