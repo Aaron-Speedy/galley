@@ -823,6 +823,7 @@ static void paint_bg_layers(P *P_, int32_t b, gal_cstyle const *s, float const b
         float tw = iw, th = ih;
         if (bs && bs->kind == GAL_BGSIZE_COVER && img) { float k = maxf(OW / iw, OH / ih); tw = iw * k; th = ih * k; }
         else if (bs && bs->kind == GAL_BGSIZE_CONTAIN && img) { float k = minf(OW / iw, OH / ih); tw = iw * k; th = ih * k; }
+        else if (bs && (bs->kind == GAL_BGSIZE_COVER || bs->kind == GAL_BGSIZE_CONTAIN)) { tw = OW; th = OH; }   // no intrinsic size
         else if (bs) {
             int wa = bs->w.kind == GAL_L_AUTO, ha = bs->h.kind == GAL_L_AUTO;
             float w = wa ? 0 : gal_len_resolve(&bs->w, OW, OW), h = ha ? 0 : gal_len_resolve(&bs->h, OH, OH);
@@ -1340,6 +1341,8 @@ static int makes_context(P *P_, gal_box const *x)
     if (!is_element_box(x)) return 0;
     gal_cstyle const *s = x->style;
     if (s->position != GAL_POSITION_STATIC) return 1;
+    if (s->nfilter || s->nbackdrop_filter || s->mix_blend_mode != GAL_BLEND_NORMAL ||
+        s->isolation == GAL_ISOLATION_ISOLATE) return 1;
     if (s->opacity < 1) return 1;
     if (s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] != 0 || s->scale[3] != 0) return 1;
     if (s->clip_path) return 1;
@@ -1361,6 +1364,8 @@ static int real_context(P *P_, gal_box const *x)
     gal_cstyle const *s = x->style;
     if (s->position == GAL_POSITION_FIXED || s->position == GAL_POSITION_STICKY) return 1;
     if (!s->z_auto && s->position != GAL_POSITION_STATIC) return 1;
+    if (s->nfilter || s->nbackdrop_filter || s->mix_blend_mode != GAL_BLEND_NORMAL ||
+        s->isolation == GAL_ISOLATION_ISOLATE) return 1;
     if (s->opacity < 1 || s->clip_path) return 1;
     if (s->ntransform || s->translate[0].kind != GAL_L_NONE || s->rotate[4] != 0 || s->scale[3] != 0) return 1;
     if (s->nmask_image > 1 || (s->nmask_image == 1 && s->mask_image[0].kind != GAL_IMAGE_NONE)) return 1;
@@ -1489,6 +1494,265 @@ static void paint_context_masked(P *P_, int32_t b, float op, int depth);
 // A transformed stacking context: paint it untransformed into a layer
 // (twice, over black and over white, which gives color and alpha with an
 // opaque rasterizer), then draw the layer through the matrix, bilinear.
+
+// ---- filters and blend modes (Filter Effects 1, Compositing 1) ----
+// Buffers are premultiplied RGBA floats, 0..255 for color, 0..1 alpha.
+
+static int filters_usable(gal_filterfn const *f, int n)
+{
+    for (int i = 0; i < n; i++) if (f[i].kind != GAL_FILTER_URL) return 1;
+    return 0;
+}
+
+static float filters_margin(gal_filterfn const *f, int n)
+{
+    float m = 0;
+    for (int i = 0; i < n; i++) {
+        if (f[i].kind == GAL_FILTER_BLUR) m += 3 * f[i].v;
+        if (f[i].kind == GAL_FILTER_DROP_SHADOW) m += 3 * f[i].shadow.blur + fabsf(f[i].shadow.x) + fabsf(f[i].shadow.y);
+    }
+    return m;
+}
+
+// one box blur pass of radius r along rows (dx 1) or columns, channel-wise
+static void box_pass(float *F, float *tmp, int w, int h, int r, int horiz, int clampedge)
+{
+    int n = horiz ? w : h, lines = horiz ? h : w;
+    ptrdiff_t step = horiz ? 4 : (ptrdiff_t)w * 4;
+    float inv = 1.0f / (float)(2 * r + 1);
+    for (int l = 0; l < lines; l++) {
+        float *base = F + (horiz ? (ptrdiff_t)l * w * 4 : (ptrdiff_t)l * 4);
+        for (int i = 0; i < n; i++) memcpy(tmp + 4 * i, base + i * step, 16);
+        for (int ch = 0; ch < 4; ch++) {
+            float acc = 0;
+            for (int k = -r; k <= r; k++) {
+                int q = k < 0 ? (clampedge ? 0 : -1) : k >= n ? (clampedge ? n - 1 : -1) : k;
+                if (q >= 0) acc += tmp[4 * q + ch];
+            }
+            for (int i = 0; i < n; i++) {
+                base[i * step + ch] = acc * inv;
+                int out = i - r, in = i + r + 1;
+                if (out < 0) { if (clampedge) acc -= tmp[ch]; }
+                else acc -= tmp[4 * out + ch];
+                if (in >= n) { if (clampedge) acc += tmp[4 * (n - 1) + ch]; }
+                else acc += tmp[4 * in + ch];
+            }
+        }
+    }
+}
+
+// a Gaussian of deviation sigma (px), as three box blurs
+static void blur_buf(float *F, int w, int h, float sigma, int clampedge)
+{
+    if (sigma < 0.3f || w <= 0 || h <= 0) return;
+    float *tmp = malloc((size_t)(w > h ? w : h) * 16);
+    if (!tmp) return;
+    float wi = sqrtf(12 * sigma * sigma / 3 + 1);
+    int wl = (int)floorf(wi);
+    if (!(wl & 1)) wl--;
+    int wu = wl + 2;
+    int mi = (int)roundf((12 * sigma * sigma - 3.0f * wl * wl - 12.0f * wl - 9) / (-4.0f * wl - 4));
+    for (int k = 0; k < 3; k++) {
+        int r = ((k < mi ? wl : wu) - 1) / 2;
+        if (r < 1) continue;
+        box_pass(F, tmp, w, h, r, 1, clampedge);
+        box_pass(F, tmp, w, h, r, 0, clampedge);
+    }
+    free(tmp);
+}
+
+static void color_matrix(float *F, ptrdiff_t n, float const m[9])
+{
+    for (ptrdiff_t i = 0; i < n; i++) {
+        float *p = F + 4 * i, r = p[0], g = p[1], b = p[2];
+        p[0] = m[0] * r + m[1] * g + m[2] * b;
+        p[1] = m[3] * r + m[4] * g + m[5] * b;
+        p[2] = m[6] * r + m[7] * g + m[8] * b;
+        float a = p[3] * 255;
+        for (int c = 0; c < 3; c++) p[c] = clampf(p[c], 0, a);
+    }
+}
+
+// apply a filter list to F (w x h), lengths scaled by sc
+static void filters_apply(float *F, int w, int h, gal_filterfn const *f, int nf, float sc, int clampedge)
+{
+    ptrdiff_t n = (ptrdiff_t)w * h;
+    for (int i = 0; i < nf; i++) {
+        float v = f[i].v;
+        switch (f[i].kind) {
+        case GAL_FILTER_BLUR: blur_buf(F, w, h, v * sc, clampedge); break;
+        case GAL_FILTER_OPACITY: for (ptrdiff_t k = 0; k < 4 * n; k++) F[k] *= v; break;
+        case GAL_FILTER_BRIGHTNESS: case GAL_FILTER_CONTRAST: case GAL_FILTER_INVERT:
+            for (ptrdiff_t k = 0; k < n; k++) {
+                float *p = F + 4 * k, a = p[3] * 255;
+                if (a <= 0) continue;
+                for (int c = 0; c < 3; c++) {
+                    float u = p[c] / a;   // unpremultiplied, 0..1
+                    if (f[i].kind == GAL_FILTER_BRIGHTNESS) u *= v;
+                    else if (f[i].kind == GAL_FILTER_CONTRAST) u = (u - .5f) * v + .5f;
+                    else u = v * (1 - u) + (1 - v) * u;
+                    p[c] = clampf(u, 0, 1) * a;
+                }
+            }
+            break;
+        case GAL_FILTER_GRAYSCALE: {
+            float a = 1 - v, m[9] = {.2126f + .7874f * a, .7152f - .7152f * a, .0722f - .0722f * a,
+                                     .2126f - .2126f * a, .7152f + .2848f * a, .0722f - .0722f * a,
+                                     .2126f - .2126f * a, .7152f - .7152f * a, .0722f + .9278f * a};
+            color_matrix(F, n, m);
+            break;
+        }
+        case GAL_FILTER_SEPIA: {
+            float a = 1 - v, m[9] = {.393f + .607f * a, .769f - .769f * a, .189f - .189f * a,
+                                     .349f - .349f * a, .686f + .314f * a, .168f - .168f * a,
+                                     .272f - .272f * a, .534f - .534f * a, .131f + .869f * a};
+            color_matrix(F, n, m);
+            break;
+        }
+        case GAL_FILTER_SATURATE: {
+            float m[9] = {.213f + .787f * v, .715f - .715f * v, .072f - .072f * v,
+                          .213f - .213f * v, .715f + .285f * v, .072f - .072f * v,
+                          .213f - .213f * v, .715f - .715f * v, .072f + .928f * v};
+            color_matrix(F, n, m);
+            break;
+        }
+        case GAL_FILTER_HUE_ROTATE: {
+            float r = v * 3.14159265f / 180, cs = cosf(r), sn = sinf(r);
+            float m[9] = {.213f + cs * .787f - sn * .213f, .715f - cs * .715f - sn * .715f, .072f - cs * .072f + sn * .928f,
+                          .213f - cs * .213f + sn * .143f, .715f + cs * .285f + sn * .140f, .072f - cs * .072f - sn * .283f,
+                          .213f - cs * .213f - sn * .787f, .715f - cs * .715f + sn * .715f, .072f + cs * .928f + sn * .072f};
+            color_matrix(F, n, m);
+            break;
+        }
+        case GAL_FILTER_DROP_SHADOW: {
+            gal_shadow const *sh = &f[i].shadow;
+            float *S = malloc((size_t)n * 16);
+            if (!S) break;
+            int dx = (int)roundf(sh->x * sc), dy = (int)roundf(sh->y * sc);
+            float ca = clampf(sh->color.a, 0, 1);
+            float cr = clampf(sh->color.r, 0, 1) * 255, cg = clampf(sh->color.g, 0, 1) * 255, cbl = clampf(sh->color.b, 0, 1) * 255;
+            for (int y = 0; y < h; y++)
+                for (int x = 0; x < w; x++) {
+                    int sx = x - dx, sy = y - dy;
+                    float a = sx >= 0 && sy >= 0 && sx < w && sy < h ? F[4 * ((ptrdiff_t)sy * w + sx) + 3] * ca : 0;
+                    float *q = S + 4 * ((ptrdiff_t)y * w + x);
+                    q[0] = cr * a; q[1] = cg * a; q[2] = cbl * a; q[3] = a;
+                }
+            blur_buf(S, w, h, sh->blur * sc / 2, 0);
+            for (ptrdiff_t k = 0; k < n; k++) {
+                float *p = F + 4 * k, *q = S + 4 * k, ia = 1 - p[3];
+                for (int c = 0; c < 4; c++) p[c] += q[c] * ia;
+            }
+            free(S);
+            break;
+        }
+        default: break;
+        }
+    }
+}
+
+static float lum_(float const c[3]) { return .3f * c[0] + .59f * c[1] + .11f * c[2]; }
+static void clipcolor_(float c[3])
+{
+    float l = lum_(c), n = minf(c[0], minf(c[1], c[2])), x = maxf(c[0], maxf(c[1], c[2]));
+    for (int i = 0; i < 3; i++) {
+        if (n < 0) c[i] = l + (c[i] - l) * l / (l - n);
+        if (x > 1) c[i] = l + (c[i] - l) * (1 - l) / (x - l);
+    }
+}
+static void setlum_(float c[3], float l) { float d = l - lum_(c); for (int i = 0; i < 3; i++) c[i] += d; clipcolor_(c); }
+static float sat_(float const c[3]) { return maxf(c[0], maxf(c[1], c[2])) - minf(c[0], minf(c[1], c[2])); }
+static void setsat_(float c[3], float s)
+{
+    int mx = 0, mn = 0;
+    for (int i = 1; i < 3; i++) { if (c[i] > c[mx]) mx = i; if (c[i] < c[mn]) mn = i; }
+    if (mx == mn) { c[0] = c[1] = c[2] = 0; return; }
+    int md = 3 - mx - mn;
+    c[md] = (c[md] - c[mn]) * s / (c[mx] - c[mn]);
+    c[mx] = s;
+    c[mn] = 0;
+}
+
+// B(cb, cs) for one channel, 0..1
+static float blend1_(int mode, float b, float s)
+{
+    switch (mode) {
+    case GAL_BLEND_MULTIPLY: return b * s;
+    case GAL_BLEND_SCREEN: return b + s - b * s;
+    case GAL_BLEND_OVERLAY: return blend1_(GAL_BLEND_HARD_LIGHT, s, b);
+    case GAL_BLEND_DARKEN: return minf(b, s);
+    case GAL_BLEND_LIGHTEN: return maxf(b, s);
+    case GAL_BLEND_COLOR_DODGE: return b <= 0 ? 0 : s >= 1 ? 1 : minf(1, b / (1 - s));
+    case GAL_BLEND_COLOR_BURN: return b >= 1 ? 1 : s <= 0 ? 0 : 1 - minf(1, (1 - b) / s);
+    case GAL_BLEND_HARD_LIGHT: return s <= .5f ? b * 2 * s : blend1_(GAL_BLEND_SCREEN, b, 2 * s - 1);
+    case GAL_BLEND_SOFT_LIGHT: {
+        if (s <= .5f) return b - (1 - 2 * s) * b * (1 - b);
+        float d = b <= .25f ? ((16 * b - 12) * b + 4) * b : sqrtf(b);
+        return b + (2 * s - 1) * (d - b);
+    }
+    case GAL_BLEND_DIFFERENCE: return fabsf(b - s);
+    case GAL_BLEND_EXCLUSION: return b + s - 2 * b * s;
+    case GAL_BLEND_PLUS_LIGHTER: return minf(1, b + s);
+    default: return s;
+    }
+}
+
+// the blended color of source cs over opaque backdrop cb (both 0..1)
+static void blend_px(int mode, float const cb[3], float const cs[3], float out[3])
+{
+    float t[3];
+    switch (mode) {
+    case GAL_BLEND_HUE: memcpy(t, cs, sizeof t); setsat_(t, sat_(cb)); setlum_(t, lum_(cb)); break;
+    case GAL_BLEND_SATURATION: memcpy(t, cb, sizeof t); setsat_(t, sat_(cs)); setlum_(t, lum_(cb)); break;
+    case GAL_BLEND_COLOR: memcpy(t, cs, sizeof t); setlum_(t, lum_(cb)); break;
+    case GAL_BLEND_LUMINOSITY: memcpy(t, cb, sizeof t); setlum_(t, lum_(cs)); break;
+    default: for (int i = 0; i < 3; i++) t[i] = blend1_(mode, cb[i], cs[i]);
+    }
+    memcpy(out, t, sizeof t);
+}
+
+// backdrop-filter: filter what is already painted under the border box
+static void paint_backdrop(P *P_, int32_t b)
+{
+    gal_box const *x = &P_->d->boxes[b];
+    gal_cstyle const *s = x->style;
+    gb_canvas *c = P_->c;
+    float bb[4], sc = P_->scale;
+    box_rect(P_, b, x->x, x->y, x->w, x->h, bb);
+    float m = filters_margin(s->backdrop_filter, s->nbackdrop_filter) * sc;
+    int x0 = (int)floorf(maxf(bb[0] - m, (float)c->cx0)), y0 = (int)floorf(maxf(bb[1] - m, (float)c->cy0));
+    int x1 = (int)ceilf(minf(bb[2] + m, (float)c->cx1)), y1 = (int)ceilf(minf(bb[3] + m, (float)c->cy1));
+    if (x1 <= x0 || y1 <= y0 || (ptrdiff_t)(x1 - x0) * (y1 - y0) > 16 << 20) return;
+    int w = x1 - x0, h = y1 - y0;
+    float *F = malloc((size_t)w * h * 16);
+    if (!F) return;
+    for (int y = 0; y < h; y++)
+        for (int i = 0; i < w; i++) {
+            uint32_t p = c->px[(ptrdiff_t)(y0 + y) * c->stride + x0 + i];
+            float *q = F + 4 * ((ptrdiff_t)y * w + i);
+            q[0] = (float)(p >> 16 & 255); q[1] = (float)(p >> 8 & 255); q[2] = (float)(p & 255); q[3] = 1;
+        }
+    filters_apply(F, w, h, s->backdrop_filter, s->nbackdrop_filter, sc, 1);
+    float r[4][2];
+    radii_of(s, x->w, x->h, sc, r);
+    int ix0 = (int)floorf(maxf(bb[0], (float)c->cx0)), iy0 = (int)floorf(maxf(bb[1], (float)c->cy0));
+    int ix1 = (int)ceilf(minf(bb[2], (float)c->cx1)), iy1 = (int)ceilf(minf(bb[3], (float)c->cy1));
+    for (int Y = iy0; Y < iy1; Y++)
+        for (int X = ix0; X < ix1; X++) {
+            float cov = rr_cover(X, Y, bb[0], bb[1], bb[2], bb[3], r);
+            if (cov <= 0) continue;
+            uint32_t *d = &c->px[(ptrdiff_t)Y * c->stride + X], o = 0xff000000u;
+            float const *q = F + 4 * ((ptrdiff_t)(Y - y0) * w + (X - x0));
+            float ia = 1 - q[3];   // an opacity() filter leaves the backdrop partly
+            for (int sh = 16, ch = 0; ch < 3; ch++, sh -= 8) {
+                float old = (float)(*d >> sh & 255), nv = q[ch] + old * ia;
+                o |= (uint32_t)clampf(old + (nv - old) * cov + .5f, 0, 255) << sh;
+            }
+            *d = o;
+        }
+    free(F);
+}
+
 static void paint_context(P *P_, int32_t b, float op, int depth)
 {
     float tm[6];
@@ -1499,7 +1763,11 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     gal_clipshape cs;
     float cpts[2 * 256];
     int ck = x->style->clip_path ? gal_box_clip(P_->d, b, &cs, cpts, 256) : 0;
-    if (!tr && !ck && !(gop < 1 && gop > 0.003f)) { paint_context_masked(P_, b, op, depth); return; }
+    gal_cstyle const *xs = x->style;
+    int filt = filters_usable(xs->filter, xs->nfilter);
+    int blend = xs->mix_blend_mode != GAL_BLEND_NORMAL;
+    if (!tr && filters_usable(xs->backdrop_filter, xs->nbackdrop_filter) && clip_for(P_, b)) paint_backdrop(P_, b);
+    if (!tr && !ck && !filt && !blend && !(gop < 1 && gop > 0.003f)) { paint_context_masked(P_, b, op, depth); return; }
     if (!tr) memcpy(tm, P_->tm, sizeof tm);
     gb_canvas *c = P_->c;
     // the matrix relative to the canvas, in device px: S (inv(P.tm) tm) S^-1
@@ -1529,7 +1797,7 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
     }
     // and the box's ink, roughly: its overflow area and room for shadows
     {
-        float m = 48;
+        float m = 48 + (filt ? filters_margin(xs->filter, xs->nfilter) : 0);
         for (int i = 0; i < x->style->nbox_shadow; i++) {
             gal_shadow const *sh = &x->style->box_shadow[i];
             if (sh->inset) continue;
@@ -1564,6 +1832,21 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
         lp.tbox = b;
         paint_context(&lp, b, gop < 1 ? op / gop : op, depth);   // opaque inside: the group fades as one
     }
+    // the layer as premultiplied RGBA: alpha from the two passes, color the
+    // pass over black
+    float *F = malloc((size_t)w * h * 16);
+    if (!F) { free(K); free(W); return; }
+    for (ptrdiff_t i = 0; i < (ptrdiff_t)w * h; i++) {
+        uint32_t k = K[i], wh = W[i];
+        float a = 1 - ((float)(wh & 255) - (float)(k & 255)) / 255;
+        float a2 = 1 - ((float)(wh >> 8 & 255) - (float)(k >> 8 & 255)) / 255;
+        float a3 = 1 - ((float)(wh >> 16 & 255) - (float)(k >> 16 & 255)) / 255;
+        float *q = F + 4 * i;
+        q[0] = (float)(k >> 16 & 255); q[1] = (float)(k >> 8 & 255); q[2] = (float)(k & 255);
+        q[3] = clampf((a + a2 + a3) / 3, 0, 1);
+    }
+    free(K); free(W);
+    if (filt) filters_apply(F, w, h, xs->filter, xs->nfilter, sc, 0);
     // clip-path: a coverage mask over the layer (in its untransformed space)
     uint8_t *mask = 0;
     if (ck) {
@@ -1627,18 +1910,19 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
                 int su = iu + (q & 1), sv = iv + (q >> 1);
                 if (su < 0 || sv < 0 || su >= w || sv >= h) continue;
                 float wt = (q & 1 ? fu : 1 - fu) * (q >> 1 ? fv : 1 - fv);
-                uint32_t k = K[(ptrdiff_t)sv * w + su], wh = W[(ptrdiff_t)sv * w + su];
-                float a = 1 - ((float)(wh & 255) - (float)(k & 255)) / 255;   // blue
-                float a2 = 1 - ((float)(wh >> 8 & 255) - (float)(k >> 8 & 255)) / 255;
-                float a3 = 1 - ((float)(wh >> 16 & 255) - (float)(k >> 16 & 255)) / 255;
-                a = clampf((a + a2 + a3) / 3, 0, 1);
+                float const *f = F + 4 * ((ptrdiff_t)sv * w + su);
                 if (mask) wt *= (float)mask[(ptrdiff_t)sv * w + su] / 255;
-                acc[0] += wt * (float)(k >> 16 & 255); acc[1] += wt * (float)(k >> 8 & 255);
-                acc[2] += wt * (float)(k & 255); acc[3] += wt * a;
+                acc[0] += wt * f[0]; acc[1] += wt * f[1]; acc[2] += wt * f[2]; acc[3] += wt * f[3];
             }
             if (gop < 1) for (int q = 0; q < 4; q++) acc[q] *= gop;
             if (acc[3] <= 0.002f) continue;
             uint32_t d = row[X], o = 0xff000000u;
+            if (blend) {
+                float cb[3] = {(float)(d >> 16 & 255) / 255, (float)(d >> 8 & 255) / 255, (float)(d & 255) / 255}, cs[3], bl[3];
+                for (int q = 0; q < 3; q++) cs[q] = clampf(acc[q] / (255 * acc[3]), 0, 1);
+                blend_px(xs->mix_blend_mode, cb, cs, bl);
+                for (int q = 0; q < 3; q++) acc[q] = bl[q] * 255 * acc[3];
+            }
             float ia = 1 - acc[3];
             o |= (uint32_t)clampf(acc[0] + (float)(d >> 16 & 255) * ia + .5f, 0, 255) << 16;
             o |= (uint32_t)clampf(acc[1] + (float)(d >> 8 & 255) * ia + .5f, 0, 255) << 8;
@@ -1646,7 +1930,7 @@ static void paint_context(P *P_, int32_t b, float op, int depth)
             row[X] = o;
         }
     }
-    free(K); free(W); free(mask);
+    free(F); free(mask);
 }
 
 static void paint_context_masked(P *P_, int32_t b, float op, int depth)
