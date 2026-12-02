@@ -41,6 +41,16 @@ classes it has found so far, all fixed in Galley with tests:
 - missing features real pages use: `filter`, `backdrop-filter`,
   `mix-blend-mode`, `isolation` (cdc.gov's hero), container queries and
   `cq*` units (wired.com's headlines), `contain`.
+- SVG painting properties and presentation attributes (inline SVG icons
+  took no CSS fill: Spiegel's navigation); `clip-path: path()/shape()`
+  (css-tricks' hero blob); clips and transforms on `::before/::after`;
+  relative colors (`rgb(from ...)`).
+- Open, routed to area agents: column flex items do not grow into a
+  container sized by `min-height` (the Tailwind hero `flex flex-col
+  min-h-screen` > `flex-1`, arcticcircle.com); `-webkit-line-clamp` and
+  `line-clamp` are ignored (harvard.edu); multi-column layout is missing
+  (europa.eu's language list); quirks-mode `<br>`-only lines lost their
+  height in a recent change (spacejam 1996), fix pending.
 Scoreboard (galley column of the corpus: percent of 16 px cells matching
 scripts-off Chromium): 138 sites, the worst still below 20 (arcticcircle,
 wiki.archlinux.org, rei, lingscars, allbirds, mayoclinic, patagonia,
@@ -66,8 +76,9 @@ explained.
       end state, `@font-face`, image source selection
       (`gal_image_source`).
 - [x] Out of scope for 1.0, stated in README and GUIDE:
-      multi-column layout, vertical writing modes, bidi reordering,
-      @container/@scope, sticky positioning (offsets as at scroll 0).
+      vertical writing modes, bidi reordering, @scope, sticky
+      positioning (offsets as at scroll 0). Multi-column layout was out
+      of scope and is now being added: real pages use it.
 - [x] No stubs, TODOs or demo-only paths in shipped code.
 
 ### API

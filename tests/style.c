@@ -19,12 +19,27 @@ static tcase const cases[] = {
     {"<pre><span id=t style='font-family:serif'>x</span></pre>", "t", "font-size", "16px"},
     {"<code style='font-size:20px'><b id=t>x</b></code>", "t", "font-size", "20px"},
     {"<center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},
-    {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "-webkit-center"},
+    {"<!doctype html><center><table><tr><td id=t>x</table></center>", "t", "text-align", "start"},   // reset on the table in both modes (Chromium measured: tests/layout/inline/text-align-center)
     {"<!doctype html><style>p:-internal-quirks{color:red} p{color:blue}</style><p id=t>", "t", "color", "rgb(0, 0, 255)"},
     {"<del id=t>x</del>", "t", "text-decoration-line", "line-through"},
     {"<abbr title=a id=t>x</abbr>", "t", "text-decoration-style", "dotted"},
     {"<style>:root,:host{--c:red}:host(.x) p, p{color:var(--c,blue)}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
     {"<style>:host-context(a) p{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    // Chromium-only selectors that are valid there: they never match but
+    // must not void the list they are in
+    {"<style>p:-webkit-autofill,::-webkit-scrollbar-button:vertical:start:decrement,::selection:window-inactive,"
+     "::target-text,:-webkit-full-screen p,:state(x),#t{color:red}</style><p id=t>x", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>a:-webkit-any-link{color:red}</style><a href=x id=t>x</a>", "t", "color", "rgb(255, 0, 0)"},
+    {"<style>::before:vertical,#t{color:red}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    // sheets that do not apply: inert template contents, non-CSS types
+    {"<template><style>#t{color:red}</style></template><style type=text/x-template>#t{color:red}</style>"
+     "<style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "color", "rgb(0, 0, 0)"},
+    {"<template><style>#t{color:red}</style></template><style type=TEXT/CSS>#t{width:5px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style type=' text/css'>#t{color:red}</style><style title=a>#t{width:5px}</style><style title=b>#t{width:9px}</style>"
+     "<style>#t{height:3px}</style><p id=t>x", "t", "width", "5px"},
+    {"<style>div:has(.x),div:has(> b),div:has(i + b, b ~ i){color:red}</style><div id=t><template><b class=x></b><i id=u></i></template></div>",
+     "t", "color", "rgb(0, 0, 0)"},
+    {"<style title=a>#t{width:5px}</style><style title=b>#t{height:9px}</style><style>#t{height:3px}</style><p id=t>x", "t", "height", "3px"},
     {"<body link=#800080><a href=x id=t>x</a>", "t", "color", "rgb(128, 0, 128)"},
     {"<table background=\"a b.gif\" id=t>", "t", "background-image", "url(\"a b.gif\")"},
     {"<img width=200 height=100 id=t>", "t", "aspect-ratio", "auto 2 / 1"},
@@ -49,6 +64,19 @@ static tcase const cases[] = {
     {"<p id=t style=\"-webkit-backdrop-filter:sepia() invert(.5);backdrop-filter:opacity(-1)\">", "t", "backdrop-filter", "sepia(1) invert(0.5)"},
     {"<p id=t style=\"mix-blend-mode:color-dodge;mix-blend-mode:nope\">", "t", "mix-blend-mode", "color-dodge"},
     {"<p id=t style=\"isolation:isolate\">", "t", "isolation", "isolate"},
+    {"<style>.f{fill:currentColor}</style><div style=\"color:red\"><svg fill=blue><path id=t class=f fill=green /></svg>", "t", "fill", "rgb(255, 0, 0)"},
+    {"<svg fill=blue stroke-width=2><g><path id=t /></g></svg>", "t", "fill", "rgb(0, 0, 255)"},
+    {"<svg><path id=t fill=\"url(#g) none\" style=\"stroke-width:3\" /></svg>", "t", "fill", "url(\"#g\")"},
+    {"<svg stroke-width=2><path id=t /></svg>", "t", "stroke-width", "2px"},
+    {"<svg><path id=t stroke-dasharray=\"4 2,1\" /></svg>", "t", "stroke-dasharray", "4px, 2px, 1px"},
+    {"<p id=t>", "t", "stroke", "none"},
+    {"<img id=t style=\"object-position:right 10px top\">", "t", "object-position", "calc(100% + -10px) 0%"},
+    {"<img id=t>", "t", "object-position", "50% 50%"},
+    {"<p id=t style=\"color:hsl(from #3366cc calc(h + 180) s l)\">", "t", "color", "rgb(204, 153, 51)"},
+    {"<p id=t style=\"color:red;background-color:rgb(from currentColor b r g / calc(alpha / 5))\">", "t", "background-color", "rgba(0, 255, 0, 0.2)"},
+    {"<p id=t style=\"color:hwb(from red h 50% b)\">", "t", "color", "rgb(255, 128, 128)"},
+    {"<p id=t style=\"clip-path:path('M0 0H10V10z')\">", "t", "clip-path", "polygon(0px 0px, 10px 0px, 10px 10px, 0px 0px, 0px 0px)"},
+    {"<p id=t style=\"clip-path:shape(from 0 0, hline to 100%, line by -10px 50%, close)\">", "t", "clip-path", "polygon(0px 0px, 100% 0px, calc(100% + -10px) 50%, 0px 0px)"},
     {"<p id=t style=\"color:color-mix(in srgb, red 50%, blue)\">", "t", "color", "rgb(128, 0, 128)"},
     {"<p id=t style=\"color:color-mix(in oklab, black 50%, transparent)\">", "t", "color", "rgba(0, 0, 0, 0.5)"},
     {"<p id=t style=\"color:green;background-color:color-mix(in srgb, currentcolor 25%, white)\">", "t", "background-color", "rgb(191, 223, 191)"},

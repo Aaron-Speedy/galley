@@ -1224,7 +1224,7 @@ int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_cstyle const *s = x->style;
-    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON) || !gal_hastransform_(s)) return 0;
+    if (!s || x->kind == GAL_BOX_INLINE || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo) || !gal_hastransform_(s)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     if (s->transform_box == GAL_TRANSFORMBOX_CONTENT_BOX || s->transform_box == GAL_TRANSFORMBOX_FILL_BOX) {
@@ -1266,7 +1266,7 @@ int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts
     if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
     gal_box const *x = &d->boxes[b];
     gal_clippath const *c = x->style ? x->style->clip_path : 0;
-    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON)) return 0;
+    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || ((x->flags & GAL_BF_ANON) && !x->pseudo)) return 0;
     // the reference box
     f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
     i32 bx = c->box;
@@ -1442,9 +1442,14 @@ static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
     gal_box *x = &L->B[b];
     f32 mn = 0, mx = 0;
     b32 row = x->style->flex_direction == GAL_FLEXDIR_ROW || x->style->flex_direction == GAL_FLEXDIR_ROW_REVERSE;
+    // the main-axis gap between items (a percentage gap counts as zero)
+    gal_len const *gl = &x->style->column_gap;
+    f32 gap = row && gl->kind != GAL_L_NORMAL && !gl->haspct ? gal_lenpx_(gl, 0) : 0;
+    i32 nitems = 0;
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
         gal_box *y = &L->B[c];
         if (y->flags & GAL_BF_ABS) continue;
+        if (row && nitems++) { mx += gap; if (x->style->flex_wrap == GAL_FLEXWRAP_NOWRAP) mn += gap; }
         f32 a, cc;
         gal_intrinsic_(L, c, &a, &cc);
         gal_edges_(y, 0);
