@@ -146,3 +146,29 @@ int32_t gal_ext_atrule(gal_ctx *cx, gal_str name, gal_atrulefn fn, void *ctx)
     if (!gal_run_(&t, &cx->host, gal_extatjob_, &j)) return -1;
     return j.r;
 }
+
+typedef struct { gal_ctx *cx; gal_str name; gal_layoutfn fn; void *ctx; i32 r; gal_t *t; } gal_extdispjob;
+
+static void gal_extdispjob_(void *arg)
+{
+    gal_extdispjob *j = (gal_extdispjob *)arg;
+    struct gal_ctxx *X = j->cx->x;
+    gal_extdisplay *e = PUSH(j->t, X->disp, X->ndisp, X->cdisp);
+    e->name = gal_strdup_(j->t, j->name);
+    e->fn = j->fn;
+    e->ctx = j->ctx;
+    j->r = X->ndisp - 1;
+}
+
+int32_t gal_ext_display(gal_ctx *cx, gal_str name, gal_layoutfn fn, void *ctx)
+{
+    if (!cx || cx->sealed || name.len <= 0 || !fn || !gal_ctxx_(cx)) return -1;
+    if (cx->x->ndisp >= 255 - GAL_DISPLAY_CUSTOM) return -1;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = cx;
+    t.arena = cx->arena;
+    gal_extdispjob j = {cx, name, fn, ctx, -1, &t};
+    if (!gal_run_(&t, &cx->host, gal_extdispjob_, &j)) return -1;
+    return j.r;
+}

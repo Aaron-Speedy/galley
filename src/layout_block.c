@@ -1,0 +1,1532 @@
+// ----------------------------------------------------------------------
+// Layout: block and inline formatting, floats
+// ----------------------------------------------------------------------
+
+// Coordinates during layout: a box's x, y are relative to the border box
+// of the box named by its relto (its parent, or its containing block for
+// absolutely positioned boxes); lines, fragments and runs are relative to
+// their block container. gal_finish_ makes everything absolute.
+
+static void gal_sadd_(gal_strut *s, f32 m) { if (m > s->pos) s->pos = m; if (m < s->neg) s->neg = m; }
+static f32 gal_sres_(gal_strut s) { return s.pos + s.neg; }
+static void gal_sjoin_(gal_strut *s, gal_strut o) { gal_sadd_(s, o.pos); gal_sadd_(s, o.neg); }
+
+// Floats of a block formatting context: margin boxes in the coordinates
+// of the BFC root's border box.
+struct gal_flt { f32 x0, y0, x1, y1; u8 right; };
+typedef struct {
+    struct gal_flt *f; i32 n, cap;
+    f32 lasttop;        // floats may not be placed above an earlier float's top
+} gal_bfc;
+
+// The constraints a box is laid out under.
+typedef struct {
+    f32 cbw, cbh;       // containing block size (cbh < 0: indefinite)
+    gal_bfc *bfc;       // the block formatting context (in-flow blocks)
+    f32 bx, by;         // the box's border-box offset in the BFC
+} gal_lc;
+
+#define GAL_INF 1e30f
+
+// ---- floats ----
+
+// The free band [*l, *r) for content at BFC y range [y0, y1) inside the
+// container's [cl, cr).
+static void gal_band_(gal_bfc const *F, f32 y0, f32 y1, f32 cl, f32 cr, f32 *l, f32 *r)
+{
+    *l = cl;
+    *r = cr;
+    if (!F) return;
+    if (y1 <= y0) y1 = y0 + 0.001f;
+    for (i32 i = 0; i < F->n; i++) {
+        struct gal_flt const *f = &F->f[i];
+        if (f->y1 <= y0 || f->y0 >= y1) continue;
+        if (f->x1 <= f->x0) continue;   // zero-width floats take no room
+        if (!f->right) { if (f->x1 > *l) *l = f->x1; }
+        else { if (f->x0 < *r) *r = f->x0; }
+    }
+}
+
+// The lowest bottom of floats overlapping [y0, y1) that is below y0, or
+// GAL_INF when none.
+static f32 gal_nextfloatbottom_(gal_bfc const *F, f32 y0, f32 y1)
+{
+    f32 best = GAL_INF;
+    if (!F) return best;
+    if (y1 <= y0) y1 = y0 + 0.001f;
+    for (i32 i = 0; i < F->n; i++) {
+        struct gal_flt const *f = &F->f[i];
+        if (f->y1 <= y0 || f->y0 >= y1) continue;
+        if (f->y1 > y0 && f->y1 < best) best = f->y1;
+    }
+    return best;
+}
+
+// The y below the floats a clear value clears.
+static f32 gal_clearance_(gal_bfc const *F, i32 clear)
+{
+    f32 y = -GAL_INF;
+    if (!F) return y;
+    for (i32 i = 0; i < F->n; i++) {
+        struct gal_flt const *f = &F->f[i];
+        if (clear == GAL_CLEAR_BOTH || (clear == GAL_CLEAR_LEFT && !f->right) || (clear == GAL_CLEAR_RIGHT && f->right)) {
+            if (f->y1 > y) y = f->y1;
+        }
+    }
+    return y;
+}
+
+// Place a float's margin box (w, h) at or below y in [cl, cr); returns
+// its top left in BFC coordinates.
+static void gal_placefloat_(gal_L *L, gal_bfc *F, f32 w, f32 h, b32 right, f32 y, f32 cl, f32 cr, f32 *ox, f32 *oy)
+{
+    if (y < F->lasttop) y = F->lasttop;
+    for (i32 guard = 0; guard < 100000; guard++) {
+        f32 l, r;
+        gal_band_(F, y, y + (h > 0 ? h : 0.001f), cl, cr, &l, &r);
+        // fits, or nothing is in the way (a float wider than the container
+        // goes where there are no floats)
+        b32 any = l > cl || r < cr;
+        if (r - l >= w - 0.001f || !any) {
+            *ox = right ? r - w : l;
+            *oy = y;
+            break;
+        }
+        f32 nb = gal_nextfloatbottom_(F, y, y + (h > 0 ? h : 0.001f));
+        if (nb >= GAL_INF) { *ox = right ? r - w : l; *oy = y; break; }
+        y = nb;
+    }
+    struct gal_flt *f = PUSH(L->t, F->f, F->n, F->cap);
+    f->x0 = *ox; f->y0 = *oy; f->x1 = *ox + w; f->y1 = *oy + h;
+    f->right = (u8)right;
+    F->lasttop = *oy;
+}
+
+// ---- sizes ----
+
+static f32 gal_lenpx_(gal_len const *l, f32 basis)
+{
+    if (l->kind == GAL_L_LEN) return l->px + (l->haspct ? l->pct * (basis > 0 && basis < GAL_INF ? basis : 0) / 100 : 0);
+    if (l->kind == GAL_L_CALC) return gal_len_resolve(l, basis > 0 && basis < GAL_INF ? basis : 0, 0);
+    return 0;
+}
+
+// Is a length definite against a basis (percentages need a definite one)?
+static b32 gal_lendef_(gal_len const *l, f32 basis)
+{
+    if (l->kind == GAL_L_LEN) return !l->haspct || basis >= 0;
+    if (l->kind == GAL_L_CALC) return basis >= 0;
+    return 0;
+}
+
+// Resolve margins (auto as 0), borders and paddings into the box.
+static void gal_edges_(gal_box *x, f32 cbw)
+{
+    gal_cstyle const *s = x->style;
+    for (i32 q = 0; q < 4; q++) {
+        x->margin[q] = s->margin[q].kind == GAL_L_AUTO ? 0 : gal_lenpx_(&s->margin[q], cbw);
+        x->border[q] = s->border_width[q];
+        x->padding[q] = gal_lenpx_(&s->padding[q], cbw);
+        if (x->padding[q] < 0) x->padding[q] = 0;
+    }
+}
+
+static f32 gal_pbh_(gal_box const *x) { return x->padding[1] + x->padding[3] + x->border[1] + x->border[3]; }
+static f32 gal_pbv_(gal_box const *x) { return x->padding[0] + x->padding[2] + x->border[0] + x->border[2]; }
+
+// A size property (width, min-width ...) as a border-box size, or -1 when
+// it is auto or not definite. basis is the containing block size.
+static f32 gal_boxsize_(gal_box const *x, gal_len const *l, f32 basis, b32 horiz)
+{
+    if (!gal_lendef_(l, basis)) return -1;
+    f32 v = gal_lenpx_(l, basis);
+    if (v < 0) v = 0;
+    if (x->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX) v += horiz ? gal_pbh_(x) : gal_pbv_(x);
+    else { f32 pb = horiz ? gal_pbh_(x) : gal_pbv_(x); if (v < pb) v = pb; }
+    return v;
+}
+
+static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw);
+static f32 gal_clamph_(gal_box const *x, f32 h, f32 cbh);
+
+static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+static void gal_lbox_(gal_L *L, i32 b, gal_lc const *c);
+
+// ---- the inline formatting context ----
+
+// Collect the items of a block container's inline content, processing
+// text into pieces on the way (white space collapses across boxes).
+static void gal_ifcitems_(gal_L *L, i32 b)
+{
+    gal_lb *X = &L->X[b];
+    X->it = L->nit;
+    gal_wsstate W;
+    gal_zero_(&W, (iz)sizeof(W));
+    W.prevspace = 1;   // leading white space of a block collapses away
+    W.capnext = 1;
+    // iterative walk: descend into inline boxes
+    i32 c = L->B[b].first;
+    while (c >= 0) {
+        gal_box *y = &L->B[c];
+        i32 kind = -1;
+        b32 descend = 0;
+        if (y->kind == GAL_BOX_MARKER) {
+            if (y->style && y->style->list_style_position == GAL_LISTPOS_INSIDE) kind = GAL_II_TEXT;
+            else {
+                // outside markers are laid out with the first line
+                kind = -1;
+            }
+        } else if (y->flags & GAL_BF_ABS) kind = GAL_II_ABS;
+        else if (y->flags & GAL_BF_FLOAT) kind = GAL_II_FLOAT;
+        else if (y->kind == GAL_BOX_TEXT) kind = GAL_II_TEXT;
+        else if (y->kind == GAL_BOX_BR) kind = GAL_II_BR;
+        else if (y->kind == GAL_BOX_INLINE) { kind = GAL_II_OPEN; descend = 1; }
+        else if (y->flags & GAL_BF_INLINE) kind = GAL_II_ATOMIC;
+        else kind = GAL_II_BLOCK;   // block-level inside inline content
+        if (kind == GAL_II_TEXT) {
+            gal_textpieces_(L, c, &W);
+        } else if (kind == GAL_II_ATOMIC || kind == GAL_II_BLOCK) {
+            W.prevspace = kind == GAL_II_BLOCK;
+            W.prevword = 0;
+        } else if (kind == GAL_II_BR) {
+            W.prevspace = 1;
+            W.prevword = 0;
+        }
+        if (kind >= 0) {
+            gal_iitem *it = PUSH(L->t, L->it, L->nit, L->cit);
+            it->kind = (u8)kind;
+            it->box = c;
+        }
+        if (descend && y->first >= 0) { c = y->first; continue; }
+        if (descend) {
+            gal_iitem *it = PUSH(L->t, L->it, L->nit, L->cit);
+            it->kind = GAL_II_CLOSE;
+            it->box = c;
+        }
+        // next: sibling, or close the inline boxes we leave
+        while (c >= 0 && L->B[c].next < 0) {
+            c = L->B[c].parent;
+            if (c == b || c < 0) { c = -1; break; }
+            gal_iitem *it = PUSH(L->t, L->it, L->nit, L->cit);
+            it->kind = GAL_II_CLOSE;
+            it->box = c;
+        }
+        if (c >= 0) c = L->B[c].next;
+    }
+    X->nit = L->nit - X->it;
+}
+
+// Font metrics of a box's style, cached on nothing (the host is asked).
+static void gal_boxmetrics_(gal_L *L, gal_cstyle const *s, f32 *a, f32 *d, f32 *lh)
+{
+    gal_metrics m;
+    gal_zero_(&m, (iz)sizeof(m));
+    gal_hostmetrics_(L->cx, s->font, s->font_size, &m);
+    *a = m.ascent;
+    *d = m.descent;
+    if (s->line_height.kind == GAL_L_LEN) *lh = s->line_height_isnum ? s->line_height_num * s->font_size : s->line_height.px;
+    else *lh = m.ascent + m.descent + m.linegap;
+}
+
+// A position in the item stream: item k, piece p (text items).
+typedef struct { i32 k, p; } gal_ipos;
+
+// Inline-start and -end sizes (margin, border, padding) of an inline box.
+static f32 gal_istart_(gal_box const *x) { return x->margin[3] + x->border[3] + x->padding[3]; }
+static f32 gal_iend_(gal_box const *x) { return x->margin[1] + x->border[1] + x->padding[1]; }
+
+// The margin-box width of an atomic inline (laid out on demand).
+static f32 gal_atomicw_(gal_L *L, i32 b, f32 cbw)
+{
+    gal_box *x = &L->B[b];
+    gal_lc c;
+    gal_zero_(&c, (iz)sizeof(c));
+    c.cbw = cbw;
+    c.cbh = -1;
+    if (!(x->w > 0 || x->h > 0 || L->X[b].hasintr == 2)) {
+        gal_lbox_(L, b, &c);
+        L->X[b].hasintr = 2;   // laid out
+    }
+    return x->margin[3] + x->w + x->margin[1];
+}
+
+// Lay out a block container's inline content into line boxes starting at
+// content-relative y; returns the content height used. bfc and (bx, by)
+// place the container in its BFC for floats. cl, cr: content box x range
+// relative to the container's border box.
+typedef struct {
+    gal_L *L;
+    i32 b;               // the block container
+    gal_lc const *c;
+    f32 cl, cr;          // content box, container coordinates
+    f32 y;               // the next line's top, container coordinates
+    f32 firstbaseline, lastbaseline;
+    i32 nlines;
+    b32 first;           // the first line is next (text-indent, marker)
+} gal_ifc;
+
+// One inline box's vertical extent on a line, relative to the root
+// baseline (negative up).
+typedef struct { i32 box; f32 base, top, bot; f32 ctop, cbot; i32 va; f32 lb, lt; } gal_vbox;
+
+static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 avl, f32 avr, b32 last, b32 forcedend,
+                            i32 *openstk, i32 nopen);
+
+// Advance over an item stream; returns 1 while items remain.
+static b32 gal_ipos_ok_(gal_L *L, i32 b, gal_ipos p) { return p.k < L->X[b].nit; }
+
+static gal_iitem *gal_iat_(gal_L *L, i32 b, i32 k) { return &L->it[L->X[b].it + k]; }
+
+// Is anything on the line [s, e) that makes it a real line box (text,
+// atomic inlines, inline boxes with edges, preserved space)?
+static b32 gal_linehascontent_(gal_L *L, i32 b, gal_ipos s, gal_ipos e)
+{
+    for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) {
+        gal_iitem *it = gal_iat_(L, b, k);
+        if (it->kind == GAL_II_TEXT) {
+            gal_lb *X = &L->X[it->box];
+            i32 p0 = k == s.k ? s.p : 0, p1 = k == e.k ? e.p : X->npc;
+            for (i32 p = p0; p < p1; p++) {
+                gal_piece *pc = &L->pc[X->pc + p];
+                if (pc->kind == GAL_PK_WORD || pc->kind == GAL_PK_TAB || (pc->kind == GAL_PK_SPACE && !pc->hang)) return 1;
+            }
+        } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_BR || it->kind == GAL_II_BLOCK) {
+            if (k < e.k || (k == e.k && e.p > 0)) return 1;
+        } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
+            gal_box *x = &L->B[it->box];
+            if (k < e.k && (x->margin[1] + x->margin[3] + x->padding[1] + x->padding[3] + x->border[1] + x->border[3] != 0)) return 1;
+        }
+    }
+    return 0;
+}
+
+// Lay out the inline content of block container b.
+static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
+{
+    gal_box *x = &L->B[b];
+    gal_lb *X = &L->X[b];
+    gal_ifc I;
+    gal_zero_(&I, (iz)sizeof(I));
+    I.L = L;
+    I.b = b;
+    I.c = c;
+    I.cl = x->border[3] + x->padding[3];
+    I.cr = x->w - x->border[1] - x->padding[1];
+    I.y = x->border[0] + x->padding[0];
+    I.firstbaseline = I.lastbaseline = -1;
+    I.first = 1;
+    x->line = L->nln;
+    f32 y0 = I.y;
+    f32 cw = I.cr - I.cl;
+    f32 indent = gal_lenpx_(&x->style->text_indent, cw);
+    // inline boxes: resolve their edges (percentages against the container)
+    for (i32 k = 0; k < X->nit; k++) {
+        gal_iitem *it = gal_iat_(L, b, k);
+        if (it->kind == GAL_II_OPEN) {
+            gal_box *y = &L->B[it->box];
+            gal_edges_(y, cw);
+            y->frag = -1;
+        }
+    }
+    i32 openstk[GAL_MAX_DEPTH];
+    i32 nopen = 0;
+    gal_ipos pos = {0, 0};
+    gal_bfc *F = c->bfc;
+    while (gal_ipos_ok_(L, b, pos)) {
+        // the band for this line (a first guess of its height: the strut)
+        f32 a, d, lh;
+        gal_boxmetrics_(L, x->style, &a, &d, &lh);
+        f32 guessh = lh > 0 ? lh : a + d;
+        f32 avl, avr;
+        gal_band_(F, c->by + I.y, c->by + I.y + guessh, c->bx + I.cl, c->bx + I.cr, &avl, &avr);
+        avl -= c->bx;
+        avr -= c->bx;
+        f32 startx = avl + (I.first ? indent : 0);
+        f32 avail = avr - startx;
+        // find the end of the line
+        gal_ipos s = pos, brk = {-1, -1};
+        f32 w = 0, wbrk = 0, wnohang = 0;
+        b32 any = 0, forced = 0;
+        i32 nopen0 = nopen;
+        i32 openst2[GAL_MAX_DEPTH];
+        for (i32 q = 0; q < nopen; q++) openst2[q] = openstk[q];
+        i32 nopen2 = nopen;
+        gal_ipos p = pos;
+        b32 blockline = 0;
+        while (gal_ipos_ok_(L, b, p)) {
+            gal_iitem *it = gal_iat_(L, b, p.k);
+            if (it->kind == GAL_II_TEXT) {
+                gal_lb *TX = &L->X[it->box];
+                if (p.p >= TX->npc) { p.k++; p.p = 0; continue; }
+                gal_piece *pc = &L->pc[TX->pc + p.p];
+                if (pc->kind == GAL_PK_BREAK) { p.p++; forced = 1; break; }
+                if (!any && pc->kind == GAL_PK_SPACE && pc->hang) { p.p++; if (p.k == s.k) s = p; continue; }
+                if (pc->brk && any) { brk = p; wbrk = wnohang; }
+                f32 pw = pc->w;
+                if (pc->kind == GAL_PK_TAB) {
+                    gal_cstyle const *ts = L->B[it->box].style;
+                    f32 sp = ts->font_size;   // the space advance (Ahem: 1em)
+                    {
+                        gal_str one = {" ", 1};
+                        f32 sw;
+                        gal_hostmeasure_(L->cx, ts->font, ts->font_size, &one, 1, &sw);
+                        sp = sw + ts->letter_spacing + ts->word_spacing;
+                    }
+                    f32 tab = ts->tab_size_isnum ? ts->tab_size * sp : ts->tab_size;
+                    if (tab > 0) {
+                        f32 at = startx + w - avl;
+                        f32 next = ((f32)(i32)(at / tab) + 1) * tab;
+                        if (next - at < sp / 2) next += tab;
+                        pw = next - at;
+                    }
+                    pc->w = pw;
+                }
+                if (pc->kind == GAL_PK_WORD && wnohang + pw > avail + 0.01f && any && brk.k >= 0) break;
+                if (pc->kind == GAL_PK_WORD && wnohang + pw > avail + 0.01f && !any) {
+                    // a word wider than the line: it overflows, unless
+                    // overflow-wrap lets it break anywhere
+                    gal_cstyle const *ts = L->B[it->box].style;
+                    if (ts->overflow_wrap != GAL_OVERFLOWWRAP_NORMAL || ts->word_break == GAL_WORDBREAK_BREAK_WORD) {
+                        // keep what fits (at least one code point)
+                        gal_str tx = gal_pctext_(L, it->box, pc);
+                        iz cut = 0, i2 = 0;
+                        f32 acc = 0;
+                        while (i2 < tx.len) {
+                            iz j2 = i2;
+                            gal_utf8_((u8 const *)tx.data, tx.len, &j2);
+                            gal_str one = {tx.data + i2, j2 - i2};
+                            f32 cwid;
+                            gal_hostmeasure_(L->cx, ts->font, ts->font_size, &one, 1, &cwid);
+                            cwid += ts->letter_spacing;
+                            if (cut && wnohang + acc + cwid > avail + 0.01f) break;
+                            acc += cwid;
+                            i2 = j2;
+                            cut = i2;
+                        }
+                        if (cut < tx.len) {
+                            // split the piece in two
+                            gal_piece rest = *pc;
+                            i32 at = TX->pc + p.p;
+                            pc->len = (i32)cut;
+                            pc->w = acc;
+                            i32 scut = pc->slen > (i32)cut ? (i32)cut : pc->slen;
+                            pc->slen = scut;
+                            rest.off += (i32)cut;
+                            rest.len -= (i32)cut;
+                            rest.soff += scut;
+                            rest.slen -= scut;
+                            rest.w = rest.w - acc;
+                            if (rest.w < 0) rest.w = 0;
+                            rest.brk = GAL_BRK_ALLOW;
+                            // insert rest after pc: pieces are per box, so
+                            // move the box's later pieces up by one
+                            GROW(L->t, L->pc, L->cpc, L->npc + 1);
+                            gal_move_(&L->pc[at + 2], &L->pc[at + 1], (iz)(L->npc - at - 1) * (iz)sizeof(gal_piece));
+                            L->npc++;
+                            L->pc[at + 1] = rest;
+                            // boxes after this one shift their first piece
+                            for (i32 q = 0; q < L->nb; q++) if (L->X[q].pc > at && L->B[q].kind != GAL_BOX_BLOCK) L->X[q].pc++;
+                            TX->npc++;
+                            pc = &L->pc[at];
+                        }
+                    }
+                }
+                w += pw;
+                if (!(pc->kind == GAL_PK_SPACE && pc->hang)) wnohang = w;
+                if (pc->kind == GAL_PK_WORD || pc->kind == GAL_PK_TAB || !pc->hang) any = 1;
+                p.p++;
+                continue;
+            }
+            if (it->kind == GAL_II_OPEN) {
+                gal_box *y = &L->B[it->box];
+                w += gal_istart_(y);
+                wnohang = w;
+                if (gal_istart_(y) != 0) any = 1;
+                if (nopen2 < GAL_MAX_DEPTH) openst2[nopen2++] = it->box;
+                p.k++; p.p = 0;
+                continue;
+            }
+            if (it->kind == GAL_II_CLOSE) {
+                gal_box *y = &L->B[it->box];
+                w += gal_iend_(y);
+                wnohang = w;
+                if (gal_iend_(y) != 0) any = 1;
+                if (nopen2) nopen2--;
+                p.k++; p.p = 0;
+                continue;
+            }
+            if (it->kind == GAL_II_ATOMIC) {
+                f32 aw = gal_atomicw_(L, it->box, cw);
+                gal_cstyle const *ps = L->B[L->B[it->box].parent].style;
+                b32 wrap = ps->text_wrap != GAL_TEXTWRAP_NOWRAP;
+                if (any && wrap) { brk = p; wbrk = wnohang; }
+                if (any && wrap && wnohang + aw > avail + 0.01f) break;
+                w += aw;
+                wnohang = w;
+                any = 1;
+                p.k++; p.p = 0;
+                if (wrap) { brk = p; wbrk = wnohang; }
+                continue;
+            }
+            if (it->kind == GAL_II_BR) {
+                p.k++; p.p = 0;
+                forced = 1;
+                any = 1;
+                break;
+            }
+            if (it->kind == GAL_II_FLOAT) {
+                // place it now if it fits on this line, else after the line
+                i32 fb = it->box;
+                gal_box *fx = &L->B[fb];
+                if (!fx->w && !fx->h && !(L->X[fb].hasintr & 4)) {
+                    gal_lc fc;
+                    gal_zero_(&fc, (iz)sizeof(fc));
+                    fc.cbw = cw;
+                    fc.cbh = c->cbh;
+                    gal_lbox_(L, fb, &fc);
+                    L->X[fb].hasintr |= 4;
+                }
+                f32 fw = fx->margin[3] + fx->w + fx->margin[1], fh = fx->margin[0] + fx->h + fx->margin[2];
+                b32 fits = !any || wnohang + fw <= avail + 0.01f;
+                f32 fy = fits ? I.y : -1;
+                if (!(L->X[fb].hasintr & 8)) {
+                    if (fits) {
+                        f32 ox, oy;
+                        f32 cl0 = c->bx + I.cl, cr0 = c->bx + I.cr;
+                        f32 clr = gal_clearance_(F, fx->style->clear);
+                        f32 yy = c->by + fy;
+                        if (clr > yy) yy = clr;
+                        gal_placefloat_(L, F, fw, fh, fx->style->float_ == GAL_FLOAT_RIGHT, yy, cl0, cr0, &ox, &oy);
+                        fx->x = ox - c->bx + fx->margin[3];
+                        fx->y = oy - c->by + fx->margin[0];
+                        L->X[fb].hasintr |= 8;
+                        // the line's band shrinks
+                        gal_band_(F, c->by + I.y, c->by + I.y + guessh, c->bx + I.cl, c->bx + I.cr, &avl, &avr);
+                        avl -= c->bx;
+                        avr -= c->bx;
+                        f32 nstart = avl + (I.first ? indent : 0);
+                        avail = avr - nstart;
+                        startx = nstart;
+                    }
+                }
+                p.k++; p.p = 0;
+                continue;
+            }
+            if (it->kind == GAL_II_ABS) {
+                // the static position: where it would be on this line
+                gal_box *ax = &L->B[it->box];
+                L->X[it->box].sx = startx + w;
+                L->X[it->box].sy = I.y;
+                L->X[it->box].srel = b;
+                (void)ax;
+                p.k++; p.p = 0;
+                continue;
+            }
+            if (it->kind == GAL_II_BLOCK) {
+                if (any) break;   // ends the current line first
+                blockline = 1;
+                p.k++; p.p = 0;
+                break;
+            }
+        }
+        if (blockline) {
+            // a block-level box inside inline content: on its own, full width
+            i32 bb = gal_iat_(L, b, s.k)->box;
+            gal_box *bx = &L->B[bb];
+            gal_lc bc;
+            gal_zero_(&bc, (iz)sizeof(bc));
+            bc.cbw = cw;
+            bc.cbh = -1;
+            bc.bfc = F;
+            gal_edges_(bx, cw);
+            bx->x = I.cl + bx->margin[3];
+            bx->y = I.y + bx->margin[0];
+            bc.bx = c->bx + bx->x;
+            bc.by = c->by + bx->y;
+            gal_lbox_(L, bb, &bc);
+            I.y = bx->y + bx->h + bx->margin[2];
+            // the inline boxes open around it span it
+            L->X[bb].relto = b;
+            pos = p;
+            I.first = 0;
+            continue;
+        }
+        gal_ipos e = p;
+        b32 atend = !gal_ipos_ok_(L, b, p);
+        if (!forced && !atend && brk.k >= 0 && (p.k != brk.k || p.p != brk.p)) {
+            // break at the last opportunity: rewind the open stack
+            e = brk;
+            w = wbrk;
+            nopen2 = nopen0;
+            for (i32 q = 0; q < nopen0; q++) openst2[q] = openstk[q];
+            for (i32 k = s.k; k < e.k; k++) {
+                gal_iitem *it = gal_iat_(L, b, k);
+                if (it->kind == GAL_II_OPEN && nopen2 < GAL_MAX_DEPTH) openst2[nopen2++] = it->box;
+                else if (it->kind == GAL_II_CLOSE && nopen2) nopen2--;
+            }
+        }
+        (void)w;
+        b32 last = !gal_ipos_ok_(L, b, e) || forced;
+        // a line with nothing but collapsed space and empty inlines takes
+        // no height (but still carries floats and static positions)
+        if (gal_linehascontent_(L, b, s, e) || forced) {
+            gal_layoutline_(&I, s, e, startx, avr, last && !forced ? 1 : forced ? 2 : 0, forced, openstk, nopen);
+        } else {
+            gal_layoutline_(&I, s, e, startx, avr, 3, 0, openstk, nopen);   // empty: fragments only
+        }
+        for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
+        nopen = nopen2;
+        pos = e;
+        // a line that ended at a float that did not fit: move below it
+        if (!(pos.k > s.k || pos.p > s.p)) {
+            // no progress: skip one item to guarantee termination
+            if (gal_iat_(L, b, pos.k)->kind == GAL_II_TEXT) pos.p++;
+            else { pos.k++; pos.p = 0; }
+        }
+    }
+    // floats that did not fit anywhere on a line yet
+    for (i32 k = 0; k < X->nit; k++) {
+        gal_iitem *it = gal_iat_(L, b, k);
+        if (it->kind != GAL_II_FLOAT || (L->X[it->box].hasintr & 8)) continue;
+        gal_box *fx = &L->B[it->box];
+        f32 fw = fx->margin[3] + fx->w + fx->margin[1], fh = fx->margin[0] + fx->h + fx->margin[2];
+        f32 ox, oy;
+        f32 yy = c->by + I.y, clr = gal_clearance_(F, fx->style->clear);
+        if (clr > yy) yy = clr;
+        gal_placefloat_(L, F, fw, fh, fx->style->float_ == GAL_FLOAT_RIGHT, yy, c->bx + I.cl, c->bx + I.cr, &ox, &oy);
+        fx->x = ox - c->bx + fx->margin[3];
+        fx->y = oy - c->by + fx->margin[0];
+        L->X[it->box].hasintr |= 8;
+    }
+    x->nlines = L->nln - x->line;
+    x->baseline = I.firstbaseline;
+    L->X[b].lastbase = I.lastbaseline;   // the last baseline (inline-block alignment)
+    *contenth = I.y - y0;
+}
+
+// The vertical shift of vertical-align for a box in a parent inline box:
+// how far its baseline is below the parent's (CSS 2.1 10.8.1, with the
+// sub and super shifts Blink uses).
+static f32 gal_vshift_(gal_L *L, gal_cstyle const *s, gal_cstyle const *ps, f32 a, f32 d, f32 lh)
+{
+    f32 pa, pd, plh;
+    switch (s->vertical_align) {
+    case GAL_VALIGN_SUB: return ps->font_size / 5 + 1;
+    case GAL_VALIGN_SUPER: return -(ps->font_size / 3 + 1);
+    case GAL_VALIGN_TEXT_TOP:
+        gal_boxmetrics_(L, ps, &pa, &pd, &plh);
+        return -pa + a;
+    case GAL_VALIGN_TEXT_BOTTOM:
+        gal_boxmetrics_(L, ps, &pa, &pd, &plh);
+        return pd - d;
+    case GAL_VALIGN_MIDDLE: {
+        gal_metrics m;
+        gal_zero_(&m, (iz)sizeof(m));
+        gal_hostmetrics_(L->cx, ps->font, ps->font_size, &m);
+        // the box's middle at the parent's baseline + x-height/2
+        return -m.xheight / 2 + (a - d) / 2;
+    }
+    case GAL_VALIGN_LENGTH:
+        return -gal_lenpx_(&s->vertical_align_len, lh);
+    }
+    (void)d;
+    return 0;
+}
+
+// Lay out one line: items [s, e). startx and avr bound the line (container
+// coordinates); mode 1: the last line, 2: ends at a forced break, 3: an
+// empty line (no line box). openstk: inline boxes open at the start.
+static void gal_layoutline_(gal_ifc *I, gal_ipos s, gal_ipos e, f32 startx, f32 avr, b32 mode, b32 forcedend,
+                            i32 *openstk, i32 nopen)
+{
+    gal_L *L = I->L;
+    i32 b = I->b;
+    gal_box *x = &L->B[b];
+    gal_cstyle const *bs = x->style;
+    (void)forcedend;
+    // pass A: the content width (no trailing hanging space), spaces
+    f32 w = 0, wcontent = 0;
+    i32 nspaces = 0, nspacesbefore = 0;
+    b32 started = 0;
+    {
+        b32 st = 0;
+        for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) {
+            gal_iitem *it = gal_iat_(L, b, k);
+            if (it->kind == GAL_II_TEXT) {
+                gal_lb *TX = &L->X[it->box];
+                i32 p0 = k == s.k ? s.p : 0, p1 = k == e.k ? e.p : TX->npc;
+                for (i32 p = p0; p < p1; p++) {
+                    gal_piece *pc = &L->pc[TX->pc + p];
+                    if (pc->kind == GAL_PK_BREAK) continue;
+                    if (!st && pc->kind == GAL_PK_SPACE && pc->hang) continue;
+                    st = 1;
+                    w += pc->w;
+                    if (pc->kind == GAL_PK_SPACE) nspacesbefore++;
+                    if (!(pc->kind == GAL_PK_SPACE && pc->hang)) { wcontent = w; nspaces = nspacesbefore; }
+                    else if (pc->kind == GAL_PK_SPACE) {}
+                }
+            } else if (k < e.k || (k == e.k && e.p > 0 && it->kind != GAL_II_TEXT)) {
+                if (k == e.k) break;
+                if (it->kind == GAL_II_OPEN) { w += gal_istart_(&L->B[it->box]); wcontent = w; nspaces = nspacesbefore; }
+                else if (it->kind == GAL_II_CLOSE) { w += gal_iend_(&L->B[it->box]); wcontent = w; nspaces = nspacesbefore; }
+                else if (it->kind == GAL_II_ATOMIC) {
+                    gal_box *y = &L->B[it->box];
+                    w += y->margin[3] + y->w + y->margin[1];
+                    wcontent = w;
+                    nspaces = nspacesbefore;
+                    st = 1;
+                }
+            }
+        }
+        // the space before trailing content counts only up to the content
+        (void)nspaces;
+    }
+    // alignment
+    f32 avail = avr - startx;
+    i32 ta = bs->text_align;
+    if (mode && bs->text_align_last != GAL_TEXTALIGNLAST_AUTO) {
+        static u8 const map[] = {GAL_TEXTALIGN_START, GAL_TEXTALIGN_START, GAL_TEXTALIGN_END, GAL_TEXTALIGN_LEFT,
+                                 GAL_TEXTALIGN_RIGHT, GAL_TEXTALIGN_CENTER, GAL_TEXTALIGN_JUSTIFY, GAL_TEXTALIGN_START};
+        ta = map[bs->text_align_last];
+    } else if (mode && ta == GAL_TEXTALIGN_JUSTIFY) ta = GAL_TEXTALIGN_START;
+    b32 rtl = bs->direction == GAL_DIRECTION_RTL;
+    f32 slack = avail - wcontent, off = 0, extra = 0;
+    switch (ta) {
+    case GAL_TEXTALIGN_START: case GAL_TEXTALIGN_MATCH_PARENT: off = rtl ? slack : 0; break;
+    case GAL_TEXTALIGN_END: off = rtl ? 0 : slack; break;
+    case GAL_TEXTALIGN_LEFT: case GAL_TEXTALIGN_WEBKIT_LEFT: off = 0; break;
+    case GAL_TEXTALIGN_RIGHT: case GAL_TEXTALIGN_WEBKIT_RIGHT: off = slack; break;
+    case GAL_TEXTALIGN_CENTER: case GAL_TEXTALIGN_WEBKIT_CENTER: off = slack / 2; break;
+    case GAL_TEXTALIGN_JUSTIFY: if (nspaces > 0 && slack > 0) extra = slack / (f32)nspaces; break;
+    }
+    if (off < 0 && ta != GAL_TEXTALIGN_LEFT) off = rtl ? off : 0;   // overflowing lines start at the start edge
+    if (slack < 0) off = rtl ? slack : 0;
+
+    // vertical metrics: the root inline box and every inline box met
+    gal_vbox vb[GAL_MAX_DEPTH + 64];
+    i32 nvb = 0;
+    f32 ra, rd, rlh;
+    gal_boxmetrics_(L, bs, &ra, &rd, &rlh);
+    vb[0].box = b;
+    vb[0].base = 0;
+    vb[0].ctop = -ra;
+    vb[0].cbot = rd;
+    vb[0].top = -ra - (rlh - ra - rd) / 2;
+    vb[0].bot = vb[0].top + rlh;
+    vb[0].va = 0;
+    nvb = 1;
+    i32 vstk[GAL_MAX_DEPTH + 1];   // vb index of the open boxes
+    i32 nv = 1;
+    vstk[0] = 0;
+    // open boxes continuing from earlier lines
+    for (i32 q = 0; q < nopen && nvb < GAL_MAX_DEPTH + 60; q++) {
+        gal_box *y = &L->B[openstk[q]];
+        f32 a, d, lh;
+        gal_boxmetrics_(L, y->style, &a, &d, &lh);
+        gal_vbox *pv = &vb[vstk[nv - 1]];
+        gal_vbox *v = &vb[nvb];
+        v->box = openstk[q];
+        v->va = y->style->vertical_align;
+        v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
+        v->ctop = v->base - a;
+        v->cbot = v->base + d;
+        v->top = v->base - a - (lh - a - d) / 2;
+        v->bot = v->top + lh;
+        vstk[nv++] = nvb++;
+    }
+
+    // pass B: horizontal placement
+    i32 line = L->nln;
+    gal_line *ln = PUSH(L->t, L->ln, L->nln, L->cln);
+    ln->box = b;
+    f32 cx = startx + off;
+    i32 fragstart[GAL_MAX_DEPTH + 1];   // x where each open box's fragment starts
+    for (i32 q = 1; q < nv; q++) fragstart[q] = (i32)L->nfr, fragstart[q] = 0;
+    f32 fx0[GAL_MAX_DEPTH + 1];
+    for (i32 q = 1; q < nv; q++) fx0[q] = cx;
+    i32 run0 = L->nrn, frag0 = L->nfr;
+    started = 0;
+    i32 lastcontentrun = -1;
+    (void)lastcontentrun;
+    (void)fragstart;
+    // atomics placed on this line, for the vertical pass
+    i32 atom[256], natom = 0;
+    i32 atomvb[256];
+    for (i32 k = s.k; k <= e.k && k < L->X[b].nit; k++) {
+        gal_iitem *it = gal_iat_(L, b, k);
+        if (k == e.k && !(it->kind == GAL_II_TEXT && e.p > 0)) break;
+        if (it->kind == GAL_II_TEXT) {
+            i32 tb = it->box;
+            gal_lb *TX = &L->X[tb];
+            i32 p0 = k == s.k ? s.p : 0, p1 = k == e.k ? e.p : TX->npc;
+            gal_run *r = 0;
+            f32 rx = cx;
+            for (i32 p = p0; p < p1; p++) {
+                gal_piece *pc = &L->pc[TX->pc + p];
+                if (pc->kind == GAL_PK_BREAK) continue;
+                if (!started && pc->kind == GAL_PK_SPACE && pc->hang) continue;
+                started = 1;
+                f32 pw = pc->w + (pc->kind == GAL_PK_SPACE ? extra : 0);
+                if (!r) {
+                    r = PUSH(L->t, L->rn, L->nrn, L->crn);
+                    r->box = tb;
+                    r->line = line;
+                    r->node = L->B[tb].kind == GAL_BOX_TEXT ? L->B[tb].node : -1;
+                    r->off = pc->soff;
+                    r->text.data = TX->text.data + pc->off;
+                    r->x = cx;
+                    r->font = L->B[tb].style->font;
+                    r->size = L->B[tb].style->font_size;
+                    rx = cx;
+                }
+                r->len = pc->soff + pc->slen - r->off;
+                r->text.len = TX->text.data + pc->off + pc->len - r->text.data;
+                cx += pw;
+                if (!(pc->kind == GAL_PK_SPACE && pc->hang)) r->w = cx - rx;
+                if (p + 1 < TX->npc && L->pc[TX->pc + p + 1].brk == GAL_BRK_HYPHEN && p + 1 == p1) r->hyphen = 1;
+            }
+            if (r && !r->w && !r->text.len) { L->nrn--; }
+            continue;
+        }
+        if (it->kind == GAL_II_OPEN) {
+            gal_box *y = &L->B[it->box];
+            started = 1;
+            f32 a, d, lh;
+            gal_boxmetrics_(L, y->style, &a, &d, &lh);
+            if (nvb < GAL_MAX_DEPTH + 60 && nv < GAL_MAX_DEPTH) {
+                gal_vbox *pv = &vb[vstk[nv - 1]];
+                gal_vbox *v = &vb[nvb];
+                v->box = it->box;
+                v->va = y->style->vertical_align;
+                v->base = pv->base + gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
+                v->ctop = v->base - a;
+                v->cbot = v->base + d;
+                v->top = v->base - a - (lh - a - d) / 2;
+                v->bot = v->top + lh;
+                fx0[nv] = cx + y->margin[3];
+                vstk[nv++] = nvb++;
+            }
+            cx += gal_istart_(y);
+            continue;
+        }
+        if (it->kind == GAL_II_CLOSE) {
+            gal_box *y = &L->B[it->box];
+            cx += y->border[1] + y->padding[1];
+            // close the fragment
+            if (nv > 1) {
+                gal_vbox *v = &vb[vstk[nv - 1]];
+                gal_frag *f = PUSH(L->t, L->fr, L->nfr, L->cfr);
+                f->box = it->box;
+                f->line = line;
+                f->x = fx0[nv - 1];
+                f->w = cx - fx0[nv - 1];
+                f->y = v->ctop - y->padding[0] - y->border[0];   // relative to the baseline for now
+                f->h = (v->cbot - v->ctop) + y->padding[0] + y->border[0] + y->padding[2] + y->border[2];
+                nv--;
+            }
+            cx += y->margin[1];
+            continue;
+        }
+        if (it->kind == GAL_II_ATOMIC) {
+            gal_box *y = &L->B[it->box];
+            started = 1;
+            y->x = cx + y->margin[3];
+            cx += y->margin[3] + y->w + y->margin[1];
+            if (natom < 256) {
+                atom[natom] = it->box;
+                atomvb[natom] = vstk[nv - 1];
+                natom++;
+            }
+            continue;
+        }
+        if (it->kind == GAL_II_BR) {
+            gal_box *y = &L->B[it->box];
+            y->x = cx;
+            y->w = 0;
+            if (natom < 256) { atom[natom] = it->box; atomvb[natom] = vstk[nv - 1]; natom++; }
+            continue;
+        }
+        if (it->kind == GAL_II_ABS) {
+            L->X[it->box].sx = cx;
+            L->X[it->box].sy = I->y;
+            L->X[it->box].srel = b;
+            continue;
+        }
+    }
+    // boxes still open at the line end: their fragments end here
+    for (i32 q = nv - 1; q >= 1; q--) {
+        gal_vbox *v = &vb[vstk[q]];
+        gal_box *y = &L->B[v->box];
+        gal_frag *f = PUSH(L->t, L->fr, L->nfr, L->cfr);
+        f->box = v->box;
+        f->line = line;
+        f->x = fx0[q];
+        f->w = cx - fx0[q];
+        f->y = v->ctop - y->padding[0] - y->border[0];
+        f->h = (v->cbot - v->ctop) + y->padding[0] + y->border[0] + y->padding[2] + y->border[2];
+    }
+    // atomic inlines: their extents around their baselines
+    for (i32 q = 0; q < natom; q++) {
+        gal_box *y = &L->B[atom[q]];
+        gal_vbox *pv = &vb[atomvb[q]];
+        if (y->kind == GAL_BOX_BR) {
+            // a <br> is as tall as its font's content area, on the baseline
+            f32 a, d, lh;
+            gal_boxmetrics_(L, y->style, &a, &d, &lh);
+            y->y = pv->base - a;   // relative to the baseline for now
+            y->h = a + d;
+            continue;
+        }
+        f32 mh = y->margin[0] + y->h + y->margin[2];
+        // the baseline: the last line's (inline-block with visible
+        // overflow), else the bottom margin edge
+        f32 asc;
+        gal_lb *YX = &L->X[atom[q]];
+        b32 hasbase = y->kind == GAL_BOX_BLOCK && !(y->flags & GAL_BF_SCROLL) && YX->lastbase >= 0;
+        if (y->kind == GAL_BOX_FLEX || y->kind == GAL_BOX_GRID) hasbase = y->baseline >= 0, asc = y->margin[0] + y->baseline;
+        if (hasbase && y->kind == GAL_BOX_BLOCK) asc = y->margin[0] + YX->lastbase;
+        else if (!hasbase) asc = mh;
+        else asc = y->margin[0] + y->baseline;
+        f32 a, d, lh;
+        gal_boxmetrics_(L, y->style, &a, &d, &lh);
+        f32 shift = 0;
+        i32 va = y->style->vertical_align;
+        if (va == GAL_VALIGN_MIDDLE) {
+            gal_metrics m;
+            gal_zero_(&m, (iz)sizeof(m));
+            gal_hostmetrics_(L->cx, L->B[pv->box].style->font, L->B[pv->box].style->font_size, &m);
+            shift = -m.xheight / 2 + mh / 2 - asc + asc;   // center at baseline - xheight/2
+            f32 top = pv->base - m.xheight / 2 - mh / 2;
+            if (nvb < GAL_MAX_DEPTH + 60) {
+                gal_vbox *v = &vb[nvb++];
+                v->box = atom[q];
+                v->va = va;
+                v->top = top;
+                v->bot = top + mh;
+                v->base = top + asc;
+                v->ctop = v->top;
+                v->cbot = v->bot;
+            }
+            y->y = top + y->margin[0];
+            continue;
+        } else if (va == GAL_VALIGN_TEXT_TOP) {
+            f32 pa, pd, plh;
+            gal_boxmetrics_(L, L->B[pv->box].style, &pa, &pd, &plh);
+            shift = -pa + asc;
+        } else if (va == GAL_VALIGN_TEXT_BOTTOM) {
+            f32 pa, pd, plh;
+            gal_boxmetrics_(L, L->B[pv->box].style, &pa, &pd, &plh);
+            shift = pd - (mh - asc);
+        } else if (va == GAL_VALIGN_LENGTH) shift = -gal_lenpx_(&y->style->vertical_align_len, lh);
+        else if (va == GAL_VALIGN_SUB || va == GAL_VALIGN_SUPER) shift = gal_vshift_(L, y->style, L->B[pv->box].style, a, d, lh);
+        f32 base = pv->base + shift;
+        if (nvb < GAL_MAX_DEPTH + 60) {
+            gal_vbox *v = &vb[nvb++];
+            v->box = atom[q];
+            v->va = va;
+            v->base = base;
+            v->top = base - asc;
+            v->bot = v->top + mh;
+            v->ctop = v->top;
+            v->cbot = v->bot;
+        }
+        y->y = base - asc + y->margin[0];
+    }
+    // the line box: from the highest top to the lowest bottom (top- and
+    // bottom-aligned boxes are placed after)
+    f32 top = 0, bot = 0;
+    b32 have = 0;
+    for (i32 q = 0; q < nvb; q++) {
+        if (vb[q].va == GAL_VALIGN_TOP || vb[q].va == GAL_VALIGN_BOTTOM) continue;
+        if (!have || vb[q].top < top) top = vb[q].top;
+        if (!have || vb[q].bot > bot) bot = vb[q].bot;
+        have = 1;
+    }
+    for (i32 q = 0; q < nvb; q++) {
+        if (vb[q].va != GAL_VALIGN_TOP && vb[q].va != GAL_VALIGN_BOTTOM) continue;
+        f32 h = vb[q].bot - vb[q].top;
+        if (h > bot - top) {
+            if (vb[q].va == GAL_VALIGN_TOP) bot = top + h; else top = bot - h;
+        }
+        f32 nt = vb[q].va == GAL_VALIGN_TOP ? top : bot - h;
+        f32 dy = nt - vb[q].top;
+        vb[q].top += dy; vb[q].bot += dy; vb[q].base += dy; vb[q].ctop += dy; vb[q].cbot += dy;
+        gal_box *y = &L->B[vb[q].box];
+        if (vb[q].box != b && (y->kind != GAL_BOX_INLINE)) y->y += dy;
+        // fragments of a top/bottom-aligned inline box move with it
+        for (i32 f = frag0; f < L->nfr; f++) if (L->fr[f].box == vb[q].box) L->fr[f].y += dy;
+    }
+    f32 lineh = bot - top;
+    if (mode == 3) lineh = 0;
+    f32 basey = I->y - top;   // the root baseline, container coordinates
+    if (mode == 3) basey = I->y;
+    ln->x = startx;
+    ln->y = I->y;
+    ln->w = avr - startx;
+    ln->h = lineh;
+    ln->baseline = basey;
+    // make vertical positions container-relative
+    for (i32 r = run0; r < L->nrn; r++) {
+        gal_run *rn = &L->rn[r];
+        gal_box *tb = &L->B[rn->box];
+        // the text's inline box: its parent (or the container)
+        i32 owner = tb->kind == GAL_BOX_MARKER ? b : tb->parent;
+        f32 base = 0;
+        for (i32 q = 0; q < nvb; q++) if (vb[q].box == owner) { base = vb[q].base; break; }
+        f32 a, d, lh;
+        gal_boxmetrics_(L, tb->style, &a, &d, &lh);
+        rn->y = basey + base - a;
+        rn->h = a + d;
+        rn->baseline = basey + base;
+    }
+    for (i32 f = frag0; f < L->nfr; f++) L->fr[f].y += basey;
+    for (i32 q = 0; q < natom; q++) L->B[atom[q]].y += basey;
+    if (mode != 3) {
+        if (I->firstbaseline < 0) I->firstbaseline = basey;
+        I->lastbaseline = basey;
+        I->y += lineh;
+    }
+    if (mode == 3 && L->nrn == run0 && L->nfr == frag0) L->nln--;   // nothing on it
+    else if (mode == 3) ln->h = 0;
+    I->first = 0;
+}
+
+// ---- block layout ----
+
+static b32 gal_isbfc_(gal_L *L, i32 b)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    if (x->parent < 0) return 1;
+    if (x->flags & (GAL_BF_FLOAT | GAL_BF_ABS | GAL_BF_INLINE | GAL_BF_SCROLL)) return 1;
+    if (x->kind != GAL_BOX_BLOCK) return 1;
+    if (s->display == GAL_DISPLAY_FLOW_ROOT || s->display == GAL_DISPLAY_TABLE_CELL ||
+        s->display == GAL_DISPLAY_TABLE_CAPTION || s->display == GAL_DISPLAY_INLINE_BLOCK ||
+        s->display == GAL_DISPLAY_TABLE || s->display == GAL_DISPLAY_INLINE_TABLE) return 1;
+    i32 p = x->parent;
+    if (p >= 0 && (L->B[p].kind == GAL_BOX_FLEX || L->B[p].kind == GAL_BOX_GRID)) return 1;
+    if (s->overflow_x == GAL_OVERFLOW_CLIP || s->overflow_y == GAL_OVERFLOW_CLIP) return 0;
+    return 0;
+}
+
+// The content width a block will get from a containing block width
+// (for margin look-ahead: percentages in its children's margins).
+static f32 gal_estcontentw_(gal_box *x, f32 cbw)
+{
+    f32 w = gal_boxsize_(x, &x->style->width, cbw, 1);
+    if (w < 0) w = cbw - x->margin[1] - x->margin[3];
+    w -= gal_pbh_(x);
+    return w < 0 ? 0 : w;
+}
+
+static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw);
+
+// Margins collapsing at the top of in-flow block b (its own and, through
+// it, its first children's), and whether it is empty (margins collapse
+// through it).
+static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth)
+{
+    gal_box *x = &L->B[b];
+    gal_edges_(x, cbw);
+    gal_strut s = {0, 0};
+    gal_sadd_(&s, x->margin[0]);
+    if (depth > 64 || gal_isbfc_(L, b) || x->border[0] || x->padding[0] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK) return s;
+    f32 inner = gal_estcontentw_(x, cbw);
+    for (i32 c = x->first; c >= 0; c = L->B[c].next) {
+        gal_box *y = &L->B[c];
+        if (gal_isoof_(y) || y->kind == GAL_BOX_MARKER) continue;
+        gal_sjoin_(&s, gal_topstrut_(L, c, inner, depth + 1));
+        if (y->style->clear != GAL_CLEAR_NONE) break;
+        if (!gal_isempty_(L, c, inner)) break;
+        // an empty child: its bottom margin joins too, then the next child
+        gal_sadd_(&s, y->margin[2]);
+    }
+    gal_edges_(x, cbw);
+    return s;
+}
+
+static b32 gal_isempty_(gal_L *L, i32 b, f32 cbw)
+{
+    gal_lb *X = &L->X[b];
+    if (X->emptydone) return X->empty;
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    b32 e = x->kind == GAL_BOX_BLOCK && !gal_isbfc_(L, b) && !x->border[0] && !x->border[2] &&
+            !x->padding[0] && !x->padding[2];
+    if (e) {
+        gal_len const *h = &s->height, *mh = &s->min_height;
+        if (h->kind == GAL_L_LEN && (h->px != 0 || (h->haspct && h->pct != 0))) e = 0;
+        if (mh->kind == GAL_L_LEN && (mh->px != 0 || (mh->haspct && mh->pct != 0))) e = 0;
+    }
+    if (e && X->ifc) {
+        for (i32 k = 0; k < X->nit && e; k++) {
+            gal_iitem *it = gal_iat_(L, b, k);
+            if (it->kind == GAL_II_TEXT) {
+                gal_lb *TX = &L->X[it->box];
+                for (i32 p = 0; p < TX->npc; p++) {
+                    gal_piece *pc = &L->pc[TX->pc + p];
+                    if (pc->kind != GAL_PK_SPACE || !pc->hang) { e = 0; break; }
+                }
+            } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_BR || it->kind == GAL_II_BLOCK) e = 0;
+            else if (it->kind == GAL_II_OPEN) {
+                gal_box *y = &L->B[it->box];
+                gal_edges_(y, cbw);
+                if (y->margin[1] || y->margin[3] || y->border[1] || y->border[3] || y->padding[1] || y->padding[3]) e = 0;
+            }
+        }
+    } else if (e) {
+        f32 inner = gal_estcontentw_(x, cbw);
+        for (i32 c = x->first; c >= 0 && e; c = L->B[c].next) {
+            gal_box *y = &L->B[c];
+            if (gal_isoof_(y)) continue;
+            if (y->kind == GAL_BOX_MARKER) { e = 0; break; }
+            gal_edges_(y, inner);
+            if (!gal_isempty_(L, c, inner)) e = 0;
+        }
+    }
+    X->empty = (u8)e;
+    X->emptydone = 1;
+    return e;
+}
+
+// The used width of an in-flow block-level box in a block container
+// (CSS 2.1 10.3.3), and its horizontal margins. avail is the width of the
+// space it goes in (the containing block, or less beside floats).
+static void gal_blockwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    gal_edges_(x, cbw);
+    b32 ml = s->margin[3].kind == GAL_L_AUTO, mr = s->margin[1].kind == GAL_L_AUTO;
+    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    b32 shrink = s->display == GAL_DISPLAY_TABLE || L->X[b].replaced;
+    if (s->width.kind == GAL_L_FIT_CONTENT || s->width.kind == GAL_L_MIN_CONTENT || s->width.kind == GAL_L_MAX_CONTENT) {
+        f32 mn, mx;
+        gal_intrinsic_(L, b, &mn, &mx);
+        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
+        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
+        else { f32 av = avail - x->margin[1] - x->margin[3]; w = mx < av ? mx : av; if (w < mn) w = mn; }
+    }
+    if (w < 0) {
+        if (shrink) {
+            f32 mn, mx;
+            gal_intrinsic_(L, b, &mn, &mx);
+            f32 av = avail - x->margin[1] - x->margin[3];
+            w = mx < av ? mx : av;
+            if (w < mn) w = mn;
+        } else {
+            w = avail - x->margin[1] - x->margin[3];
+            if (w < gal_pbh_(x)) w = gal_pbh_(x);
+            ml = mr = 0;
+        }
+    }
+    w = gal_clampw_(L, b, w, cbw);
+    f32 rest = avail - w - (ml ? 0 : x->margin[3]) - (mr ? 0 : x->margin[1]);
+    if (ml && mr) { x->margin[3] = rest > 0 ? rest / 2 : 0; x->margin[1] = rest > 0 ? rest - x->margin[3] : rest; }
+    else if (ml) x->margin[3] = rest;
+    else if (mr) x->margin[1] = rest;
+    else if (s->direction == GAL_DIRECTION_RTL) x->margin[3] = avail - w - x->margin[1];
+    else x->margin[1] = avail - w - x->margin[3];
+    x->w = w;
+    L->X[b].wset = 1;
+}
+
+// min-width and max-width applied to a border-box width.
+static f32 gal_clampw_(gal_L *L, i32 b, f32 w, f32 cbw)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    f32 mx = gal_boxsize_(x, &s->max_width, cbw, 1);
+    if (s->max_width.kind == GAL_L_MIN_CONTENT || s->max_width.kind == GAL_L_MAX_CONTENT || s->max_width.kind == GAL_L_FIT_CONTENT) {
+        f32 a, c;
+        gal_intrinsic_(L, b, &a, &c);
+        mx = s->max_width.kind == GAL_L_MIN_CONTENT ? a : c;
+    }
+    if (mx >= 0 && w > mx) w = mx;
+    f32 mn = gal_boxsize_(x, &s->min_width, cbw, 1);
+    if (s->min_width.kind == GAL_L_MIN_CONTENT || s->min_width.kind == GAL_L_MAX_CONTENT || s->min_width.kind == GAL_L_FIT_CONTENT) {
+        f32 a, c;
+        gal_intrinsic_(L, b, &a, &c);
+        mn = s->min_width.kind == GAL_L_MAX_CONTENT ? c : a;
+    }
+    if (mn >= 0 && w < mn) w = mn;
+    if (w < gal_pbh_(x)) w = gal_pbh_(x);
+    return w;
+}
+
+static f32 gal_clamph_(gal_box const *x, f32 h, f32 cbh)
+{
+    gal_cstyle const *s = x->style;
+    f32 mx = gal_boxsize_(x, &s->max_height, cbh, 0);
+    if (mx >= 0 && h > mx) h = mx;
+    f32 mn = gal_boxsize_(x, &s->min_height, cbh, 0);
+    if (mn >= 0 && h < mn) h = mn;
+    if (h < gal_pbv_(x)) h = gal_pbv_(x);
+    return h;
+}
+
+// Shrink-to-fit width (floats, absolutely positioned boxes, inline
+// blocks): min(max(min-content, available), max-content), clamped.
+static void gal_shrinkwidth_(gal_L *L, i32 b, f32 cbw, f32 avail)
+{
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    gal_edges_(x, cbw);
+    f32 w = gal_boxsize_(x, &s->width, cbw, 1);
+    if (w < 0) {
+        f32 mn, mx;
+        gal_intrinsic_(L, b, &mn, &mx);
+        if (s->width.kind == GAL_L_MIN_CONTENT) w = mn;
+        else if (s->width.kind == GAL_L_MAX_CONTENT) w = mx;
+        else {
+            f32 av = avail - x->margin[1] - x->margin[3];
+            w = mx < av ? mx : av;
+            if (w < mn) w = mn;
+        }
+        if (s->width.kind == GAL_L_STRETCH) w = avail - x->margin[1] - x->margin[3];
+    }
+    x->w = gal_clampw_(L, b, w, cbw);
+    L->X[b].wset = 1;
+}
+
+// Replaced elements: CSS 2.1 10.3.2 and 10.6.2 with min and max.
+static void gal_replacedsizes_(gal_L *L, i32 b, f32 cbw, f32 cbh, f32 *ow, f32 *oh)
+{
+    gal_box *x = &L->B[b];
+    gal_lb *X = &L->X[b];
+    gal_cstyle const *s = x->style;
+    f32 pbh = gal_pbh_(x), pbv = gal_pbv_(x);
+    f32 w = gal_boxsize_(x, &s->width, cbw, 1), h = gal_boxsize_(x, &s->height, cbh, 0);
+    if (w >= 0) w -= pbh;
+    if (h >= 0) h -= pbv;
+    f32 ratio = X->ir;
+    if (!s->aspect_auto && s->aspect_ratio > 0) ratio = s->aspect_ratio;
+    else if (s->aspect_ratio > 0 && ratio <= 0) ratio = s->aspect_ratio;
+    if (w < 0 && h < 0) {
+        if (X->hasiw) w = X->iw;
+        if (X->hasih) h = X->ih;
+        if (w < 0 && h >= 0 && ratio > 0) w = h * ratio;
+        if (h < 0 && w >= 0 && ratio > 0) h = w / ratio;
+        if (w < 0) w = 300;
+        if (h < 0) h = ratio > 0 ? w / ratio : 150;
+        // min and max with the ratio kept (CSS 2.1 10.4 table, simplified)
+        f32 mxw = gal_boxsize_(x, &s->max_width, cbw, 1), mnw = gal_boxsize_(x, &s->min_width, cbw, 1);
+        f32 mxh = gal_boxsize_(x, &s->max_height, cbh, 0), mnh = gal_boxsize_(x, &s->min_height, cbh, 0);
+        if (mxw >= 0) mxw -= pbh;
+        if (mnw >= 0) mnw -= pbh;
+        if (mxh >= 0) mxh -= pbv;
+        if (mnh >= 0) mnh -= pbv;
+        if (mxw >= 0 && w > mxw) { if (ratio > 0) h = mxw / ratio; w = mxw; }
+        if (mxh >= 0 && h > mxh) { if (ratio > 0) w = mxh * ratio; h = mxh; }
+        if (mnw > 0 && w < mnw) { if (ratio > 0) h = mnw / ratio; w = mnw; }
+        if (mnh > 0 && h < mnh) { if (ratio > 0) w = mnh * ratio; h = mnh; }
+    } else if (w < 0) {
+        w = ratio > 0 ? h * ratio : X->hasiw ? X->iw : 300;
+    } else if (h < 0) {
+        h = ratio > 0 ? w / ratio : X->hasih ? X->ih : 150;
+    }
+    *ow = w + pbh;
+    *oh = h + pbv;
+}
+
+// ---- intrinsic sizes ----
+
+static void gal_ifcintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
+{
+    gal_lb *X = &L->X[b];
+    f32 mn = 0, mx = 0, line = 0, word = 0;
+    b32 started = 0;
+    for (i32 k = 0; k < X->nit; k++) {
+        gal_iitem *it = gal_iat_(L, b, k);
+        if (it->kind == GAL_II_TEXT) {
+            gal_lb *TX = &L->X[it->box];
+            for (i32 p = 0; p < TX->npc; p++) {
+                gal_piece *pc = &L->pc[TX->pc + p];
+                if (pc->kind == GAL_PK_BREAK) {
+                    if (line > mx) mx = line;
+                    if (word > mn) mn = word;
+                    line = word = 0;
+                    started = 0;
+                    continue;
+                }
+                if (pc->kind == GAL_PK_SPACE && pc->hang) {
+                    if (word > mn) mn = word;
+                    word = 0;
+                    if (started) line += pc->w;
+                    continue;
+                }
+                if (pc->brk && word > mn) { mn = word; word = 0; }
+                if (pc->brk) word = 0;
+                word += pc->w;
+                line += pc->w;
+                started = 1;
+            }
+        } else if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE) {
+            gal_box *y = &L->B[it->box];
+            gal_edges_(y, 0);
+            f32 e = it->kind == GAL_II_OPEN ? gal_istart_(y) : gal_iend_(y);
+            line += e;
+            word += e;
+        } else if (it->kind == GAL_II_ATOMIC || it->kind == GAL_II_FLOAT || it->kind == GAL_II_BLOCK) {
+            f32 a, c;
+            gal_intrinsic_(L, it->box, &a, &c);
+            gal_box *y = &L->B[it->box];
+            gal_edges_(y, 0);
+            f32 m = y->margin[1] + y->margin[3];
+            if (word > mn) mn = word;
+            word = 0;
+            if (a + m > mn) mn = a + m;
+            if (it->kind == GAL_II_BLOCK) { if (line > mx) mx = line; if (c + m > mx) mx = c + m; line = 0; started = 0; }
+            else { line += c + m; started = 1; }
+        } else if (it->kind == GAL_II_BR) {
+            if (line > mx) mx = line;
+            if (word > mn) mn = word;
+            line = word = 0;
+            started = 0;
+        }
+    }
+    if (line > mx) mx = line;
+    if (word > mn) mn = word;
+    // trailing spaces do not count
+    *minc = mn;
+    *maxc = mx < mn ? mn : mx;
+}
+
+static void gal_flexintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc);
+
+// The min-content and max-content border-box widths of a box. Memoized;
+// recursion is bounded by the tree depth.
+static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
+{
+    gal_lb *X = &L->X[b];
+    if (X->hasintr & 1) { *minc = X->minc; *maxc = X->maxc; return; }
+    gal_box *x = &L->B[b];
+    gal_cstyle const *s = x->style;
+    gal_edges_(x, 0);
+    f32 pb = gal_pbh_(x), mn = 0, mx = 0;
+    if (X->replaced) {
+        f32 w, h;
+        gal_replacedsizes_(L, b, 0, -1, &w, &h);
+        mn = mx = w - pb;
+        if (s->width.haspct || s->max_width.haspct) mn = 0;   // percentages: compressible
+    } else if (x->kind == GAL_BOX_FLEX) {
+        gal_flexintrinsic_(L, b, &mn, &mx);
+    } else if (x->kind == GAL_BOX_GRID) {
+        gal_gridintrinsic_(L, b, &mn, &mx);
+    } else if (X->ifc) {
+        gal_ifcintrinsic_(L, b, &mn, &mx);
+    } else {
+        f32 fl = 0;   // floats side by side add up
+        for (i32 c = x->first; c >= 0; c = L->B[c].next) {
+            gal_box *y = &L->B[c];
+            if ((y->flags & GAL_BF_ABS) || y->kind == GAL_BOX_MARKER) continue;
+            f32 a, cc;
+            gal_intrinsic_(L, c, &a, &cc);
+            gal_edges_(y, 0);
+            f32 m = (y->style->margin[1].kind == GAL_L_AUTO ? 0 : y->margin[1]) + (y->style->margin[3].kind == GAL_L_AUTO ? 0 : y->margin[3]);
+            if (y->style->margin[1].haspct) m -= y->margin[1];
+            if (y->style->margin[3].haspct) m -= y->margin[3];
+            if (a + m > mn) mn = a + m;
+            if (y->flags & GAL_BF_FLOAT) {
+                if (y->style->clear != GAL_CLEAR_NONE) fl = 0;
+                fl += cc + m;
+                if (fl > mx) mx = fl;
+            } else {
+                fl = 0;
+                if (cc + m > mx) mx = cc + m;
+            }
+        }
+    }
+    // a definite width is the intrinsic size
+    gal_len const *w = &s->width;
+    if (w->kind == GAL_L_LEN && !w->haspct) {
+        f32 v = w->px - (s->box_sizing == GAL_BOXSIZING_BORDER_BOX ? pb : 0);
+        if (v < 0) v = 0;
+        mn = mx = v;
+    }
+    mn += pb;
+    mx += pb;
+    // min-width and max-width (lengths only)
+    gal_len const *mw = &s->max_width, *nw = &s->min_width;
+    if (mw->kind == GAL_L_LEN && !mw->haspct) {
+        f32 v = mw->px + (s->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? pb : 0);
+        if (mx > v) mx = v;
+        if (mn > v) mn = v;
+    }
+    if (nw->kind == GAL_L_LEN && !nw->haspct) {
+        f32 v = nw->px + (s->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? pb : 0);
+        if (mx < v) mx = v;
+        if (mn < v) mn = v;
+    }
+    if (mx < mn) mx = mn;
+    X->minc = mn;
+    X->maxc = mx;
+    X->hasintr |= 1;
+    *minc = mn;
+    *maxc = mx;
+}
+
+// ---- flow layout ----
+
+// Lay out the children of block container b (block children, or inline
+// content). Returns the content height; sets the box's bottom strut.
+static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
+{
+    gal_box *x = &L->B[b];
+    gal_lb *X = &L->X[b];
+    f32 cw = x->w - gal_pbh_(x);
+    f32 top = x->border[0] + x->padding[0];
+    f32 cl = x->border[3] + x->padding[3];
+    if (X->ifc) {
+        f32 h;
+        gal_lifc_(L, b, c, &h);
+        *collapsebottom = 0;
+        X->bstrut.pos = X->bstrut.neg = 0;
+        if (X->nit && L->B[b].nlines == 0 && h == 0) *collapsebottom = 1;
+        return h;
+    }
+    b32 bfc = gal_isbfc_(L, b);
+    b32 collapsetop = !bfc && !x->border[0] && !x->padding[0];
+    b32 seen = 0;
+    f32 cursor = top;
+    gal_strut pend = {0, 0};
+    i32 pendfloats[64], npf = 0;
+    f32 lastbase = -1;
+    f32 cbh = c->cbh;
+    // the content box height, for percentages of children
+    f32 h0 = gal_boxsize_(x, &x->style->height, cbh, 0);
+    f32 ccbh = h0 >= 0 ? h0 - gal_pbv_(x) : (X->hset ? x->h - gal_pbv_(x) : -1);
+    for (i32 ch = x->first; ch >= 0; ch = L->B[ch].next) {
+        gal_box *y = &L->B[ch];
+        if (y->kind == GAL_BOX_MARKER) continue;
+        if (y->flags & GAL_BF_ABS) {
+            L->X[ch].sx = cl;
+            L->X[ch].sy = cursor + gal_sres_(pend);
+            L->X[ch].srel = b;
+            continue;
+        }
+        if (y->flags & GAL_BF_FLOAT) {
+            gal_lc fc;
+            gal_zero_(&fc, (iz)sizeof(fc));
+            fc.cbw = cw;
+            fc.cbh = ccbh;
+            gal_lbox_(L, ch, &fc);
+            if (npf < 64) pendfloats[npf++] = ch;
+            else {
+                // too many waiting: place now
+                f32 fw = y->margin[3] + y->w + y->margin[1], fh = y->margin[0] + y->h + y->margin[2];
+                f32 ox, oy, yy = c->by + cursor + gal_sres_(pend), clr = gal_clearance_(c->bfc, y->style->clear);
+                if (clr > yy) yy = clr;
+                gal_placefloat_(L, c->bfc, fw, fh, y->style->float_ == GAL_FLOAT_RIGHT, yy, c->bx + cl, c->bx + cl + cw, &ox, &oy);
+                y->x = ox - c->bx + y->margin[3];
+                y->y = oy - c->by + y->margin[0];
+            }
+            continue;
+        }
+        // an in-flow block-level child
+        gal_strut ts = gal_topstrut_(L, ch, cw, 0);
+        gal_strut s = pend;
+        if (!(collapsetop && !seen)) gal_sjoin_(&s, ts);
+        f32 yy = cursor + gal_sres_(s);
+        // floats waiting for this position
+        for (i32 q = 0; q < npf; q++) {
+            gal_box *f = &L->B[pendfloats[q]];
+            f32 fw = f->margin[3] + f->w + f->margin[1], fh = f->margin[0] + f->h + f->margin[2];
+            f32 ox, oy, fy = c->by + yy, clr = gal_clearance_(c->bfc, f->style->clear);
+            if (clr > fy) fy = clr;
+            gal_placefloat_(L, c->bfc, fw, fh, f->style->float_ == GAL_FLOAT_RIGHT, fy, c->bx + cl, c->bx + cl + cw, &ox, &oy);
+            f->x = ox - c->bx + f->margin[3];
+            f->y = oy - c->by + f->margin[0];
+        }
+        npf = 0;
+        // clearance
+        if (y->style->clear != GAL_CLEAR_NONE) {
+            f32 clr = gal_clearance_(c->bfc, y->style->clear) - c->by;
+            // the hypothetical position (top border edge) is below the floats?
+            if (clr > yy) {
+                // clearance: no collapsing with what comes before
+                f32 withown = cursor + gal_sres_(pend);   // margins before it, resolved
+                (void)withown;
+                yy = clr;
+                seen = 1;
+            }
+        }
+        b32 cbfc = gal_isbfc_(L, ch) || L->X[ch].replaced;
+        f32 avail = cw;
+        f32 xoff = 0;
+        if (cbfc && c->bfc && c->bfc->n) {
+            // a BFC root (or replaced box) goes beside floats, moving down
+            // until it fits
+            gal_blockwidth_(L, ch, cw, cw);
+            f32 need = y->w + y->margin[3] + y->margin[1];
+            b32 autow = y->style->width.kind == GAL_L_AUTO;
+            for (i32 guard = 0; guard < 10000; guard++) {
+                f32 l, r;
+                gal_band_(c->bfc, c->by + yy, c->by + yy + 0.01f, c->bx + cl, c->bx + cl + cw, &l, &r);
+                if (r - l >= need - 0.01f || (autow && r - l > 0) || (l <= c->bx + cl && r >= c->bx + cl + cw)) {
+                    avail = r - l;
+                    xoff = l - (c->bx + cl);
+                    break;
+                }
+                f32 nb = gal_nextfloatbottom_(c->bfc, c->by + yy, c->by + yy + 0.01f);
+                if (nb >= GAL_INF) break;
+                yy = nb - c->by;
+            }
+        }
+        gal_blockwidth_(L, ch, cw, avail);
+        y->x = cl + xoff + y->margin[3];
+        y->y = yy;
+        gal_lc cc;
+        gal_zero_(&cc, (iz)sizeof(cc));
+        cc.cbw = cw;
+        cc.cbh = ccbh;
+        cc.bfc = c->bfc;
+        cc.bx = c->bx + y->x;
+        cc.by = c->by + y->y;
+        gal_lbox_(L, ch, &cc);
+        y = &L->B[ch];
+        if (L->X[ch].empty && !cbfc && y->h == 0) {
+            // margins collapse through it
+            pend = s;
+            gal_sjoin_(&pend, ts);
+            gal_sadd_(&pend, y->margin[2]);
+            if (collapsetop && !seen) y->y = cursor;
+            continue;
+        }
+        if (y->baseline >= 0 && y->kind == GAL_BOX_BLOCK) {
+            if (x->baseline < 0) x->baseline = y->y + y->baseline;
+            if (L->X[ch].lastbase >= 0) lastbase = y->y + L->X[ch].lastbase;
+        } else if (y->baseline >= 0 && x->baseline < 0) x->baseline = y->y + y->baseline;
+        seen = 1;
+        cursor = y->y + y->h;
+        pend = L->X[ch].bstrut;
+    }
+    // floats still waiting
+    for (i32 q = 0; q < npf; q++) {
+        gal_box *f = &L->B[pendfloats[q]];
+        f32 fw = f->margin[3] + f->w + f->margin[1], fh = f->margin[0] + f->h + f->margin[2];
+        f32 ox, oy, fy = c->by + cursor + gal_sres_(pend), clr = gal_clearance_(c->bfc, f->style->clear);
+        if (clr > fy) fy = clr;
+        gal_placefloat_(L, c->bfc, fw, fh, f->style->float_ == GAL_FLOAT_RIGHT, fy, c->bx + cl, c->bx + cl + cw, &ox, &oy);
+        f->x = ox - c->bx + f->margin[3];
+        f->y = oy - c->by + f->margin[0];
+    }
+    X->lastbase = lastbase;
+    b32 hauto = x->style->height.kind == GAL_L_AUTO || !gal_lendef_(&x->style->height, cbh);
+    b32 cb = !bfc && !x->border[2] && !x->padding[2] && hauto && !X->hset;
+    *collapsebottom = cb;
+    f32 end;
+    if (cb && seen) {
+        end = cursor;
+        X->bstrut = pend;
+    } else if (cb && !seen) {
+        end = cursor;   // empty: margins collapse through (the parent joins them)
+        X->bstrut = pend;
+    } else {
+        end = cursor + gal_sres_(pend);
+        X->bstrut.pos = X->bstrut.neg = 0;
+    }
+    if (end < top) end = top;
+    return end - top;
+}

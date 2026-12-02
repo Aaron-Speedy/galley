@@ -116,3 +116,8 @@ void gal_place_child(gal_lctx *, int32_t box, float x, float y);
 // Children are the box's children in doc->boxes.
 typedef void (*gal_layoutfn)(void *ctx, gal_lctx *, int32_t box,
                              float availw, float availh, float *w, float *h);
+
+// A custom display type: "display: <name>" (an identifier; names like
+// --masonry keep clear of future CSS) lays the box's children out with
+// fn. The box is block-level and establishes a formatting context.
+int32_t gal_ext_display(gal_ctx *, gal_str name, gal_layoutfn fn, void *ctx);

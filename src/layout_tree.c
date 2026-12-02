@@ -19,6 +19,9 @@ enum { GAL_II_TEXT, GAL_II_OPEN, GAL_II_CLOSE, GAL_II_ATOMIC, GAL_II_BR,
        GAL_II_FLOAT, GAL_II_ABS, GAL_II_BLOCK };
 typedef struct { u8 kind; i32 box; } gal_iitem;
 
+// A collapsing margin: the largest positive and the most negative.
+typedef struct { f32 pos, neg; } gal_strut;
+
 // Layout scratch per box.
 typedef struct {
     f32 minc, maxc;          // intrinsic border-box inline sizes
@@ -33,6 +36,13 @@ typedef struct {
     f32 sx, sy;              // abs: static position, relative to the parent box
     f32 iw, ih, ir;          // replaced: intrinsic width, height, ratio (0: none)
     u8  hasiw, hasih;
+    f32 lastbase;            // block containers: the last line's baseline (-1 none)
+    u8  wset;                // the caller set the border-box width
+    u8  hset;                // ... and the height (flex and grid stretch)
+    u8  empty;               // block: no content, margins collapse through
+    u8  emptydone;
+    i32 srel;                // abs: the box the static position is relative to
+    gal_strut bstrut;        // in-flow blocks: margins collapsing at the bottom
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)
