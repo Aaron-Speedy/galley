@@ -2,6 +2,8 @@
 // Layout: flexbox (CSS Flexible Box Layout 1, section 9)
 // ----------------------------------------------------------------------
 
+static f32 gal_contentextent_(gal_L *L, i32 b);
+
 typedef struct {
     i32 box;
     f32 base;            // flex base size (border box, main axis)
@@ -180,7 +182,8 @@ static void gal_lflex_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
                     f32 iw = gal_boxsize_(y, &ys->width, cw, 1);
                     if (iw < 0) iw = cw - f->cstart - f->cend;
                     gal_lsized_(L, f->box, iw, -1, cw, -1);
-                    content = L->B[f->box].h;
+                    // the content's own extent, not its height property
+                    content = gal_contentextent_(L, f->box);
                 }
             }
             f32 spec = row ? gal_wsize_(L, f->box, &ys->width, cw, cw) : gal_boxsize_(y, &ys->height, mbasis, 0);

@@ -7,6 +7,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
 static void gal_tablefix_(gal_L *L, i32 b);
 static void gal_tablecollapse_(gal_L *L, i32 b);
 static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth);
+static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *w, f32 *h);
 
 // Lay out box b: its width (unless the caller set it), its content, its
 // height. Children are positioned relative to b.
@@ -201,6 +202,8 @@ static void gal_labs_(gal_L *L, i32 b)
                 cbw = f1->x + f1->w - f0->x - y->border[3] - y->border[1];
                 cbh = f0->h - y->border[0] - y->border[2];
             }
+        } else if (y->kind == GAL_BOX_GRID && gal_gridabscb_(L, cb, b, &cbx, &cby, &cbw, &cbh)) {
+            // a grid area
         } else {
             cbx = y->border[3];
             cby = y->border[0];

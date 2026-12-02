@@ -56,6 +56,8 @@ typedef struct {
     i32 run0, run1, frag0, frag1;   // inline content: runs and fragments of its last layout
     i32 line0;               // the first line made while laying it out (-1 none)
     gal_lcache lc[2];        // measure (height auto) and final (height given)
+    f32 *gx, *gy; i32 ngx, ngy;   // grid containers: line positions (content box)
+    i32 groff, gcoff, gner, gnec;
 } gal_lb;
 
 typedef struct gal_flt gal_flt;   // floats (layout_block.c)

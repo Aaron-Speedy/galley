@@ -375,6 +375,8 @@ static void gal_gridtracks_(gal_L *L, gal_gtrack *tr, i32 nt, gal_gitem *it, i32
 typedef struct {
     gal_gitem *it; i32 ni;
     gal_gtrack *rows, *cols; i32 nr, nc;
+    i32 roff, coff;       // line L is between tracks L - 1 + off and L + off
+    i32 ner, nec;         // explicit tracks
 } gal_gridset;
 
 // Place the items of grid container b; tracks are made (explicit, then
@@ -618,6 +620,8 @@ static void gal_gridplace_(gal_L *L, i32 b, f32 availw, f32 availh, f32 colgap, 
             TT[k].pad0 = 1;   // collapsed: no gaps around it
         }
     }
+    G->roff = roff; G->coff = coff;
+    G->ner = ner; G->nec = nec;
     G->it = it; G->ni = n;
     G->rows = R; G->nr = nrows;
     G->cols = C; G->nc = ncols;
@@ -775,7 +779,60 @@ static void gal_lgrid_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     }
     if (x->baseline < 0) x->baseline = -1;
     L->X[b].lastbase = x->baseline;
+    // the lines, for absolutely positioned children placed by lines: line
+    // k (0-based from the first track) at gx[k], content box coordinates
+    {
+        gal_lb *X = &L->X[b];
+        X->gx = NEW(L->t, G.nc + 1, f32);
+        X->gy = NEW(L->t, G.nr + 1, f32);
+        for (i32 k = 0; k < G.nc; k++) X->gx[k] = colx[k];
+        X->gx[G.nc] = G.nc ? colx[G.nc - 1] + G.cols[G.nc - 1].base : 0;
+        for (i32 k = 0; k < G.nr; k++) X->gy[k] = rowy[k];
+        X->gy[G.nr] = G.nr ? rowy[G.nr - 1] + G.rows[G.nr - 1].base : 0;
+        X->ngx = G.nc + 1; X->ngy = G.nr + 1;
+        X->groff = G.roff; X->gcoff = G.coff;
+        X->gner = G.ner; X->gnec = G.nec;
+    }
     *contenth = gh;
+}
+
+// The containing block of an absolutely positioned child of a grid
+// container placed by grid lines: its grid area (auto lines: the padding
+// edges). Rectangle in the container's border box coordinates; 0 when
+// the child is not placed by lines.
+static b32 gal_gridabscb_(gal_L *L, i32 grid, i32 child, f32 *x0, f32 *y0, f32 *w, f32 *h)
+{
+    gal_box *g = &L->B[grid];
+    gal_lb *X = &L->X[grid];
+    gal_cstyle const *s = g->style, *cs = L->B[child].style;
+    if (!X->gx || L->B[child].parent != grid) return 0;
+    b32 rowsauto = cs->grid_row_start.kind == GAL_GRIDLINE_AUTO && cs->grid_row_end.kind == GAL_GRIDLINE_AUTO;
+    b32 colsauto = cs->grid_column_start.kind == GAL_GRIDLINE_AUTO && cs->grid_column_end.kind == GAL_GRIDLINE_AUTO;
+    if (rowsauto && colsauto) return 0;
+    f32 cl = g->border[3] + g->padding[3], ct = g->border[0] + g->padding[0];
+    // padding box edges
+    f32 px0 = g->border[3], py0 = g->border[0];
+    f32 px1 = g->w - g->border[1], py1 = g->h - g->border[2];
+    for (i32 ax = 0; ax < 2; ax++) {
+        gal_gridline const *a = ax ? &cs->grid_row_start : &cs->grid_column_start;
+        gal_gridline const *e = ax ? &cs->grid_row_end : &cs->grid_column_end;
+        f32 lo = ax ? py0 : px0, hi = ax ? py1 : px1;
+        if (a->kind != GAL_GRIDLINE_AUTO || e->kind != GAL_GRIDLINE_AUTO) {
+            i32 sl, el, sp;
+            b32 au;
+            gal_gridresolve_(L->d, ax ? &s->grid_template_rows : &s->grid_template_columns, s->grid_areas, s->ngrid_areas,
+                             ax, a, e, (ax ? X->gner : X->gnec) + 1, &sl, &el, &au, &sp);
+            if (!au) {
+                f32 const *lines = ax ? X->gy : X->gx;
+                i32 n = ax ? X->ngy : X->ngx, off = ax ? X->groff : X->gcoff;
+                i32 si = sl - 1 + off, ei = el - 1 + off;
+                if (a->kind != GAL_GRIDLINE_AUTO && si >= 0 && si < n) lo = lines[si] + (ax ? ct : cl);
+                if (e->kind != GAL_GRIDLINE_AUTO && ei >= 0 && ei < n) hi = lines[ei] + (ax ? ct : cl);
+            }
+        }
+        if (ax) { *y0 = lo; *h = hi - lo; } else { *x0 = lo; *w = hi - lo; }
+    }
+    return 1;
 }
 
 static void gal_gridintrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
