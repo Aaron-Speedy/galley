@@ -23392,6 +23392,30 @@ static b32 gal_linehascontent_(gal_L *L, i32 b, gal_ipos s, gal_ipos e)
 }
 
 // Lay out the inline content of block container b.
+// The block-level box at the start (last: the end) of block container b's
+// inline content, when nothing but collapsible space, inline box edges and
+// out-of-flow boxes comes before (after) it; else -1. Its margins collapse
+// through b's anonymous wrapper like those of a first (last) child.
+static i32 gal_ifcedgeblock_(gal_L *L, i32 b, b32 last)
+{
+    gal_lb *X = &L->X[b];
+    for (i32 q = 0; q < X->nit; q++) {
+        gal_iitem *it = gal_iat_(L, b, last ? X->nit - 1 - q : q);
+        if (it->kind == GAL_II_BLOCK) return it->box;
+        if (it->kind == GAL_II_OPEN || it->kind == GAL_II_CLOSE || it->kind == GAL_II_FLOAT || it->kind == GAL_II_ABS) continue;
+        if (it->kind != GAL_II_TEXT) return -1;
+        gal_lb *TX = &L->X[it->box];
+        for (i32 k = 0; k < TX->npc; k++) {
+            gal_piece *pc = &L->pc[TX->pc + k];
+            if (pc->kind != GAL_PK_SPACE || !pc->hang) return -1;
+        }
+    }
+    return -1;
+}
+
+static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 fl);
+static b32 gal_isbfc_(gal_L *L, i32 b);
+
 static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
 {
     gal_box *x = &L->B[b];
@@ -23434,6 +23458,12 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     i32 nopen = 0;
     gal_ipos pos = {0, 0};
     gal_bfc *F = c->bfc;
+    // margins of block-level boxes in the inline content: they collapse
+    // with each other, and at the ends through b when b lets them
+    b32 qtop = !gal_isbfc_(L, b) && !x->border[0] && !x->padding[0];
+    gal_strut bp = {0, 0};
+    b32 bpon = 0, seen = 0;
+    X->bstrut.pos = X->bstrut.neg = 0;
     while (gal_ipos_ok_(L, b, pos)) {
         // the band for this line (a first guess of its height: the strut)
         f32 a, d, lh;
@@ -23670,12 +23700,18 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
             bc.cbh = gal_childcbh_(L, b, c->cbh);   // (its anonymous wrapper is skipped)
             bc.bfc = F;
             gal_edges_(bx, cw);
+            gal_strut ts = gal_topstrut_(L, bb, cw, 0, 0);
+            if (bpon) gal_sjoin_(&ts, bp);
+            if (!seen && qtop) ts.pos = ts.neg = 0;   // in b's own top margin already
+            gal_edges_(bx, cw);
             bx->x = I.cl + bx->margin[3];
-            bx->y = I.y + bx->margin[0];
+            bx->y = I.y + gal_sres_(ts);
             bc.bx = c->bx + bx->x;
             bc.by = c->by + bx->y;
             gal_lbox_(L, bb, &bc);
-            I.y = bx->y + bx->h + bx->margin[2];
+            I.y = bx->y + bx->h;
+            bp = L->X[bb].bstrut;   // its bottom margins, pending
+            bpon = seen = 1;
             // the inline boxes open around it span it
             L->X[bb].relto = b;
             for (i32 q = 0; q < nopen2; q++) openstk[q] = openst2[q];
@@ -23724,6 +23760,8 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         // a line with nothing but collapsed space and empty inlines takes
         // no height (but still carries floats and static positions)
         if (gal_linehascontent_(L, b, s, e) || forced) {
+            if (bpon) { I.y += gal_sres_(bp); bpon = 0; }
+            seen = 1;
             gal_layoutline_(&I, s, e, startx, avr, last && !forced ? 1 : forced ? 2 : 0, forced, openstk, nopen);
         } else {
             gal_layoutline_(&I, s, e, startx, avr, 3, 0, openstk, nopen);   // empty: fragments only
@@ -23767,6 +23805,14 @@ static void gal_lifc_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         fx->x = ox - c->bx + fx->margin[3];
         fx->y = oy - c->by + fx->margin[0];
         L->X[it->box].hasintr |= 8;
+    }
+    if (bpon) {
+        // a block at the end: its bottom margins leave through b when b
+        // collapses its bottom (see gal_lflow_), else they stay inside
+        gal_len const *h = &x->style->height;
+        if (qtop && !x->border[2] && !x->padding[2] && h->kind == GAL_L_AUTO && gal_ifcedgeblock_(L, b, 1) >= 0)
+            X->bstrut = bp;
+        else I.y += gal_sres_(bp);
     }
     gal_scratchreset_(L, smark);
     x->nlines = L->nln - x->line;
@@ -24301,6 +24347,13 @@ static gal_strut gal_topstrut_(gal_L *L, i32 b, f32 cbw, i32 depth, b32 fl)
     gal_edges_(x, cbw);
     gal_strut s = {0, 0};
     gal_sadd_(&s, x->margin[0]);
+    if (depth <= 64 && L->X[b].ifc && !gal_isbfc_(L, b) && !x->border[0] && !x->padding[0] && x->kind == GAL_BOX_BLOCK) {
+        // inline content that starts with a block-level box
+        i32 fb = gal_ifcedgeblock_(L, b, 0);
+        if (fb >= 0) gal_sjoin_(&s, gal_topstrut_(L, fb, gal_estcontentw_(x, cbw), depth + 1, fl));
+        gal_edges_(x, cbw);
+        return s;
+    }
     if (depth > 64 || gal_isbfc_(L, b) || x->border[0] || x->padding[0] || L->X[b].ifc || x->kind != GAL_BOX_BLOCK) return s;
     f32 inner = gal_estcontentw_(x, cbw);
     for (i32 c = x->first; c >= 0; c = L->B[c].next) {
@@ -24740,8 +24793,9 @@ static f32 gal_lflow_(gal_L *L, i32 b, gal_lc const *c, b32 *collapsebottom)
     if (X->ifc) {
         f32 h;
         gal_lifc_(L, b, c, &h);
-        *collapsebottom = 0;
-        X->bstrut.pos = X->bstrut.neg = 0;
+        // a block-level box ending the inline content: its margins
+        // collapse through (gal_lifc_ left them in the bottom strut)
+        *collapsebottom = X->bstrut.pos != 0 || X->bstrut.neg != 0;
         if (X->nit && L->B[b].nlines == 0 && h == 0) *collapsebottom = 1;
         return h;
     }

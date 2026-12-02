@@ -1,0 +1,12 @@
+<!doctype html>
+<title>inline/block-in-inline-margins: margins of blocks inside inline boxes collapse</title>
+<link rel=stylesheet href=../ahem.css>
+<div style="height:20px;margin:4px"></div><span><div><p style="margin:30px">x</p></div></span>
+<div style="height:10px;margin-bottom:12px"></div>
+<div><span><p style="margin:8px 0">a</p><p style="margin:20px 0">b</p></span></div>
+<div style="height:10px"></div>
+<div><span>xx<p style="margin:15px 0">c</p>yy</span></div>
+<div style="padding:1px"><span><p style="margin:25px 0">d</p></span></div>
+<div style="height:10px;margin-top:40px"></div>
+<div style="display:flow-root"><span><p style="margin:18px 0">e</p></span></div>
+<div style="height:10px"></div>
