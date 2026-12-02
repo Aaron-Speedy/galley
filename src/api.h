@@ -689,7 +689,8 @@ typedef struct {
     int32_t  attr;    // elements: first attribute in doc->attrs
     int32_t  nattr;
     gal_str  text;    // text and comments: the data; doctype: see below
-    int32_t  elem;    // elements: index in doc->elems (styles, boxes)
+    int32_t  elem;    // elements: index in doc->elems (styles, boxes); -1
+                      // for elements the parser left out of the tree
 } gal_node;
 
 // Node flags.

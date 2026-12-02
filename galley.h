@@ -689,7 +689,8 @@ typedef struct {
     int32_t  attr;    // elements: first attribute in doc->attrs
     int32_t  nattr;
     gal_str  text;    // text and comments: the data; doctype: see below
-    int32_t  elem;    // elements: index in doc->elems (styles, boxes)
+    int32_t  elem;    // elements: index in doc->elems (styles, boxes); -1
+                      // for elements the parser left out of the tree
 } gal_node;
 
 // Node flags.
@@ -1560,7 +1561,11 @@ static void gal_numberelems_(gal_t *t, gal_doc *d)
 {
     gal_node *N = d->nodes;
     i32 count = 0;
-    for (i32 i = 1; i < d->nnodes; i++) count += N[i].type == GAL_ELEMENT;
+    for (i32 i = 1; i < d->nnodes; i++) {
+        if (N[i].type != GAL_ELEMENT) continue;
+        count++;
+        N[i].elem = -1;   // until found in the tree
+    }
     d->elems = NEW(t, count + 1, i32);
     d->nelems = 0;
     i32 c = N[0].first;
@@ -4616,6 +4621,7 @@ struct gal_hp {
     i32      root;                  // fragment: the root html element
     u8      *mk;  i32 cmk;          // per node: 1 on the stack, 2 in the formatting list
     gal_buf  ttext;                 // pending table characters
+    b32      hassc;                 // a selectedcontent element was made
     // the token being processed
     i32      ty;
     gal_atom tag;                   // start and end tags
@@ -4875,7 +4881,9 @@ static void gal_hput_(gal_hp *p, i32 node, i32 par, i32 ref)
         i32 c = NODE(0).first;
         for (; c; c = NODE(c).next) if (NODE(c).type == GAL_ELEMENT && NODE(node).type == GAL_ELEMENT) return;
     }
-    if (gal_hancestor_(p, node, par)) return;
+    // only a node with children can be an ancestor of par (new nodes
+    // have none, so the walk is skipped on the common path)
+    if ((NODE(node).first || node == par) && gal_hancestor_(p, node, par)) return;
     if (ref && NODE(ref).parent != par) ref = 0;
     gal_insert_(p->d, par, node, ref);
 }
@@ -4958,6 +4966,7 @@ static i32 gal_hcreate_(gal_hp *p, i32 ns, gal_atom name, i32 adj)
     gal_hmkgrow_(p);
     NODE(n).ns = (u8)ns;
     NODE(n).name = name;
+    p->hassc |= name == GAL_A_selectedcontent;
     i32 first = d->nattrs, count = 0;
     for (i32 k = 0; k < tk->nattrs; k++) {
         gal_tattr *ta = &tk->attrs[k];
@@ -6884,7 +6893,7 @@ static void gal_parse_(void *arg)
     }
     while (p->nst) gal_hpop_(p);
     d->nerrors = p->tk.nerrors;
-    gal_hselectedcontent_(t, d);
+    if (p->hassc) gal_hselectedcontent_(t, d);
     gal_hflatten_(d);
     gal_numberelems_(t, d);
 }

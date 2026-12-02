@@ -307,7 +307,11 @@ static void gal_numberelems_(gal_t *t, gal_doc *d)
 {
     gal_node *N = d->nodes;
     i32 count = 0;
-    for (i32 i = 1; i < d->nnodes; i++) count += N[i].type == GAL_ELEMENT;
+    for (i32 i = 1; i < d->nnodes; i++) {
+        if (N[i].type != GAL_ELEMENT) continue;
+        count++;
+        N[i].elem = -1;   // until found in the tree
+    }
     d->elems = NEW(t, count + 1, i32);
     d->nelems = 0;
     i32 c = N[0].first;
