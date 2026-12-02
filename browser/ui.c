@@ -1177,6 +1177,7 @@ gb_canvas *app_paint(gb_app *a)
         v.ox = 0; v.oy = (int)(TOOLBAR * a->dpr); v.w = a->w; v.h = a->h - v.oy;
         v.hover = a->debug ? a->hover : 0;
         v.outlines = a->outlines;
+        v.scrollbars = 1;
         if (a->nm && a->focus == F_FIND) { v.hl_run = a->mrun; v.hl_off = a->moff; v.hl_len = a->mlen; v.nhl = a->nm; v.hl_cur = a->mcur; }
         page_paint(a->page, c, &v);
         // a scroll position bar on the right

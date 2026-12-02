@@ -93,10 +93,29 @@ int image_decode(void const *data, ptrdiff_t len, char const *ctype, gb_image *o
     int svg = (ctype && strstr(ctype, "svg")) || (len > 5 && (!memcmp(d, "<svg", 4) || !memcmp(d, "<?xml", 5)));
     if (svg) {
         if (!svg_size(data, len, out)) return 0;
-        char *copy = malloc((size_t)len + 1);   // nanosvg parses in place
+        // nanosvg parses in place, and stretches a viewBox to the size when
+        // preserveAspectRatio is absent; SVG's default is xMidYMid meet
+        static char const par[] = " preserveAspectRatio=\"xMidYMid meet\"";
+        char *copy = malloc((size_t)len + sizeof par);
         if (copy) {
-            memcpy(copy, data, (size_t)len);
-            copy[len] = 0;
+            char const *d = data, *svgtag = 0;
+            for (ptrdiff_t i = 0; i + 4 <= len && !svgtag; i++) if (!memcmp(d + i, "<svg", 4)) svgtag = d + i;
+            char const *gt = svgtag ? memchr(svgtag, '>', (size_t)(d + len - svgtag)) : 0;
+            int add = 0;
+            if (gt) {
+                add = 1;
+                for (char const *q = svgtag; q + 19 <= gt; q++) if (!memcmp(q, "preserveAspectRatio", 19)) add = 0;
+            }
+            if (add) {
+                ptrdiff_t at = svgtag + 4 - d;
+                memcpy(copy, d, (size_t)at);
+                memcpy(copy + at, par, sizeof par - 1);
+                memcpy(copy + at + sizeof par - 1, d + at, (size_t)(len - at));
+                copy[len + sizeof par - 1] = 0;
+            } else {
+                memcpy(copy, data, (size_t)len);
+                copy[len] = 0;
+            }
             NSVGimage *im = nsvgParse(copy, "px", 96);
             free(copy);
             if (im && im->width > 0 && im->height > 0 && im->shapes) out->svg = im;

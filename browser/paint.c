@@ -1073,7 +1073,16 @@ static void paint_run(P *P_, int32_t r, float op)
             gal_decoration const *dc = &s->decorations[k];
             uint32_t dcol = pt_color(dc->color, op);
             float th = dc->thickness > 0 ? dc->thickness * sc : maxf(1, roundf(u->size * sc / 16));
-            float x0 = ox + startx * sc, x1 = ox + (startx + u->w) * sc;
+            // white space hanging at the end of a line is not decorated
+            float dw = u->w;
+            int lastonline = r + 1 >= d->nruns || d->runs[r + 1].line != u->line;
+            if (lastonline) {
+                ptrdiff_t e = n;
+                while (e > 0 && t[e - 1] == ' ') e--;
+                if (e < n) dw -= font_width(u->font, u->size, sc, t + e, n - e) + (ls + ws) * (float)(n - e);
+                if (dw < 0) dw = 0;
+            }
+            float x0 = ox + startx * sc, x1 = ox + (startx + dw) * sc;
             if (dc->line & GAL_DECO_UNDERLINE) deco_line(c, dc->style, x0, x1, roundf(base + maxf(m.underline * sc, th)), th, dcol);
             if (dc->line & GAL_DECO_OVERLINE) deco_line(c, dc->style, x0, x1, roundf(base - m.ascent * sc), th, dcol);
             if (dc->line & GAL_DECO_LINE_THROUGH) deco_line(c, dc->style, x0, x1, roundf(base - m.xheight * sc / 2 - th / 2), th, dcol);
@@ -1373,8 +1382,10 @@ static void paint_context_(P *P_, int32_t b, float op, int depth)
     for (int k = 0; k < floats.n; k++) paint_context(P_, floats.v[k].box, op, depth + 1);
     for (int k = 0; k < inl.n; k++) paint_item(P_, &inl.v[k], op, depth);
     for (; i < pos.n; i++) paint_context(P_, pos.v[i].box, op, depth + 1);
-    paint_scrollbar(P_, b);
-    for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
+    if (P_->v->scrollbars) {
+        paint_scrollbar(P_, b);
+        for (int k = 0; k < flow.n; k++) paint_scrollbar(P_, flow.v[k].box);
+    }
     items self = {0};
     add(&self, b, 0, 0);
     paint_outlines(P_, &self, op);
