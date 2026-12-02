@@ -37,6 +37,8 @@ The first release. Everything below is new.
 - `color-mix()` (every rectangular and polar space, hue methods,
   premultiplied alpha; currentcolor resolved per element), as Tailwind v4
   uses for opacity modifiers.
+- `clip-path: path()` and `shape()` (CSS Shapes 2), flattened to
+  polygons (curves in 16 segments, arcs in 24).
 - SVG painting properties: `fill`, `stroke` (colors, `url()` with
   fallback), their opacities, `stroke-width`, `-dasharray`, `-dashoffset`,
   `-linecap`, `-linejoin`, `-miterlimit`, `fill-rule`, `clip-rule`; SVG
