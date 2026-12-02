@@ -105,6 +105,33 @@ int32_t gal_box_of(gal_doc *, int32_t node);
 // Inline boxes and text are not transformable: 0.
 int32_t gal_box_transform(gal_doc const *, int32_t box, float out[6]);
 
+// The image an element shows, chosen as HTML's "select an image source"
+// does: for <img>, the first <source> of a <picture> parent whose media
+// and type (png, jpeg, gif, webp, avif, svg+xml, bmp, ico) fit, then its
+// own srcset (x and w descriptors, w through sizes, src as 1x), then
+// src; the smallest density at least media->dpr, else the largest. For
+// <video> its poster; other replaced elements their src (object: data).
+// url is as written; density divides the image's natural size (layout
+// does this before host.image's size is used). Returns 0 when none.
+int32_t gal_image_source(gal_doc *, int32_t node, gal_media const *, gal_str *url, float *density);
+
+// A box's clip-path as a shape in page px. Returns 0 when it has none (or
+// only a url(), which is the host's: see style->clip_path->url), else
+// the GAL_CLIP_ kind: GAL_CLIP_INSET and GAL_CLIP_BOX give a rectangle
+// with corner radii, GAL_CLIP_CIRCLE and GAL_CLIP_ELLIPSE a center and
+// radii, GAL_CLIP_POLYGON points (x, y pairs: up to cap of them written
+// to pts; npts is the full count). In the box's untransformed space:
+// apply gal_box_transform as for the box itself.
+typedef struct {
+    float x, y, w, h;          // rectangles
+    float radii[4][2];         // top-left, top-right, bottom-right, bottom-left: x, y
+    float cx, cy, rx, ry;      // circles (rx == ry) and ellipses
+    int32_t npts;              // polygons
+    uint8_t evenodd;
+    uint8_t pad[3];
+} gal_clipshape;
+int32_t gal_box_clip(gal_doc const *, int32_t box, gal_clipshape *out, float *pts, int32_t cap);
+
 // The node at a point (page coordinates): the deepest element (or text)
 // whose box contains it, in painting order (transforms applied); 0 when
 // none.

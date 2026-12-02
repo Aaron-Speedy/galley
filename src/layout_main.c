@@ -988,6 +988,99 @@ int32_t gal_box_transform(gal_doc const *d, int32_t b, float out[6])
     return !(out[0] == 1 && out[1] == 0 && out[2] == 0 && out[3] == 1 && out[4] == 0 && out[5] == 0) ? 1 : 2;
 }
 
+int32_t gal_box_clip(gal_doc const *d, int32_t b, gal_clipshape *out, float *pts, int32_t cap)
+{
+    gal_zero_(out, (iz)sizeof(*out));
+    if (!d || !d->boxes || b < 0 || b >= d->nboxes) return 0;
+    gal_box const *x = &d->boxes[b];
+    gal_clippath const *c = x->style ? x->style->clip_path : 0;
+    if (!c || c->kind == GAL_CLIP_URL || x->kind == GAL_BOX_TEXT || (x->flags & GAL_BF_ANON)) return 0;
+    // the reference box
+    f32 rx = x->x, ry = x->y, rw = x->w, rh = x->h;
+    i32 bx = c->box;
+    if (bx == GAL_CLIPBOX_MARGIN_BOX) {
+        rx -= x->margin[3]; ry -= x->margin[0];
+        rw += x->margin[1] + x->margin[3]; rh += x->margin[0] + x->margin[2];
+    } else if (bx == GAL_CLIPBOX_PADDING_BOX || bx == GAL_CLIPBOX_CONTENT_BOX || bx == GAL_CLIPBOX_FILL_BOX) {
+        rx += x->border[3]; ry += x->border[0];
+        rw -= x->border[1] + x->border[3]; rh -= x->border[0] + x->border[2];
+        if (bx != GAL_CLIPBOX_PADDING_BOX) {
+            rx += x->padding[3]; ry += x->padding[0];
+            rw -= x->padding[1] + x->padding[3]; rh -= x->padding[0] + x->padding[2];
+        }
+    }
+    if (rw < 0) rw = 0;
+    if (rh < 0) rh = 0;
+#define CL_(l, base) ((l).kind == GAL_L_CALC ? (f32)gal_calceval_((l).calc, 0, (base)) : (l).px + (l).pct * (base) / 100)
+    switch (c->kind) {
+    case GAL_CLIP_BOX:
+        out->x = rx; out->y = ry; out->w = rw; out->h = rh;
+        if (bx == GAL_CLIPBOX_BORDER_BOX || bx == GAL_CLIPBOX_STROKE_BOX || bx == GAL_CLIPBOX_VIEW_BOX) {
+            for (i32 q = 0; q < 4; q++) {
+                out->radii[q][0] = CL_(x->style->border_radius[q][0], x->w);
+                out->radii[q][1] = CL_(x->style->border_radius[q][1], x->h);
+            }
+        }
+        break;
+    case GAL_CLIP_INSET: {
+        f32 t = CL_(c->a[0], rh), r = CL_(c->a[1], rw), bo = CL_(c->a[2], rh), l = CL_(c->a[3], rw);
+        out->x = rx + l; out->y = ry + t;
+        out->w = rw - l - r; out->h = rh - t - bo;
+        if (out->w < 0) { out->x += out->w / 2; out->w = 0; }
+        if (out->h < 0) { out->y += out->h / 2; out->h = 0; }
+        for (i32 q = 0; q < 4; q++) {
+            out->radii[q][0] = CL_(c->radius[q][0], out->w);
+            out->radii[q][1] = CL_(c->radius[q][1], out->h);
+        }
+        // overlapping radii scale down together (CSS Backgrounds 5.5)
+        f32 f = 1, sw = out->radii[0][0] + out->radii[1][0], sb = out->radii[3][0] + out->radii[2][0];
+        f32 sl = out->radii[0][1] + out->radii[3][1], sr = out->radii[1][1] + out->radii[2][1];
+        if (sw > out->w && sw > 0) f = f < out->w / sw ? f : out->w / sw;
+        if (sb > out->w && sb > 0) f = f < out->w / sb ? f : out->w / sb;
+        if (sl > out->h && sl > 0) f = f < out->h / sl ? f : out->h / sl;
+        if (sr > out->h && sr > 0) f = f < out->h / sr ? f : out->h / sr;
+        if (f < 1) for (i32 q = 0; q < 4; q++) { out->radii[q][0] *= f; out->radii[q][1] *= f; }
+        break;
+    }
+    case GAL_CLIP_CIRCLE: case GAL_CLIP_ELLIPSE: {
+        f32 cx = CL_(c->center[0], rw), cy = CL_(c->center[1], rh);
+        out->cx = rx + cx; out->cy = ry + cy;
+        f32 dx0 = cx < 0 ? -cx : cx, dx1 = rw - cx < 0 ? cx - rw : rw - cx;
+        f32 dy0 = cy < 0 ? -cy : cy, dy1 = rh - cy < 0 ? cy - rh : rh - cy;
+        f32 cxs = dx0 < dx1 ? dx0 : dx1, fxs = dx0 > dx1 ? dx0 : dx1, cys = dy0 < dy1 ? dy0 : dy1, fys = dy0 > dy1 ? dy0 : dy1;
+        if (c->kind == GAL_CLIP_CIRCLE) {
+            f32 r;
+            if (c->rkind[0] == GAL_SHAPER_CLOSEST_SIDE) r = cxs < cys ? cxs : cys;
+            else if (c->rkind[0] == GAL_SHAPER_FARTHEST_SIDE) r = fxs > fys ? fxs : fys;
+            else r = CL_(c->a[0], (f32)gal_sqrt_((f64)rw * rw + (f64)rh * rh) / 1.41421356f);
+            out->rx = out->ry = r;
+        } else {
+            out->rx = c->rkind[0] == GAL_SHAPER_CLOSEST_SIDE ? cxs : c->rkind[0] == GAL_SHAPER_FARTHEST_SIDE ? fxs : CL_(c->a[0], rw);
+            out->ry = c->rkind[1] == GAL_SHAPER_CLOSEST_SIDE ? cys : c->rkind[1] == GAL_SHAPER_FARTHEST_SIDE ? fys : CL_(c->a[1], rh);
+        }
+        out->x = out->cx - out->rx; out->y = out->cy - out->ry; out->w = 2 * out->rx; out->h = 2 * out->ry;
+        break;
+    }
+    case GAL_CLIP_POLYGON: {
+        out->npts = c->npts;
+        out->evenodd = c->evenodd;
+        f32 x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+        for (i32 q = 0; q < c->npts; q++) {
+            f32 px = rx + CL_(c->pts[2*q], rw), py = ry + CL_(c->pts[2*q+1], rh);
+            if (pts && q < cap) { pts[2*q] = px; pts[2*q+1] = py; }
+            if (!q || px < x0) x0 = px;
+            if (!q || px > x1) x1 = px;
+            if (!q || py < y0) y0 = py;
+            if (!q || py > y1) y1 = py;
+        }
+        out->x = x0; out->y = y0; out->w = x1 - x0; out->h = y1 - y0;
+        break;
+    }
+    }
+#undef CL_
+    return c->kind;
+}
+
 ptrdiff_t gal_dump_layout(gal_doc *d, char *buf, ptrdiff_t cap)
 {
     gal_out o = {buf, cap < 0 ? 0 : cap, 0};

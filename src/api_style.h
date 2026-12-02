@@ -157,6 +157,10 @@ typedef struct { float r, g, b, a; } gal_color;
 #define GAL_KWS_BORDERCOLLAPSE(X) X(BORDERCOLLAPSE, SEPARATE, "separate") X(BORDERCOLLAPSE, COLLAPSE, "collapse")
 #define GAL_KWS_CAPTIONSIDE(X) X(CAPTIONSIDE, TOP, "top") X(CAPTIONSIDE, BOTTOM, "bottom")
 #define GAL_KWS_EMPTYCELLS(X) X(EMPTYCELLS, SHOW, "show") X(EMPTYCELLS, HIDE, "hide")
+#define GAL_KWS_ANIMDIR(X) X(ANIMDIR, NORMAL, "normal") X(ANIMDIR, REVERSE, "reverse") \
+    X(ANIMDIR, ALTERNATE, "alternate") X(ANIMDIR, ALTERNATE_REVERSE, "alternate-reverse")
+#define GAL_KWS_ANIMFILL(X) X(ANIMFILL, NONE, "none") X(ANIMFILL, FORWARDS, "forwards") \
+    X(ANIMFILL, BACKWARDS, "backwards") X(ANIMFILL, BOTH, "both")
 #define GAL_KWS_TRANSFORMBOX(X) X(TRANSFORMBOX, VIEW_BOX, "view-box") X(TRANSFORMBOX, CONTENT_BOX, "content-box") \
     X(TRANSFORMBOX, BORDER_BOX, "border-box") X(TRANSFORMBOX, FILL_BOX, "fill-box") X(TRANSFORMBOX, STROKE_BOX, "stroke-box")
 #define GAL_KWS_OBJECTFIT(X) X(OBJECTFIT, FILL, "fill") X(OBJECTFIT, CONTAIN, "contain") \
@@ -217,6 +221,8 @@ enum { GAL_KWS_CAPTIONSIDE(GAL_KWENUM_) };
 enum { GAL_KWS_EMPTYCELLS(GAL_KWENUM_) };
 enum { GAL_KWS_OBJECTFIT(GAL_KWENUM_) };
 enum { GAL_KWS_TRANSFORMBOX(GAL_KWENUM_) };
+enum { GAL_KWS_ANIMDIR(GAL_KWENUM_) };
+enum { GAL_KWS_ANIMFILL(GAL_KWENUM_) };
 enum { GAL_KWS_TEXTOVERFLOW(GAL_KWENUM_) };
 enum { GAL_KWS_POINTEREVENTS(GAL_KWENUM_) };
 enum { GAL_KWS_DECOSTYLE(GAL_KWENUM_) };
@@ -317,6 +323,28 @@ typedef struct {
     float   m[16];            // GAL_TF_MATRIX
 } gal_transformfn;
 
+// clip-path (CSS Masking 1): a basic shape and/or a geometry box, or a
+// url() for the host. Lengths keep their percentages for layout time;
+// see gal_box_clip for the shape in page px.
+enum { GAL_CLIP_NONE, GAL_CLIP_INSET, GAL_CLIP_CIRCLE, GAL_CLIP_ELLIPSE, GAL_CLIP_POLYGON, GAL_CLIP_BOX,
+       GAL_CLIP_URL };
+enum { GAL_CLIPBOX_BORDER_BOX, GAL_CLIPBOX_PADDING_BOX, GAL_CLIPBOX_CONTENT_BOX, GAL_CLIPBOX_MARGIN_BOX,
+       GAL_CLIPBOX_FILL_BOX, GAL_CLIPBOX_STROKE_BOX, GAL_CLIPBOX_VIEW_BOX };
+enum { GAL_SHAPER_LENGTH, GAL_SHAPER_CLOSEST_SIDE, GAL_SHAPER_FARTHEST_SIDE };
+typedef struct {
+    uint8_t kind;               // GAL_CLIP_
+    uint8_t box;                // GAL_CLIPBOX_ (border-box when not given)
+    uint8_t evenodd;            // polygon: the evenodd fill rule
+    uint8_t rkind[2];           // circle and ellipse radii: GAL_SHAPER_
+    uint8_t pad[3];
+    gal_len a[4];               // inset: top right bottom left; circle: a[0] the
+                                // radius; ellipse: a[0], a[1] the radii
+    gal_len radius[4][2];       // inset round: top-left, top-right, bottom-right, bottom-left
+    gal_len center[2];          // circle and ellipse (default 50% 50%)
+    gal_len const *pts; int32_t npts;   // polygon: x, y pairs
+    gal_str url;                // GAL_CLIP_URL
+} gal_clippath;
+
 // The computed style of an element. Lengths that are not percentages are
 // absolute (CSS px); colors are resolved. Lists point into the document's
 // memory and may be shared between elements.
@@ -344,6 +372,16 @@ struct gal_cstyle {
     float   rotate[5];               // axis x, y, z, angle (deg), set (1)
     float   scale[4];                // x, y, z, set (1)
     uint8_t transform_box;           // GAL_TRANSFORMBOX_ (initial view-box: border-box for CSS boxes)
+    gal_clippath const *clip_path;   // none: null
+    // CSS animations (lists, cycled to the length of animation_name; a
+    // name of length 0 is none). Galley draws no frames: the settled end
+    // state of finite animations that fill forwards is in this style.
+    gal_str const *animation_name;           int32_t nanimation_name;
+    float   const *animation_duration;       int32_t nanimation_duration;     // s
+    float   const *animation_delay;          int32_t nanimation_delay;        // s
+    float   const *animation_iteration_count; int32_t nanimation_iteration_count; // -1 infinite
+    uint8_t const *animation_direction;      int32_t nanimation_direction;    // GAL_ANIMDIR_
+    uint8_t const *animation_fill_mode;      int32_t nanimation_fill_mode;    // GAL_ANIMFILL_
     gal_color color, background_color;
     gal_len border_radius[4][2];     // top-left, top-right, bottom-right,
                                      // bottom-left; [0] horizontal, [1] vertical

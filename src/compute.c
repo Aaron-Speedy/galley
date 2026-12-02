@@ -279,6 +279,15 @@ static void gal_initstyle_(gal_cstyle *s, gal_media const *m)
     s->transform_origin[0].haspct = s->transform_origin[1].haspct = 1;
     s->transform_origin[0].pct = s->transform_origin[1].pct = 50;
     s->translate[0].kind = GAL_L_NONE;
+    static gal_str const noname = {"", 0};
+    static f32 const zero1 = 0, one1 = 1;
+    static u8 const z8 = 0;
+    s->animation_name = &noname; s->nanimation_name = 1;
+    s->animation_duration = &zero1; s->nanimation_duration = 1;
+    s->animation_delay = &zero1; s->nanimation_delay = 1;
+    s->animation_iteration_count = &one1; s->nanimation_iteration_count = 1;
+    s->animation_direction = &z8; s->nanimation_direction = 1;
+    s->animation_fill_mode = &z8; s->nanimation_fill_mode = 1;
     s->translate[1].kind = GAL_L_LEN;
     s->text_decoration_thickness.kind = GAL_L_AUTO;
     for (i32 q = 0; q < 4; q++) for (i32 r = 0; r < 2; r++) s->border_radius[q][r].kind = GAL_L_LEN;
@@ -788,6 +797,31 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_CLIPPATH: {
+        if (v->kind == GAL_V_KW) { s->clip_path = 0; break; }
+        gal_sclip const *sc = (gal_sclip const *)v->p;
+        gal_clippath *o = NEW(c->t, 1, gal_clippath);
+        o->kind = sc->kind; o->box = sc->box; o->evenodd = sc->evenodd;
+        o->rkind[0] = sc->rkind[0]; o->rkind[1] = sc->rkind[1];
+        o->url = sc->url;
+        if (sc->kind == GAL_CLIP_INSET || sc->kind == GAL_CLIP_CIRCLE || sc->kind == GAL_CLIP_ELLIPSE) {
+            for (i32 q = 0; q < 4; q++) if (sc->kind == GAL_CLIP_INSET || (q < 2 && sc->rkind[q] == GAL_SHAPER_LENGTH)) o->a[q] = gal_cclen_(c, &sc->a[q]);
+            for (i32 q = 0; q < 4 && sc->kind == GAL_CLIP_INSET; q++) for (i32 r = 0; r < 2; r++) o->radius[q][r] = gal_cclen_(c, &sc->radius[q][r]);
+            for (i32 q = 0; q < 2; q++) o->center[q] = gal_cclen_(c, &sc->center[q]);
+        }
+        if (sc->kind == GAL_CLIP_POLYGON) {
+            gal_len *pt = NEW(c->t, 2 * sc->npts + 1, gal_len);
+            for (i32 q = 0; q < 2 * sc->npts; q++) pt[q] = gal_cclen_(c, &sc->pts[q]);
+            o->pts = pt;
+            o->npts = sc->npts;
+        }
+        s->clip_path = o;
+        break;
+    }
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST:
+        *GAL_LISTP_(s, &gal_props_[prop], void) = v->p;
+        *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;
+        break;
     case GAL_PT_BGREPEAT: case GAL_PT_KWLIST:
         *GAL_LISTP_(s, &gal_props_[prop], u8) = (u8 const *)v->p;
         *GAL_LISTN_(s, &gal_props_[prop]) = (i32)v->num;

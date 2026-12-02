@@ -11,7 +11,7 @@ static char const *const gal_uacss_[] = {
     " h1, h2, h3, h4, h5, h6, hgroup, nav, section, dir, dd, dl, dt, menu, ol, ul,"
     " details, summary, fieldset, optgroup, frameset, frame { display: block }\n"
     "area, base, basefont, datalist, head, link, meta, noembed, noframes, param, rp, script,"
-    " style, template, title { display: none }\n"
+    " style, template, title, source, track { display: none }\n"
     "[hidden]:not([hidden=until-found i]):not(embed) { display: none }\n"
     "embed[hidden] { display: inline; height: 0; width: 0 }\n"
     "input[type=hidden i] { display: none !important }\n"
@@ -131,7 +131,12 @@ typedef struct gal_ruleset_ {
     gal_layer *l;  i32 nl, cl;
     gal_extprop *props; i32 nprops, cprops;   // @property rules
     gal_fontface *ff; i32 *ffcond; i32 nff, cff, cffc;   // @font-face rules and their conditions
+    struct gal_kfrule_ *kfr; i32 nkfr, ckfr;             // @keyframes rules
+    struct gal_kfblock_ *kfb; i32 nkfb, ckfb;            // their keyframe blocks
 } gal_ruleset;
+// @keyframes name { offsets { declarations } ... }
+typedef struct gal_kfrule_ { gal_str name; i32 cond, b0, nb; } gal_kfrule;
+typedef struct gal_kfblock_ { f32 *offs; i32 noffs; gal_decl *d; i32 nd; } gal_kfblock;
 
 // A style sheet of a document, before compiling.
 typedef struct {
@@ -460,6 +465,199 @@ static b32 gal_mqlist_(gal_mq *q, i32 beg, i32 end)
     }
     return 0;
 }
+
+// ---- image source selection (HTML "select an image source") ----
+
+static b32 gal_imgws_(char c) { return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f'; }
+
+// The source size from a sizes attribute: the first entry whose
+// condition holds (default 100vw).
+static f64 gal_sourcesize_(gal_t *t, gal_media const *m, gal_str sizes)
+{
+    f64 dflt = m->width;
+    if (!sizes.len) return dflt;
+    gal_ctoks *ts = gal_ctokenize_(t, sizes, 0);
+    gal_mq q;
+    q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+    i32 n = ts->n - 1, a = 0;
+    while (a <= n) {
+        i32 e = a;
+        while (e < n && ts->t[e].type != GAL_T_COMMA) e = gal_cnext_(ts, e, n);
+        // the length is the last component value
+        for (i32 i = a; i < e; i = gal_cnext_(ts, i, e)) {
+            if (ts->t[i].type == GAL_T_WS) continue;
+            i32 j = i;
+            f64 v;
+            gal_str id;
+            if (gal_mqval_(&q, &j, e, &v, &id) != 1) continue;
+            while (j < e && ts->t[j].type == GAL_T_WS) j++;
+            if (j != e) continue;
+            if (ts->t[i].type == GAL_T_NUMBER && v != 0) break;   // unitless lengths are invalid
+            b32 cond = 1;
+            i32 c0 = a;
+            while (c0 < i && ts->t[c0].type == GAL_T_WS) c0++;
+            if (c0 < i) cond = gal_mqlist_(&q, c0, i);
+            if (cond) return v < 0 ? dflt : v;
+            break;
+        }
+        a = e + 1;
+    }
+    return dflt;
+}
+
+// Pick from a srcset (with src as a 1x candidate when given): the
+// smallest density at least the device's, else the largest.
+static b32 gal_srcset_(gal_t *t, gal_media const *m, gal_str set, gal_str sizes, gal_str src, gal_str *url, f32 *dens)
+{
+    f32 dpr = m->dpr > 0 ? m->dpr : 1;
+    f64 ssize = -1;
+    gal_str best = {0, 0};
+    f32 bestd = 0;
+    b32 have = 0, has1x = 0;
+    iz i = 0;
+    while (i < set.len) {
+        while (i < set.len && (gal_imgws_(set.data[i]) || set.data[i] == ',')) i++;
+        if (i >= set.len) break;
+        iz u0 = i;
+        while (i < set.len && !gal_imgws_(set.data[i])) i++;
+        gal_str u = {set.data + u0, i - u0};
+        b32 nodesc = 0;
+        while (u.len && u.data[u.len - 1] == ',') { u.len--; nodesc = 1; }
+        f32 d = 1;
+        b32 ok = u.len > 0, gotd = 0;
+        if (!nodesc) {
+            // descriptors up to a comma outside parentheses
+            i32 depth = 0;
+            while (i < set.len) {
+                while (i < set.len && gal_imgws_(set.data[i])) i++;
+                if (i >= set.len) break;
+                if (set.data[i] == ',' && !depth) { i++; break; }
+                iz d0 = i;
+                while (i < set.len && !gal_imgws_(set.data[i]) && !(set.data[i] == ',' && !depth)) {
+                    if (set.data[i] == '(') depth++;
+                    else if (set.data[i] == ')' && depth) depth--;
+                    i++;
+                }
+                gal_str dz = {set.data + d0, i - d0};
+                if (dz.len < 2) { ok = 0; continue; }
+                char unit = (char)(dz.data[dz.len - 1] | 32);
+                f64 v = 0, frac = 0, sc = 1;
+                b32 dot = 0, digits = 0;
+                for (iz z = 0; z < dz.len - 1; z++) {
+                    char c = dz.data[z];
+                    if (c >= '0' && c <= '9') { digits = 1; if (dot) { sc /= 10; frac += (c - '0') * sc; } else v = v * 10 + (c - '0'); }
+                    else if (c == '.' && !dot) dot = 1;
+                    else { digits = 0; break; }
+                }
+                v += frac;
+                if (!digits || v <= 0 || gotd) { ok = 0; continue; }
+                if (unit == 'x') { d = (f32)v; gotd = 1; }
+                else if (unit == 'w') {
+                    if (ssize < 0) ssize = gal_sourcesize_(t, m, sizes);
+                    d = ssize > 0 ? (f32)(v / ssize) : 1;
+                    gotd = 1;
+                } else if (unit == 'h') { /* future-compat: ignored */ }
+                else ok = 0;
+            }
+        }
+        if (!ok) continue;
+        if (d == 1) has1x = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = u; bestd = d; have = 1; }
+    }
+    if (src.len && !has1x) {
+        f32 d = 1;
+        if (!have || (bestd < dpr ? d > bestd : (d >= dpr && d < bestd))) { best = src; bestd = d; have = 1; }
+    }
+    if (!have) return 0;
+    *url = best;
+    *dens = bestd;
+    return 1;
+}
+
+// The image an element shows: <picture> sources by media and type, then
+// srcset with sizes, then src; a video's poster. 0 when none.
+static b32 gal_imgsrc_(gal_t *t, gal_doc *d, i32 node, gal_media const *m, gal_str *url, f32 *dens)
+{
+    gal_node const *n = &d->nodes[node];
+    *dens = 1;
+    url->data = ""; url->len = 0;
+    if (n->type != GAL_ELEMENT || n->ns != GAL_NS_HTML) return 0;
+    if (n->name == GAL_A_video) {
+        gal_str p = gal_attr_get(d, node, GAL_A_poster);
+        if (!p.len) return 0;
+        *url = p;
+        return 1;
+    }
+    if (n->name != GAL_A_img && !(n->name == GAL_A_input)) {
+        gal_str s = gal_attr_get(d, node, n->name == GAL_A_object ? GAL_A_data : GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    if (n->name == GAL_A_input) {
+        gal_str s = gal_attr_get(d, node, GAL_A_src);
+        if (!s.data) return 0;
+        *url = s;
+        return 1;
+    }
+    i32 par = n->parent;
+    if (par > 0 && d->nodes[par].type == GAL_ELEMENT && d->nodes[par].name == GAL_A_picture && d->nodes[par].ns == GAL_NS_HTML) {
+        for (i32 c = d->nodes[par].first; c > 0 && c != node; c = d->nodes[c].next) {
+            gal_node const *sn = &d->nodes[c];
+            if (sn->type != GAL_ELEMENT || sn->name != GAL_A_source || sn->ns != GAL_NS_HTML) continue;
+            gal_str set = gal_attr_get(d, c, GAL_A_srcset);
+            if (!set.len) continue;
+            gal_str md = gal_attr_get(d, c, GAL_A_media);
+            if (md.len) {
+                gal_ctoks *ts = gal_ctokenize_(t, md, 0);
+                gal_mq q;
+                q.m = m; q.ts = ts; q.depth = 0; q.t = t;
+                if (!gal_mqlist_(&q, 0, ts->n - 1)) continue;
+            }
+            gal_str ty = gal_trim_(gal_attr_get(d, c, GAL_A_type));
+            if (ty.len) {
+                static gal_str const ok[] = {{"image/png", 9}, {"image/jpeg", 10}, {"image/jpg", 9}, {"image/gif", 9},
+                                             {"image/webp", 10}, {"image/avif", 10}, {"image/svg+xml", 13}, {"image/bmp", 9},
+                                             {"image/x-icon", 12}, {"image/vnd.microsoft.icon", 24}};
+                iz semi = 0;
+                while (semi < ty.len && ty.data[semi] != ';') semi++;
+                gal_str base = gal_trim_((gal_str){ty.data, semi});
+                b32 good = 0;
+                for (i32 z = 0; z < (i32)countof(ok) && !good; z++) good = gal_strieq_(base, ok[z]);
+                if (!good) continue;
+            }
+            if (gal_srcset_(t, m, set, gal_attr_get(d, c, GAL_A_sizes), (gal_str){0, 0}, url, dens)) return 1;
+        }
+    }
+    gal_str src = gal_attr_get(d, node, GAL_A_src), set = gal_attr_get(d, node, GAL_A_srcset);
+    if (set.len && gal_srcset_(t, m, set, gal_attr_get(d, node, GAL_A_sizes), src.data ? src : (gal_str){0, 0}, url, dens)) return 1;
+    if (!src.data) return 0;
+    *url = src;
+    return 1;
+}
+
+typedef struct { gal_t *t; gal_doc *d; i32 node; gal_media const *m; gal_str *url; f32 *dens; b32 r; } gal_imgsrcarg;
+static void gal_imgsrcjob_(void *arg)
+{
+    gal_imgsrcarg *a = (gal_imgsrcarg *)arg;
+    a->r = gal_imgsrc_(a->t, a->d, a->node, a->m, a->url, a->dens);
+}
+
+int32_t gal_image_source(gal_doc *d, int32_t node, gal_media const *m, gal_str *url, float *density)
+{
+    url->data = ""; url->len = 0;
+    *density = 1;
+    if (!d || d->failed || !m || node <= 0 || node >= d->nnodes) return 0;
+    gal_t t;
+    gal_zero_(&t, (iz)sizeof(t));
+    t.cx = d->cx;
+    t.arena = d->arena;
+    t.doc = d;
+    gal_imgsrcarg a = {&t, d, node, m, url, density, 0};
+    if (!gal_run_(&t, &d->cx->host, gal_imgsrcjob_, &a)) { url->data = ""; url->len = 0; *density = 1; return 0; }
+    return a.r;
+}
+
 
 // ---- @supports ----
 
@@ -1004,6 +1202,61 @@ static void gal_compsheet_(gal_comp *C, gal_sheetsrc const *src)
             if (pr.inherits < 0 || (!hasinit && !(pr.syntax.len == 1 && pr.syntax.data[0] == '*'))) continue;
             *PUSH(t, C->R->props, C->R->nprops, C->R->cprops) = pr;
             continue;
+        } else if (gal_strieq_(name, S("keyframes")) || gal_strieq_(name, S("-webkit-keyframes"))) {
+            importsok = 0;
+            if (!n->hasblock) continue;
+            i32 i = pb, e2 = pe;
+            while (i < e2 && ts->t[i].type == GAL_T_WS) i++;
+            while (e2 > i && ts->t[e2-1].type == GAL_T_WS) e2--;
+            if (i + 1 != e2 || (ts->t[i].type != GAL_T_IDENT && ts->t[i].type != GAL_T_STRING)) continue;
+            gal_kfrule kr;
+            kr.name = ts->t[i].s;
+            kr.cond = cond;
+            kr.b0 = C->R->nkfb;
+            kr.nb = 0;
+            gal_cpar q;
+            gal_zero_(&q, (iz)sizeof(q));
+            q.t = t;
+            q.ts = ts;
+            gal_cparse_(&q, n->blk, n->blk + n->nblk, GAL_CP_RULES);
+            for (i32 r = 0; r < q.n; r++) {
+                gal_cssnode *kn = &q.v[r];
+                if (kn->kind != GAL_CN_QUALIFIED) continue;
+                // offsets: from, to, percentages
+                f32 *offs = 0;
+                i32 no = 0, co = 0;
+                b32 ok = 1, want = 1;
+                for (i32 a = kn->pre; a < kn->pre + kn->npre && ok; a++) {
+                    gal_ctok const *k = &ts->t[a];
+                    if (k->type == GAL_T_WS) continue;
+                    if (k->type == GAL_T_COMMA) { ok = !want; want = 1; continue; }
+                    if (!want) { ok = 0; break; }
+                    f32 v;
+                    if (gal_vident_(k, "from")) v = 0;
+                    else if (gal_vident_(k, "to")) v = 1;
+                    else if (k->type == GAL_T_PERCENTAGE && k->num >= 0 && k->num <= 100) v = (f32)(k->num / 100);
+                    else { ok = 0; break; }
+                    *PUSH(t, offs, no, co) = v;
+                    want = 0;
+                }
+                if (!ok || want || !no) continue;
+                gal_cpar dq;
+                gal_zero_(&dq, (iz)sizeof(dq));
+                dq.t = t;
+                dq.ts = ts;
+                gal_cparse_(&dq, kn->blk, kn->blk + kn->nblk, GAL_CP_DECLS);
+                gal_declv o = {0, 0, 0};
+                for (i32 z = 0; z < dq.n; z++) {
+                    if (dq.v[z].kind != GAL_CN_DECL || dq.v[z].important) continue;   // !important is ignored in keyframes
+                    gal_parsedecl_(t, C->cx, ts, &dq.v[z], &o);
+                }
+                gal_kfblock kb;
+                kb.offs = offs; kb.noffs = no; kb.d = o.v; kb.nd = o.n;
+                *PUSH(t, C->R->kfb, C->R->nkfb, C->R->ckfb) = kb;
+                kr.nb++;
+            }
+            *PUSH(t, C->R->kfr, C->R->nkfr, C->R->ckfr) = kr;
+            continue;
         } else if (gal_strieq_(name, S("font-face"))) {
             importsok = 0;
             if (!n->hasblock) continue;
@@ -1258,6 +1511,7 @@ typedef struct gal_sstate_ {
     gal_media media;
     b32 dark;
     gal_extprop *props; i32 nprops, cprops;   // registered custom properties
+    gal_kfrule const **kf; gal_kfblock const **kfb; i32 nkf, ckf, ckfb;   // @keyframes that apply, in order
 } gal_sstate;
 
 // Scratch for one worker.
@@ -1535,6 +1789,58 @@ static void gal_computeone_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, ga
     gal_fixup_(&c, root, parentdisplay, pseudo);
 }
 
+// The settled end state of CSS animations: finite ones that fill
+// forwards (or both) end on a keyframe (100%, or 0% when the last
+// iteration runs backwards); its declarations override the cascade below
+// !important, and the style is computed again. Animations later in the
+// list win. Fractional iteration counts end between keyframes: skipped.
+static void gal_animend_(gal_sjob *J, gal_wstate *W, i32 e, gal_cstyle *s, gal_cstyle const *parent, b32 root,
+                         i32 pdisp, b32 pseudo)
+{
+    gal_sstate *st = J->st;
+    if (!st->nkf || !s->nanimation_name) return;
+    gal_decl const *over[GAL_P_COUNT];
+    b32 any = 0;
+    for (i32 q = 0; q < GAL_P_COUNT; q++) over[q] = 0;
+    for (i32 a = 0; a < s->nanimation_name; a++) {
+        gal_str nm = s->animation_name[a];
+        if (!nm.len) continue;
+        u8 fill = s->animation_fill_mode[a % s->nanimation_fill_mode];
+        f32 it = s->animation_iteration_count[a % s->nanimation_iteration_count];
+        u8 dir = s->animation_direction[a % s->nanimation_direction];
+        if (fill != GAL_ANIMFILL_FORWARDS && fill != GAL_ANIMFILL_BOTH) continue;
+        if (it < 0 || it != (f32)(i32)it || it > 1e6f) continue;
+        // the last iteration's direction
+        i32 last = it > 0 ? (i32)it - 1 : 0;
+        b32 fwd = dir == GAL_ANIMDIR_NORMAL || (dir == GAL_ANIMDIR_ALTERNATE && !(last & 1)) ||
+                  (dir == GAL_ANIMDIR_ALTERNATE_REVERSE && (last & 1));
+        f32 at = it == 0 ? (fwd ? 0.0f : 1.0f) : (fwd ? 1.0f : 0.0f);
+        i32 k = -1;
+        for (i32 q = st->nkf - 1; q >= 0 && k < 0; q--) if (gal_streq_(st->kf[q]->name, nm)) k = q;
+        if (k < 0) continue;
+        gal_kfrule const *kr = st->kf[k];
+        for (i32 b = kr->b0; b < kr->b0 + kr->nb; b++) {
+            gal_kfblock const *kb = &st->kfb[k][b];
+            b32 hit = 0;
+            for (i32 o = 0; o < kb->noffs && !hit; o++) hit = kb->offs[o] == at;
+            if (!hit) continue;
+            for (i32 q = 0; q < kb->nd; q++) {
+                i32 p = kb->d[q].prop;
+                if (p == GAL_P_CUSTOM || (p >= GAL_P_ANIMATION_NAME && p <= GAL_P_ANIMATION_FILL_MODE)) continue;
+                over[p] = &kb->d[q];
+                any = 1;
+            }
+        }
+    }
+    if (!any) return;
+    for (i32 p = 0; p < GAL_P_COUNT; p++) {
+        if (!over[p] || (W->win[p] && W->win[p]->imp)) continue;
+        W->prev[p] = W->win[p];
+        W->win[p] = over[p];
+    }
+    gal_computeone_(J, W, e, s, parent, root, pdisp, pseudo);
+}
+
 // Style one element: match, cascade, compute; and its pseudo-elements.
 static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
 {
@@ -1645,6 +1951,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     b32 root = ei->parent < 0;
     i32 pdisp = root ? GAL_DISPLAY_BLOCK : parent->display;
     gal_computeone_(J, W, e, s, parent, root, pdisp, 0);
+    gal_animend_(J, W, e, s, parent, root, pdisp, 0);
     struct gal_ctxx *XX = d->cx->x;
     for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], 0, s);
     // pseudo-elements: ::before and ::after with content, ::marker on
@@ -1657,6 +1964,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         gal_cascade_(W, RS, W->m, nm, pk, 0, 0, 0, 0);
         gal_cstyle *ps = NEW(&W->t, 1, gal_cstyle);
         gal_computeone_(J, W, e, ps, s, 0, s->display, 1);
+        gal_animend_(J, W, e, ps, s, 0, s->display, 1);
         for (i32 q = 0; XX && q < XX->nhooks; q++) XX->hooks[q].fn(XX->hooks[q].ctx, d, d->elems[e], pk, ps);
         if (pk == GAL_PSEUDO_BEFORE || pk == GAL_PSEUDO_AFTER) {
             if (ps->content_kind != GAL_CONTENT_LIST || ps->display == GAL_DISPLAY_NONE) continue;
@@ -2250,6 +2558,20 @@ static void gal_style_job_(void *arg)
         }
     }
 
+    // @keyframes that apply (a later rule of the same name wins)
+    for (i32 s0 = 0; s0 < st->nsets; s0++) {
+        gal_ruleset *R = st->sets[s0];
+        if (!R->nkfr) continue;
+        u8 *memo = NEW(t, R->nc + 1, u8);
+        for (i32 q = 0; q < R->nkfr; q++) {
+            if (!gal_condeval_(t, R, R->kfr[q].cond, m, memo)) continue;
+            i32 nk = st->nkf;
+            *PUSH(t, st->kf, st->nkf, st->ckf) = &R->kfr[q];
+            st->nkf = nk;
+            *PUSH(t, st->kfb, st->nkf, st->ckfb) = R->kfb;
+        }
+    }
+
     // @font-face rules that apply, for the host to load before matching
     {
         gal_fontface *v = 0;
@@ -2618,6 +2940,54 @@ static void gal_outprop_(gal_doc *d, gal_out *o, gal_cstyle const *s, i32 p)
             gal_outnum_(o, v[q].blur); gal_outz_(o, "px");
             if (p == GAL_P_BOX_SHADOW) { gal_outz_(o, " "); gal_outnum_(o, v[q].spread); gal_outz_(o, "px"); }
             if (v[q].inset) gal_outz_(o, " inset");
+        }
+        break;
+    }
+    case GAL_PT_CLIPPATH: {
+        gal_clippath const *c = s->clip_path;
+        static char const *const boxes[] = {"border-box", "padding-box", "content-box", "margin-box", "fill-box", "stroke-box", "view-box"};
+        if (!c) { gal_outz_(o, "none"); break; }
+        if (c->kind == GAL_CLIP_URL) { gal_outz_(o, "url(\""); gal_outs_(o, c->url); gal_outz_(o, "\")"); break; }
+        if (c->kind == GAL_CLIP_INSET) {
+            gal_outz_(o, "inset(");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->a[q]); }
+            gal_outz_(o, " round ");
+            for (i32 q = 0; q < 4; q++) { if (q) gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][0]); }
+            gal_outz_(o, " /");
+            for (i32 q = 0; q < 4; q++) { gal_outz_(o, " "); gal_outlen_(o, &c->radius[q][1]); }
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_CIRCLE || c->kind == GAL_CLIP_ELLIPSE) {
+            gal_outz_(o, c->kind == GAL_CLIP_CIRCLE ? "circle(" : "ellipse(");
+            for (i32 q = 0; q < (c->kind == GAL_CLIP_CIRCLE ? 1 : 2); q++) {
+                if (c->rkind[q] == GAL_SHAPER_CLOSEST_SIDE) gal_outz_(o, "closest-side");
+                else if (c->rkind[q] == GAL_SHAPER_FARTHEST_SIDE) gal_outz_(o, "farthest-side");
+                else gal_outlen_(o, &c->a[q]);
+                gal_outz_(o, " ");
+            }
+            gal_outz_(o, "at ");
+            gal_outlen_(o, &c->center[0]); gal_outz_(o, " "); gal_outlen_(o, &c->center[1]);
+            gal_outz_(o, ")");
+        } else if (c->kind == GAL_CLIP_POLYGON) {
+            gal_outz_(o, c->evenodd ? "polygon(evenodd, " : "polygon(");
+            for (i32 q = 0; q < c->npts; q++) {
+                if (q) gal_outz_(o, ", ");
+                gal_outlen_(o, &c->pts[2*q]); gal_outz_(o, " "); gal_outlen_(o, &c->pts[2*q+1]);
+            }
+            gal_outz_(o, ")");
+        }
+        if (c->kind == GAL_CLIP_BOX || c->box) { if (c->kind != GAL_CLIP_BOX) gal_outz_(o, " "); gal_outz_(o, boxes[c->box]); }
+        break;
+    }
+    case GAL_PT_STRLIST: case GAL_PT_TIMELIST: case GAL_PT_ITERLIST: {
+        i32 n = *GAL_LISTN_(s, pd);
+        for (i32 q = 0; q < n; q++) {
+            if (q) gal_outz_(o, ", ");
+            if (pd->type == GAL_PT_STRLIST) { gal_str v = (*GAL_LISTP_(s, pd, gal_str))[q]; if (v.len) gal_outs_(o, v); else gal_outz_(o, "none"); }
+            else {
+                f32 v = (*GAL_LISTP_(s, pd, f32))[q];
+                if (pd->type == GAL_PT_ITERLIST && v < 0) gal_outz_(o, "infinite");
+                else { gal_outnum_(o, v); if (pd->type == GAL_PT_TIMELIST) gal_outz_(o, "s"); }
+            }
         }
         break;
     }
