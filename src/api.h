@@ -712,6 +712,7 @@ typedef int32_t gal_atom;
     X(xmlns_xlink, "xmlns:xlink") \
     X(aria_hidden, "aria-hidden") \
     X(shadowrootmode, "shadowrootmode") \
+    X(exportparts, "exportparts") \
 
 enum {
     GAL_A_NONE,

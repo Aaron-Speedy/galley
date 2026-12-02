@@ -712,6 +712,7 @@ typedef int32_t gal_atom;
     X(xmlns_xlink, "xmlns:xlink") \
     X(aria_hidden, "aria-hidden") \
     X(shadowrootmode, "shadowrootmode") \
+    X(exportparts, "exportparts") \
 
 enum {
     GAL_A_NONE,
@@ -11316,7 +11317,7 @@ enum { GAL_SF_ICASE = 1, GAL_SF_SCASE = 2, GAL_SF_ANYNS = 4, GAL_SF_NONS = 8 };
     X(AUTOFILL, "autofill") X(INVALID, "invalid") X(VALID, "valid") \
     X(IN_RANGE, "in-range") X(OUT_OF_RANGE, "out-of-range") X(USER_INVALID, "user-invalid") \
     X(USER_VALID, "user-valid") X(PLAYING, "playing") X(PAUSED, "paused") \
-    X(SLOTTED, "-galley-slotted") X(CUSTOM, "-galley-custom")
+    X(SLOTTED, "-galley-slotted") X(PART, "-galley-part") X(CUSTOM, "-galley-custom")
 enum {
 #define X(id, s) GAL_PC_##id,
     GAL_PSEUDOCLASSES(X)
@@ -11622,8 +11623,28 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 i = close + 1;
                 count++;
                 continue;
+            } else if (elem && gal_strieq_(name, S("part"))) {
+                // ::part(a b): an element in a shadow tree below the
+                // compound's host whose part names (through exportparts)
+                // include them all; one entry per name (see gal_partmatch_)
+                if (*pseudo) { p->bad = 1; return 0; }
+                i32 close = n->match > end ? end : n->match;
+                i32 nn = 0;
+                for (i32 q = j + 1; q < close; q++) {
+                    if (T[q].type == GAL_T_WS) continue;
+                    if (T[q].type != GAL_T_IDENT) { p->bad = 1; return 0; }
+                    gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
+                    s->op = GAL_PC_PART;
+                    s->value = T[q].s;
+                    nn++;
+                }
+                if (!nn) { p->bad = 1; return 0; }
+                *spec += 1;
+                i = close + 1;
+                count++;
+                continue;
             } else if (elem) {
-                pe = GAL_PSEUDO_COUNT;   // ::part(), ::highlight(): never match
+                pe = GAL_PSEUDO_COUNT;   // ::highlight(): never matches
             }
             if (pe >= 0) {
                 if (*pseudo) { p->bad = 1; return 0; }
@@ -11698,7 +11719,7 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 continue;
             }
             b32 fn = n->type == GAL_T_FUNCTION;
-            if (pc == GAL_PC_SLOTTED) pc = -1;   // internal
+            if (pc == GAL_PC_SLOTTED || pc == GAL_PC_PART) pc = -1;   // internal
             if (pc == GAL_PC_HOST || pc == GAL_PC_HOST_CONTEXT) {
                 // shadow hosts, from their shadow tree's style sheets; the
                 // argument is a compound selector
@@ -12201,6 +12222,7 @@ static b32 gal_pcmatch_(gal_mctx *m, gal_simple const *s, i32 e)
         return 0;
     }
     case GAL_PC_SLOTTED: return 1;   // checked by gal_matchfrom_
+    case GAL_PC_PART: return 1;      // checked by gal_matchfrom_
     case GAL_PC_LANG: {
         gal_str l = gal_langof_(d, E, e), w = s->value;
         if (w.len == 1 && w.data[0] == '*') return l.len > 0;
@@ -12318,12 +12340,92 @@ static i32 gal_slottedat_(gal_simple const *s, i32 n, i32 k)
     return -1;
 }
 
+// Does the compound starting at k have ::part()? Its first entry, or -1.
+static i32 gal_partat_(gal_simple const *s, i32 n, i32 k)
+{
+    for (; k < n && s[k].kind != GAL_SS_COMB; k++)
+        if (s[k].kind == GAL_SS_PSEUDO && s[k].op == GAL_PC_PART) return k;
+    return -1;
+}
+
+// The next whitespace-separated token of v from *i (len 0 at the end).
+static gal_str gal_nexttok_(gal_str v, iz *i)
+{
+    while (*i < v.len && gal_isspace_((u8)v.data[*i])) (*i)++;
+    iz b = *i;
+    while (*i < v.len && !gal_isspace_((u8)v.data[*i])) (*i)++;
+    return (gal_str){v.data + b, *i - b};
+}
+
+// ::part(): e's part names, forwarded through each enclosing host's
+// exportparts ("inner" or "inner: outer", comma-separated), must
+// include every name of the PART entries from pt, at the host in the
+// rule's scope (m->hscope); *host gets that host.
+static b32 gal_partmatch_(gal_mctx const *m, gal_simple const *s, i32 n, i32 pt, i32 e, i32 *host)
+{
+    gal_doc *d = m->d;
+    enum { MAXP = 32 };
+    gal_str nm[MAXP], nx[MAXP];
+    i32 nn = 0;
+    gal_str v = gal_attr_get(d, d->elems[e], GAL_A_part);
+    for (iz i = 0; nn < MAXP;) {
+        gal_str t = gal_nexttok_(v, &i);
+        if (!t.len) break;
+        nm[nn++] = t;
+    }
+    for (i32 sc = m->E[e].scope; nn && sc && (d->nodes[sc].flags & GAL_N_SHADOWROOT);) {
+        i32 h = d->nodes[d->nodes[sc].parent].elem;
+        if (h < 0) return 0;
+        if (m->E[h].scope == m->hscope) {
+            for (i32 k = pt; k < n && s[k].kind != GAL_SS_COMB; k++) {
+                if (s[k].kind != GAL_SS_PSEUDO || s[k].op != GAL_PC_PART) continue;
+                b32 f = 0;
+                for (i32 q = 0; q < nn && !f; q++) f = gal_streq_(nm[q], s[k].value);
+                if (!f) return 0;
+            }
+            *host = h;
+            return 1;
+        }
+        // forward to the next host out: only the names it exports
+        gal_str x = gal_attr_get(d, d->nodes[sc].parent, GAL_A_exportparts);
+        i32 nnx = 0;
+        for (iz i = 0; i < x.len && nnx < MAXP;) {
+            iz b = i;
+            while (i < x.len && x.data[i] != ',') i++;
+            gal_str item = gal_trim_((gal_str){x.data + b, i - b});
+            i++;
+            gal_str in = item, out = item;
+            for (iz c = 0; c < item.len; c++) {
+                if (item.data[c] != ':') continue;
+                in = gal_trim_((gal_str){item.data, c});
+                out = gal_trim_((gal_str){item.data + c + 1, item.len - c - 1});
+                break;
+            }
+            if (!in.len || !out.len) continue;
+            for (i32 q = 0; q < nn; q++) {
+                if (!gal_streq_(nm[q], in)) continue;
+                nx[nnx++] = out;
+                break;
+            }
+        }
+        for (i32 q = 0; q < nnx; q++) nm[q] = nx[q];
+        nn = nnx;
+        sc = m->E[h].scope;
+    }
+    return 0;
+}
+
 // Match the selector entries [k, n) against e, right to left. Returns
 // GAL_M_YES, or how widely it failed, so that the combinator loops above
 // stop early (the result is the same, the cost linear).
 static i32 gal_matchfrom_(gal_mctx *m, gal_simple const *s, i32 n, i32 k, i32 e)
 {
     i32 nx;
+    i32 pt = gal_partat_(s, n, k);
+    if (pt >= 0) {
+        // ::part(): the compound's other selectors match the host
+        if (!gal_partmatch_(m, s, n, pt, e, &e)) return GAL_M_LOCAL;
+    }
     i32 sl = m->host >= 0 ? gal_slottedat_(s, n, k) : -1;
     if (sl >= 0 || (m->host < 0 && gal_slottedat_(s, n, k) >= 0)) {
         // ::slotted(X): e is a light child of the host matching X, assigned
@@ -19561,13 +19663,12 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
 static i32 gal_rkey_(gal_sels const *S, gal_complex const *c, gal_atom *key)
 {
     i32 best = 3;
-    for (i32 q = 0; q < c->n && S->s[c->first + q].kind != GAL_SS_COMB; q++)
-        if (S->s[c->first + q].kind == GAL_SS_PSEUDO && S->s[c->first + q].op == GAL_PC_SLOTTED) return 3;
     for (i32 q = 0; q < c->n; q++) {
         gal_simple const *s = &S->s[c->first + q];
         if (s->kind == GAL_SS_COMB) break;
-        // ::slotted(): the compound's names are the slot's, not the element's
-        if (s->kind == GAL_SS_PSEUDO && s->op == GAL_PC_SLOTTED) return 3;
+        // ::slotted(), ::part(): the compound's names are the slot's or
+        // the host's, not the element's
+        if (s->kind == GAL_SS_PSEUDO && (s->op == GAL_PC_SLOTTED || s->op == GAL_PC_PART)) return 3;
         if (s->kind == GAL_SS_CLASS && s->name && best > 1) { *key = s->name; best = 1; }
         if (s->kind == GAL_SS_TYPE && s->lname && s->lname == s->name && !s->ns && best > 2) { *key = s->lname; best = 2; }
     }
@@ -19630,9 +19731,31 @@ static void gal_buildindex_(gal_t *t, gal_doc *d, gal_rules *RS)
 // A matched rule for an element: its cascade key and the rule.
 typedef struct { u64 key; i32 rule; u8 imp; u8 pseudo; } gal_match;
 
-// The cascade key: origin and importance level, layer, style attribute,
-// specificity, and order.
-static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32 styleattr)
+// How many shadow roots hold the scope (a shadow root node, 0 for the
+// document), at most 3.
+static i32 gal_scopedepth_(gal_doc *d, gal_einfo const *E, i32 sc)
+{
+    i32 n = 0;
+    while (sc && n < 3 && (d->nodes[sc].flags & GAL_N_SHADOWROOT)) {
+        n++;
+        i32 h = d->nodes[d->nodes[sc].parent].elem;
+        if (h < 0) break;
+        sc = E[h].scope;
+    }
+    return n;
+}
+
+// The cascade's context bits for declarations from a scope this deep:
+// the outer context wins for normal declarations, the inner one for
+// !important (CSS Cascade 5, 6.1).
+static u64 gal_ctxkey_(i32 depth, b32 imp)
+{
+    return (u64)(imp ? depth : 3 - depth) << 59;
+}
+
+// The cascade key: origin and importance level, shadow context (ctx,
+// from gal_ctxkey_), layer, style attribute, specificity, and order.
+static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32 styleattr, u64 ctx)
 {
     gal_rule const *R = &RS->r[rule];
     u64 level;
@@ -19640,14 +19763,14 @@ static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32
     else level = 5 - R->origin;                        // 3 author!, 4 user!, 5 UA!
     u64 lr = (u64)RS->layerrank[rule];
     if (imp) lr = (u64)RS->maxrank - lr;
-    if (lr > 0xfff) lr = 0xfff;
+    if (lr > 0x3ff) lr = 0x3ff;
     u32 a = spec >> 20, b = spec >> 10 & 1023, c = spec & 1023;
     if (a > 255) a = 255;
     if (b > 255) b = 255;
     if (c > 255) c = 255;
     u64 sp = (u64)a << 16 | (u64)b << 8 | c;
     u64 order = (u64)rule & 0xffffff;
-    return level << 61 | lr << 49 | (u64)(styleattr ? 1 : 0) << 48 | sp << 24 | order;
+    return level << 61 | ctx | lr << 49 | (u64)(styleattr ? 1 : 0) << 48 | sp << 24 | order;
 }
 
 // Sort matches by key (stable merge sort into scratch).
@@ -20076,6 +20199,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     gal_rules const *RS = &st->RS;
     gal_rindex const *X = &RS->ix;
     gal_einfo const *ei = &st->E[e];
+    i32 edepth = ei->scope ? gal_scopedepth_(d, st->E, ei->scope) : 0;   // its shadow context
     gal_node const *nd = &d->nodes[d->elems[e]];
     gal_mctx mc;
     gal_zero_(&mc, (iz)sizeof(mc));
@@ -20116,7 +20240,13 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             b32 outer = 0;
             mc.host = -1;
             mc.hscope = 0;
-            if (rs) {
+            if (ei->scope != rs && (rs || R->origin == GAL_ORIGIN_AUTHOR) &&
+                gal_partat_(R->S->s + cx->first, cx->n, 0) >= 0) {
+                // ::part(): an element of a shadow tree below the rule's
+                mc.host = rs ? d->nodes[d->nodes[rs].parent].elem : -1;
+                mc.hscope = rs;
+                outer = 1;
+            } else if (rs) {
                 i32 host = d->nodes[d->nodes[rs].parent].elem;
                 if (ei->scope != rs) {
                     i32 sl = st->slotof ? st->slotof[d->elems[e]] : 0;
@@ -20141,11 +20271,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
                     W->cm = nc;
                 }
                 gal_match *mt = &W->m[nm++];
-                mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0);
-                // a shadow tree's rules for its host and slotted children
-                // lose to the document's normal rules (the outer context
-                // wins): lowest layer rank, no specificity
-                if (outer && !imp) mt->key &= ~((u64)0xfff << 49 | (u64)0xffffff << 24);
+                mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0,
+                                          gal_ctxkey_(rs == ei->scope ? edepth : gal_scopedepth_(d, st->E, rs), imp));
                 mt->rule = en->rule;
                 mt->imp = (u8)imp;
                 mt->pseudo = cx->pseudo;
@@ -20167,7 +20294,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         }
         gal_match *mt = &W->m[nm++];
         u64 lr = (u64)RS->maxrank;
-        mt->key = (u64)2 << 61 | (lr > 0xfff ? 0xfff : lr) << 49;
+        mt->key = (u64)2 << 61 | gal_ctxkey_(edepth, 0) | (lr > 0x3ff ? 0x3ff : lr) << 49;
         mt->rule = -2;
         mt->imp = 0;
         mt->pseudo = 0;
@@ -20188,7 +20315,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             gal_match *mt = &W->m[nm++];
             u64 level = imp ? 3 : 2;
             u64 lr = imp ? 0 : (u64)RS->maxrank;
-            mt->key = level << 61 | (lr > 0xfff ? 0xfff : lr) << 49 | (u64)1 << 48;
+            mt->key = level << 61 | gal_ctxkey_(edepth, imp) | (lr > 0x3ff ? 0x3ff : lr) << 49 | (u64)1 << 48;
             mt->rule = -1;
             mt->imp = (u8)imp;
             mt->pseudo = 0;

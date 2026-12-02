@@ -1453,13 +1453,12 @@ static b32 gal_condeval_(gal_t *t, gal_ruleset const *R, i32 c, gal_media const 
 static i32 gal_rkey_(gal_sels const *S, gal_complex const *c, gal_atom *key)
 {
     i32 best = 3;
-    for (i32 q = 0; q < c->n && S->s[c->first + q].kind != GAL_SS_COMB; q++)
-        if (S->s[c->first + q].kind == GAL_SS_PSEUDO && S->s[c->first + q].op == GAL_PC_SLOTTED) return 3;
     for (i32 q = 0; q < c->n; q++) {
         gal_simple const *s = &S->s[c->first + q];
         if (s->kind == GAL_SS_COMB) break;
-        // ::slotted(): the compound's names are the slot's, not the element's
-        if (s->kind == GAL_SS_PSEUDO && s->op == GAL_PC_SLOTTED) return 3;
+        // ::slotted(), ::part(): the compound's names are the slot's or
+        // the host's, not the element's
+        if (s->kind == GAL_SS_PSEUDO && (s->op == GAL_PC_SLOTTED || s->op == GAL_PC_PART)) return 3;
         if (s->kind == GAL_SS_CLASS && s->name && best > 1) { *key = s->name; best = 1; }
         if (s->kind == GAL_SS_TYPE && s->lname && s->lname == s->name && !s->ns && best > 2) { *key = s->lname; best = 2; }
     }
@@ -1522,9 +1521,31 @@ static void gal_buildindex_(gal_t *t, gal_doc *d, gal_rules *RS)
 // A matched rule for an element: its cascade key and the rule.
 typedef struct { u64 key; i32 rule; u8 imp; u8 pseudo; } gal_match;
 
-// The cascade key: origin and importance level, layer, style attribute,
-// specificity, and order.
-static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32 styleattr)
+// How many shadow roots hold the scope (a shadow root node, 0 for the
+// document), at most 3.
+static i32 gal_scopedepth_(gal_doc *d, gal_einfo const *E, i32 sc)
+{
+    i32 n = 0;
+    while (sc && n < 3 && (d->nodes[sc].flags & GAL_N_SHADOWROOT)) {
+        n++;
+        i32 h = d->nodes[d->nodes[sc].parent].elem;
+        if (h < 0) break;
+        sc = E[h].scope;
+    }
+    return n;
+}
+
+// The cascade's context bits for declarations from a scope this deep:
+// the outer context wins for normal declarations, the inner one for
+// !important (CSS Cascade 5, 6.1).
+static u64 gal_ctxkey_(i32 depth, b32 imp)
+{
+    return (u64)(imp ? depth : 3 - depth) << 59;
+}
+
+// The cascade key: origin and importance level, shadow context (ctx,
+// from gal_ctxkey_), layer, style attribute, specificity, and order.
+static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32 styleattr, u64 ctx)
 {
     gal_rule const *R = &RS->r[rule];
     u64 level;
@@ -1532,14 +1553,14 @@ static u64 gal_cascadekey_(gal_rules const *RS, i32 rule, u32 spec, b32 imp, b32
     else level = 5 - R->origin;                        // 3 author!, 4 user!, 5 UA!
     u64 lr = (u64)RS->layerrank[rule];
     if (imp) lr = (u64)RS->maxrank - lr;
-    if (lr > 0xfff) lr = 0xfff;
+    if (lr > 0x3ff) lr = 0x3ff;
     u32 a = spec >> 20, b = spec >> 10 & 1023, c = spec & 1023;
     if (a > 255) a = 255;
     if (b > 255) b = 255;
     if (c > 255) c = 255;
     u64 sp = (u64)a << 16 | (u64)b << 8 | c;
     u64 order = (u64)rule & 0xffffff;
-    return level << 61 | lr << 49 | (u64)(styleattr ? 1 : 0) << 48 | sp << 24 | order;
+    return level << 61 | ctx | lr << 49 | (u64)(styleattr ? 1 : 0) << 48 | sp << 24 | order;
 }
 
 // Sort matches by key (stable merge sort into scratch).
@@ -1968,6 +1989,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
     gal_rules const *RS = &st->RS;
     gal_rindex const *X = &RS->ix;
     gal_einfo const *ei = &st->E[e];
+    i32 edepth = ei->scope ? gal_scopedepth_(d, st->E, ei->scope) : 0;   // its shadow context
     gal_node const *nd = &d->nodes[d->elems[e]];
     gal_mctx mc;
     gal_zero_(&mc, (iz)sizeof(mc));
@@ -2008,7 +2030,13 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             b32 outer = 0;
             mc.host = -1;
             mc.hscope = 0;
-            if (rs) {
+            if (ei->scope != rs && (rs || R->origin == GAL_ORIGIN_AUTHOR) &&
+                gal_partat_(R->S->s + cx->first, cx->n, 0) >= 0) {
+                // ::part(): an element of a shadow tree below the rule's
+                mc.host = rs ? d->nodes[d->nodes[rs].parent].elem : -1;
+                mc.hscope = rs;
+                outer = 1;
+            } else if (rs) {
                 i32 host = d->nodes[d->nodes[rs].parent].elem;
                 if (ei->scope != rs) {
                     i32 sl = st->slotof ? st->slotof[d->elems[e]] : 0;
@@ -2033,11 +2061,8 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
                     W->cm = nc;
                 }
                 gal_match *mt = &W->m[nm++];
-                mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0);
-                // a shadow tree's rules for its host and slotted children
-                // lose to the document's normal rules (the outer context
-                // wins): lowest layer rank, no specificity
-                if (outer && !imp) mt->key &= ~((u64)0xfff << 49 | (u64)0xffffff << 24);
+                mt->key = gal_cascadekey_(RS, en->rule, en->spec, imp, 0,
+                                          gal_ctxkey_(rs == ei->scope ? edepth : gal_scopedepth_(d, st->E, rs), imp));
                 mt->rule = en->rule;
                 mt->imp = (u8)imp;
                 mt->pseudo = cx->pseudo;
@@ -2059,7 +2084,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
         }
         gal_match *mt = &W->m[nm++];
         u64 lr = (u64)RS->maxrank;
-        mt->key = (u64)2 << 61 | (lr > 0xfff ? 0xfff : lr) << 49;
+        mt->key = (u64)2 << 61 | gal_ctxkey_(edepth, 0) | (lr > 0x3ff ? 0x3ff : lr) << 49;
         mt->rule = -2;
         mt->imp = 0;
         mt->pseudo = 0;
@@ -2080,7 +2105,7 @@ static void gal_styleelem_(gal_sjob *J, gal_wstate *W, i32 e)
             gal_match *mt = &W->m[nm++];
             u64 level = imp ? 3 : 2;
             u64 lr = imp ? 0 : (u64)RS->maxrank;
-            mt->key = level << 61 | (lr > 0xfff ? 0xfff : lr) << 49 | (u64)1 << 48;
+            mt->key = level << 61 | gal_ctxkey_(edepth, imp) | (lr > 0x3ff ? 0x3ff : lr) << 49 | (u64)1 << 48;
             mt->rule = -1;
             mt->imp = (u8)imp;
             mt->pseudo = 0;
