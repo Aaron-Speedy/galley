@@ -67,6 +67,11 @@ The first release. Everything below is new.
 - A block formatting context root beside floats may overlap them with
   its margins, as in Chromium (`overflow:hidden; margin-left` next to a
   float no longer adds the margin to the float's width).
+- Floats between blocks are placed where the margins before them end
+  (the next block's top margin counts only while it joins its parent's);
+  a box with clear that gets clearance keeps its margin out of its
+  parents'; an empty cleared box's margins collapse with what follows
+  from above its top margin. All as in Chromium.
 
 ### Robustness
 - Computed lengths are clamped to `GAL_MAX_PX`; out-of-memory unwinding
