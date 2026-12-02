@@ -14,9 +14,33 @@ suites below pass. They are necessary, but not sufficient.
       headless Chromium (scripts off and on), with the result recorded.
 - [ ] Every Galley difference found there fixed or listed with a
       reason (scripts, out-of-scope features).
-- [ ] acts1422.com renders as Chromium renders it.
+- [x] acts1422.com renders as Chromium renders it with scripts off
+      (browser score 98.5). The "two pages in one" is the page's own
+      script, which shows one article at a time; scripts-off Chromium
+      shows both too.
 
-Progress:
+Progress: the browser's corpus runner (`browser/tools/corpus.py`, 138
+sites in `browser/tests/corpus/sites.txt`) scores Galley against
+scripts-off Chromium and separates script-made differences. The bug
+classes it has found so far, all fixed in Galley with tests:
+- web fonts (`@font-face`, reported to the host to load);
+- `:host` in selector lists voided Tailwind v4's theme (every Tailwind
+  v4 site came out unstyled);
+- transforms were missing (off-canvas drawers, centring, decorations);
+- CSS animations: content faded in with CSS stayed invisible;
+- `clip-path` was missing (texas.gov's lavender page);
+- images: srcset/sizes/picture selection, compressible replaced
+  elements in flex and grid items (WordPress heroes), block images with
+  `max-width: 100%`, `<img width height>` aspect ratios;
+- tables: percentage column widths, cell heights as minimums;
+- legacy attributes: `<body link>`, `background`;
+- relative `url()`s now resolve against their style sheet;
+- closed `<details>` showed their content;
+- a block inside an inline box (`<picture><img style=display:block>`,
+  every story image on npr.org) was laid out at 0x0.
+The corpus run is not finished, and more classes are expected; this
+item stays open until the corpus is green or every difference is
+explained.
 
 ### Scope
 - [x] HTML: the WHATWG tokenizer and tree construction, complete.
@@ -28,6 +52,9 @@ Progress:
       shadows, outlines, decorations, radii, cursor).
 - [x] Transforms (2D, 3D flattened): computed values, containing blocks
       for absolute and fixed boxes, `gal_box_transform`, hit testing.
+- [x] `clip-path` (basic shapes, `gal_box_clip`), CSS animations' settled
+      end state, `@font-face`, image source selection
+      (`gal_image_source`).
 - [x] Out of scope for 1.0, stated in README and GUIDE:
       multi-column layout, vertical writing modes, bidi reordering,
       @container/@scope, sticky positioning (laid out as at scroll 0).
@@ -52,7 +79,12 @@ Progress:
       browser's tests.
 - [ ] The full matrix green in one run.
 - [ ] Fuzz corpora checked in (`fuzz/corpus/`), after the long runs on
-      core-customs; every finding fixed.
+      core-customs; every finding fixed. The html (146 inputs) and
+      css (150) corpora are in and replay clean on current code; the
+      page corpus still to come. The latest crash (a huge length,
+      found on b288bdc) does not reproduce on current code. The running
+      6-hour campaign started before transforms, clip-path and
+      animations: those need a fresh campaign.
 - [x] Performance recorded: `bench/perf.sh` appends to
       `bench/history.tsv`.
 
@@ -65,9 +97,10 @@ Progress:
 ### The browser (browser/, same repository and version)
 - [x] Builds and runs its headless tests from `tests/run.sh`.
 - [x] Merged into master at its milestones.
-- [x] Real-page mismatches it finds are fixed in Galley: 12 reported, 11
-      fixed and one intended (the marker glyph comes from the host's
-      fallback). Every layout and style fix has a page or style test.
+- [ ] Real-page mismatches it finds are fixed in Galley. So far every
+      report is fixed (one intended: the marker glyph comes from the
+      host's fallback), and every fix has a page, style or ext test; the
+      corpus is still producing reports.
 - [ ] Its own 1.0 checklist: `browser/STATUS.md` (and
       `browser/CHANGELOG.md`).
 

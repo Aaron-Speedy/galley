@@ -67,7 +67,10 @@ Every callback is optional; `ctx` in `gal_host` is passed to each.
   and between ideographs. Called on the thread that calls `gal_layout`.
 - `image(ctx, tag, url, &w, &h)`: the intrinsic size of an image (or
   other replaced element). Return 0 when unknown. Called during layout,
-  on its thread.
+  on its thread. For `<img>`, `url` is the source `gal_image_source`
+  selects (picture sources, srcset and sizes against the media's dpr);
+  layout divides the size by the candidate's density. Call
+  `gal_image_source` yourself to fetch and paint the same image.
 - `fetch(ctx, base, url, arena, &out)`: the text of a linked or imported
   style sheet. Resolve `url` against `base` as you see fit. Called on
   the calling thread for `<link>`, and from sheet workers for `@import`.

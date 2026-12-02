@@ -676,8 +676,26 @@ static void gal_buildboxes_(gal_L *L)
         // the exit marker above handles counters for the parent scope;
         // this one handles ::after and the element's own children scope
         stk[ns - 2].exit = 1;
+        // a closed <details> shows only its first <summary> child
+        i32 only = 0;
+        if (n->ns == GAL_NS_HTML && n->name == GAL_A_details) {
+            i32 sum = 0;
+            for (i32 c = n->first; c && !sum; c = N[c].next)
+                if (N[c].type == GAL_ELEMENT && N[c].ns == GAL_NS_HTML && N[c].name == GAL_A_summary) sum = c;
+            if (!gal_attr_get(d, node, GAL_A_open).data) only = sum ? sum : -1;
+            if (!sum) {
+                // no summary: the UA's own, "Details", as a block line
+                gal_box *g = gal_bnew_(L, node, GAL_BOX_BLOCK, s, bi);
+                i32 gb = L->nb - 1;
+                g->flags |= GAL_BF_ANON;
+                gal_box *tx = gal_bnew_(L, -1, GAL_BOX_TEXT, s, gb);
+                tx->flags |= GAL_BF_INLINE | GAL_BF_ANON;
+                L->X[L->nb - 1].text = S("Details");
+            }
+        }
         for (i32 c = n->last; c; c = N[c].prev) {
             if (N[c].type != GAL_ELEMENT && N[c].type != GAL_TEXT) continue;
+            if (only && c != only) continue;
             gal_bstk *z = PUSH(t, stk, ns, cs);
             z->node = c; z->pbox = bi; z->exit = 0;
         }

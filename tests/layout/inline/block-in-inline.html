@@ -1,0 +1,10 @@
+<!doctype html>
+<title>inline/block-in-inline: blocks inside inline boxes</title>
+<link rel=stylesheet href=../ahem.css>
+<style>.w{width:400px} .b{display:block;width:100%;height:30px} .p{padding:0 3px;border:2px solid}</style>
+<div class=w><span><i class=b></i></span></div>
+<div class=w><span><div style="height:5px"></div>XX</span></div>
+<div class=w><span>X<div>XX</div>X</span></div>
+<div class=w><span class=p><div>XX</div></span></div>
+<div class=w><span><span><div style="width:50%">X</div></span></span>XXX</div>
+<div class=w><picture><i class=b style="width:auto"></i></picture></div>

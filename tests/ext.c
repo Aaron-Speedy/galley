@@ -190,7 +190,8 @@ int main(void)
         gal_host h0 = cx->host;
         cx->host.image = img480;
         gal_doc *d9 = gal_parse(cx, &a, GAL_S("<div style=\"width:103px\"><img src=a style=\"display:block;max-width:100%\"></div>"
-            "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"));
+            "<div style=\"width:103px\"><img src=a srcset=\"b 2x\"></div>"
+            "<div style=\"width:200px\"><picture><img src=a style=\"display:block;width:100%\"></picture></div>"));
         gal_media m10 = gal_screen(800, 600);
         m10.dpr = 2;
         CHECK(gal_style(d9, &m10) && gal_layout(d9, &m10), "image layout");
@@ -201,9 +202,10 @@ int main(void)
             if (x->kind != GAL_BOX_REPLACED) continue;
             if (ni == 0) CHECK(x->w == 103 && x->h == 103, "max-width 100% block image");
             if (ni == 1) CHECK(x->w == 240 && x->h == 240, "a 2x candidate is half its natural size");
+            if (ni == 2) CHECK(x->w == 200 && x->h == 200, "a block image inside an inline box (block-in-inline)");
             ni++;
         }
-        CHECK(ni == 2, "two images");
+        CHECK(ni == 3, "three images");
     }
     // image source selection
     {

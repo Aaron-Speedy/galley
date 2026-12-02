@@ -797,6 +797,32 @@ static void gal_ccprop_(gal_cc *c, i32 prop, gal_sval const *v)
         *GAL_LISTN_(s, &gal_props_[prop]) = n;
         break;
     }
+    case GAL_PT_FILTER: {
+        gal_filterfn const **lp = prop == GAL_P_FILTER ? &s->filter : &s->backdrop_filter;
+        i32 *np = prop == GAL_P_FILTER ? &s->nfilter : &s->nbackdrop_filter;
+        if (v->kind == GAL_V_KW) { *lp = 0; *np = 0; break; }
+        gal_sfilter const *sf = (gal_sfilter const *)v->p;
+        i32 n = (i32)v->num;
+        gal_filterfn *o = NEW(c->t, n, gal_filterfn);
+        for (i32 q = 0; q < n; q++) {
+            gal_sfilter const *f = &sf[q];
+            o[q].kind = f->kind;
+            o[q].v = f->v;
+            if (f->kind == GAL_FILTER_BLUR) o[q].v = gal_cclenpx_(c, &f->len);
+            if ((f->kind == GAL_FILTER_GRAYSCALE || f->kind == GAL_FILTER_INVERT || f->kind == GAL_FILTER_OPACITY ||
+                 f->kind == GAL_FILTER_SEPIA) && o[q].v > 1) o[q].v = 1;
+            if (f->kind == GAL_FILTER_DROP_SHADOW) {
+                f32 len[3] = {0, 0, 0};
+                for (i32 r = 0; r < f->sh.nlen && r < 3; r++) len[r] = gal_cclenpx_(c, &f->sh.len[r]);
+                o[q].shadow.x = len[0]; o[q].shadow.y = len[1]; o[q].shadow.blur = len[2] < 0 ? 0 : len[2];
+                o[q].shadow.color = f->sh.hascolor ? gal_colorresolve_(&f->sh.color, s->color, c->dark) : s->color;
+            }
+            o[q].url = f->url;
+        }
+        *lp = o;
+        *np = n;
+        break;
+    }
     case GAL_PT_CLIPPATH: {
         if (v->kind == GAL_V_KW) { s->clip_path = 0; break; }
         gal_sclip const *sc = (gal_sclip const *)v->p;

@@ -1,0 +1,8 @@
+nvalid"],
+"foo 4", ["error", "in…alid"],
+
+"@foo", ["at-rule", "foo", [], nufoo,
+
+"@foo bar; \t/* commentÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿÿ["error", "extra-input"]
+
+]
