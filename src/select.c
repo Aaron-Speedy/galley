@@ -99,6 +99,9 @@ typedef struct {
     i32 depth;
     b32 bad;
     b32 forgiving;
+    // the complex selector being built (nested lists finish first, so
+    // their simple selectors never interleave with the outer one's)
+    gal_simple *cs; i32 ncs, ccs;
 } gal_spar;
 
 // An atom for a name, without making one in a document (a selector
@@ -132,8 +135,8 @@ static gal_atom gal_selatomlower_(gal_spar *p, gal_str s)
 
 static gal_simple *gal_spush_(gal_spar *p, i32 kind)
 {
-    if (p->S->ns >= (1 << 24)) { p->bad = 1; gal_oom_(p->t); }
-    gal_simple *s = PUSH(p->t, p->S->s, p->S->ns, p->S->cs);
+    if (p->S->ns + p->ncs >= (1 << 24)) { p->bad = 1; gal_oom_(p->t); }
+    gal_simple *s = PUSH(p->t, p->cs, p->ncs, p->ccs);
     s->kind = (u8)kind;
     s->sub = -1;
     return s;
@@ -346,7 +349,7 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             if (fn != wantfn) { p->bad = 1; return 0; }
             gal_simple *s = gal_spush_(p, GAL_SS_PSEUDO);
             s->op = (u8)pc;
-            i32 sidx = (i32)(s - p->S->s);
+            i32 sidx = (i32)(s - p->cs);
             if (!fn) {
                 *spec += 1u << 10;
                 i = j + 1;
@@ -356,13 +359,13 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
             if (close > end) close = end;
             if (pc == GAL_PC_NOT || pc == GAL_PC_IS || pc == GAL_PC_WHERE || pc == GAL_PC_HAS) {
                 if (++p->depth > GAL_MAX_SELECTOR_DEPTH) { p->bad = 1; return 0; }
-                if (pc == GAL_PC_HAS && p->S->s[sidx].kind == GAL_SS_PSEUDO) {
+                if (pc == GAL_PC_HAS && p->cs[sidx].kind == GAL_SS_PSEUDO) {
                     // :has() cannot nest :has()
                 }
                 i32 l = gal_sellist_(p, ab, close, pc == GAL_PC_HAS, pc == GAL_PC_IS || pc == GAL_PC_WHERE);
                 p->depth--;
                 if (l < 0) { p->bad = 1; return 0; }
-                p->S->s[sidx].sub = l;
+                p->cs[sidx].sub = l;
                 if (pc != GAL_PC_WHERE) {
                     u32 mx = 0;
                     gal_sellist L = p->S->lists[l];
@@ -375,11 +378,11 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 v.t = p->t; v.ts = ts; v.i = ab; v.end = close;
                 gal_ctok const *a = gal_vpeek_(&v);
                 if (!a || (a->type != GAL_T_IDENT && a->type != GAL_T_STRING)) { p->bad = 1; return 0; }
-                p->S->s[sidx].value = a->s;
+                p->cs[sidx].value = a->s;
                 v.i++;
                 if (pc == GAL_PC_DIR) {
-                    if (gal_strieq_(a->s, S("ltr"))) p->S->s[sidx].a = 0;
-                    else if (gal_strieq_(a->s, S("rtl"))) p->S->s[sidx].a = 1;
+                    if (gal_strieq_(a->s, S("ltr"))) p->cs[sidx].a = 0;
+                    else if (gal_strieq_(a->s, S("rtl"))) p->cs[sidx].a = 1;
                     else { p->bad = 1; return 0; }
                 }
                 if (!gal_vdone_(&v)) { p->bad = 1; return 0; }
@@ -394,15 +397,15 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
                 }
                 i32 a, b;
                 if (!gal_css_anb(ts, ab, of, &a, &b)) { p->bad = 1; return 0; }
-                p->S->s[sidx].a = a;
-                p->S->s[sidx].b = b;
+                p->cs[sidx].a = a;
+                p->cs[sidx].b = b;
                 *spec += 1u << 10;
                 if (of < close) {
                     if (++p->depth > GAL_MAX_SELECTOR_DEPTH) { p->bad = 1; return 0; }
                     i32 l = gal_sellist_(p, of + 1, close, 0, 0);
                     p->depth--;
                     if (l < 0) { p->bad = 1; return 0; }
-                    p->S->s[sidx].sub = l;
+                    p->cs[sidx].sub = l;
                     u32 mx = 0;
                     gal_sellist L = p->S->lists[l];
                     for (i32 q = 0; q < L.n; q++) if (p->S->c[L.first + q].spec > mx) mx = p->S->c[L.first + q].spec;
@@ -423,6 +426,8 @@ static b32 gal_scompound_(gal_spar *p, i32 *pi, i32 end, u32 *spec, u8 *pseudo)
 
 static u32 gal_bloomhash_(gal_atom a, u32 salt) { return ((u32)a * 2654435761u) ^ salt; }
 
+static b32 gal_scomplex2_(gal_spar *p, i32 i, i32 end, b32 relative, gal_complex *out);
+
 // A complex selector from tokens [beg, end). Compounds are parsed left to
 // right, then the array is reversed by compound into matching order.
 static b32 gal_scomplex_(gal_spar *p, i32 beg, i32 end, b32 relative, gal_complex *out)
@@ -432,7 +437,17 @@ static b32 gal_scomplex_(gal_spar *p, i32 beg, i32 end, b32 relative, gal_comple
     while (i < end && T[i].type == GAL_T_WS) i++;
     while (end > i && T[end-1].type == GAL_T_WS) end--;
     if (i >= end) return 0;
-    i32 first = p->S->ns;
+    gal_simple *savecs = p->cs;
+    i32 savencs = p->ncs, saveccs = p->ccs;
+    p->cs = 0; p->ncs = 0; p->ccs = 0;
+    b32 ok = gal_scomplex2_(p, i, end, relative, out);
+    p->cs = savecs; p->ncs = savencs; p->ccs = saveccs;
+    return ok;
+}
+
+static b32 gal_scomplex2_(gal_spar *p, i32 i, i32 end, b32 relative, gal_complex *out)
+{
+    gal_ctok const *T = p->ts->t;
     u32 spec = 0;
     u8 pseudo = 0;
     // compound boundaries: start index of each compound and the
@@ -449,7 +464,7 @@ static b32 gal_scomplex_(gal_spar *p, i32 beg, i32 end, b32 relative, gal_comple
     }
     for (;;) {
         if (nb >= GAL_MAX_SELECTOR) return 0;
-        starts[nb] = p->S->ns;
+        starts[nb] = p->ncs;
         if (pseudo) return 0;   // nothing may follow a pseudo-element's compound
         if (!gal_scompound_(p, &i, end, &spec, &pseudo) || p->bad) return 0;
         // combinator
@@ -467,12 +482,12 @@ static b32 gal_scomplex_(gal_spar *p, i32 beg, i32 end, b32 relative, gal_comple
     }
     // Reorder: compounds right to left, each followed by the combinator
     // that joins it to the one on its left.
-    i32 total = p->S->ns - first;
+    i32 total = p->ncs;
     gal_simple *tmp = NEWRAW(p->t, total + nb + 1, gal_simple);
     i32 n = 0;
     for (i32 k = nb - 1; k >= 0; k--) {
-        i32 s0 = starts[k], s1 = k + 1 < nb ? starts[k + 1] : p->S->ns;
-        for (i32 q = s0; q < s1; q++) tmp[n++] = p->S->s[q];
+        i32 s0 = starts[k], s1 = k + 1 < nb ? starts[k + 1] : p->ncs;
+        for (i32 q = s0; q < s1; q++) tmp[n++] = p->cs[q];
         if (k > 0) {
             gal_simple c;
             gal_zero_(&c, (iz)sizeof(c));
@@ -492,7 +507,7 @@ static b32 gal_scomplex_(gal_spar *p, i32 beg, i32 end, b32 relative, gal_comple
         c.sub = -1;
         tmp[n++] = c;
     }
-    p->S->ns = first;
+    i32 first = p->S->ns;
     GROW(p->t, p->S->s, p->S->cs, first + n);
     for (i32 q = 0; q < n; q++) p->S->s[first + q] = tmp[q];
     p->S->ns = first + n;
