@@ -18574,7 +18574,7 @@ static void gal_intrinsic_(gal_L *L, i32 b, f32 *minc, f32 *maxc)
         gal_gridintrinsic_(L, b, &mn, &mx);
     } else if (x->kind == GAL_BOX_TABLE) {
         gal_tableintrinsic_(L, b, &mn, &mx);
-        mn -= pb; mx -= pb;   // (pb is added below)
+
     } else if (X->ifc) {
         gal_ifcintrinsic_(L, b, &mn, &mx);
     } else {
