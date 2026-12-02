@@ -204,6 +204,9 @@ static void gal_tablecols_(gal_L *L, i32 b, gal_tgrid *G, f32 tablew)
             if (y->style->width.kind == GAL_L_LEN && !y->style->width.haspct) {
                 gal_edges_(y, 0);
                 spec = y->style->width.px + (y->style->box_sizing == GAL_BOXSIZING_CONTENT_BOX ? gal_pbh_(y) : 0);
+                // the column's minimum is still the content's: a specified
+                // width gives way when the table is narrower (as Blink)
+                if (L->X[tc->box].hasintr & 1) mn = L->X[tc->box].cminc;
                 if (spec < mn) spec = mn;
                 mx = spec;
             }
@@ -348,61 +351,66 @@ static void gal_shiftcontent_(gal_L *L, i32 b, f32 dy)
     // atomic inlines and floats on its lines are children with y set
 }
 
-// Column widths when some columns have percentages (as browsers do it):
-// those get their share of the available width (at least their minimum),
-// the others share what is left as in the plain algorithm, and space
-// left when every column has a percentage goes to them in proportion.
-// 0 when no column has a percentage.
-static b32 gal_tablepctdist_(gal_tgrid const *G, f32 *cw, f32 avail)
+// Column widths in the automatic layout, as Blink's: from the columns'
+// minimums, widen percentage columns to their share of the width, then
+// columns with a specified width to it, then the others to their
+// maximums, each step in proportion; space beyond every maximum goes to
+// the auto columns, failing those the fixed ones, failing those the
+// percentage ones.
+static void gal_tableautodist_(gal_tgrid const *G, f32 *cw, f32 avail)
 {
     i32 nc = G->ncols;
-    b32 any = 0;
-    for (i32 k = 0; k < nc; k++) any |= G->colpct[k] > 0;
-    if (!any) return 0;
-    f32 usedp = 0, restmin = 0, restmax = 0, pmin = 0;
+    if (!nc) return;
+    f32 *tgt = cw;   // first the targets of the step being taken
+    f32 gmin = 0, gpct = 0, gspec = 0, gmax = 0;
     for (i32 k = 0; k < nc; k++) {
+        f32 mn = G->colmin[k], mx = G->colmax[k] > mn ? G->colmax[k] : mn;
+        gmin += mn;
         if (G->colpct[k] > 0) {
-            f32 w = G->colpct[k] * avail / 100;
-            cw[k] = w > G->colmin[k] ? w : G->colmin[k];
-            usedp += cw[k];
-            pmin += G->colmin[k];
-        } else { restmin += G->colmin[k]; restmax += G->colmax[k]; }
+            f32 p = G->colpct[k] * avail / 100;
+            if (p < mn) p = mn;
+            gpct += p; gspec += p; gmax += p;
+        } else if (G->colfix[k] >= 0) { gpct += mn; gspec += mx; gmax += mx; }
+        else { gpct += mn; gspec += mn; gmax += mx; }
     }
-    // too wide: percentage columns give way down to their minimums
-    if (usedp > avail - restmin) {
-        f32 room = avail - restmin - pmin;
-        if (room < 0) room = 0;
-        f32 over = usedp - pmin;
-        usedp = 0;
+    // step: 0 to percentages, 1 to specified widths, 2 to maximums
+    i32 step = avail <= gmin ? -1 : avail < gpct ? 0 : avail < gspec ? 1 : avail < gmax ? 2 : 3;
+    f32 lo = step == 0 ? gmin : step == 1 ? gpct : gspec, hi = step == 0 ? gpct : step == 1 ? gspec : gmax;
+    f32 ratio = step >= 0 && step < 3 && hi > lo ? (avail - lo) / (hi - lo) : 0;
+    for (i32 k = 0; k < nc; k++) {
+        f32 mn = G->colmin[k], mx = G->colmax[k] > mn ? G->colmax[k] : mn;
+        b32 pc = G->colpct[k] > 0, fx = !pc && G->colfix[k] >= 0;
+        f32 p = pc ? G->colpct[k] * avail / 100 : 0;
+        if (p < mn) p = mn;
+        // the column's width at the guesses below and above avail
+        f32 a = mn, z = mn;
+        if (pc) { a = step >= 1 ? p : mn; z = p; }
+        else if (fx) { a = step >= 2 ? mx : mn; z = step >= 1 ? mx : mn; }
+        else { a = step >= 3 ? mx : mn; z = step >= 2 ? mx : mn; }
+        if (step < 0) tgt[k] = mn;
+        else tgt[k] = a + (z - a) * ratio;
+    }
+    if (step < 3) return;
+    f32 extra = avail - gmax;
+    for (i32 cls = 0; cls < 3; cls++) {
+        // 0: auto columns, 1: fixed, 2: percentages
+        f32 sum = 0;
+        i32 n = 0;
         for (i32 k = 0; k < nc; k++) {
-            if (G->colpct[k] <= 0) continue;
-            cw[k] = G->colmin[k] + (over > 0 ? (cw[k] - G->colmin[k]) * room / over : 0);
-            usedp += cw[k];
+            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+            if (c2 != cls) continue;
+            n++;
+            sum += cls == 2 ? G->colpct[k] : cw[k];
         }
-    }
-    f32 rest = avail - usedp;
-    if (rest < 0) rest = 0;
-    i32 nrest = 0, nauto = 0;
-    f32 sumauto = 0;
-    for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) { nrest++; if (G->colfix[k] < 0) { nauto++; sumauto += G->colmax[k]; } }
-    if (!nrest) {
-        if (rest > 0 && usedp > 0) for (i32 k = 0; k < nc; k++) cw[k] += rest * cw[k] / usedp;
-        return 1;
-    }
-    if (rest >= restmax) {
-        f32 extra = rest - restmax;
+        if (!n) continue;
         for (i32 k = 0; k < nc; k++) {
-            if (G->colpct[k] > 0) continue;
-            cw[k] = G->colmax[k];
-            if (nauto) { if (G->colfix[k] < 0) cw[k] += sumauto > 0 ? extra * G->colmax[k] / sumauto : extra / (f32)nauto; }
-            else cw[k] += restmax > 0 ? extra * G->colmax[k] / restmax : extra / (f32)nrest;
+            i32 c2 = G->colpct[k] > 0 ? 2 : G->colfix[k] >= 0 ? 1 : 0;
+            if (c2 != cls) continue;
+            f32 wgt = cls == 2 ? G->colpct[k] : cw[k];
+            cw[k] += sum > 0 ? extra * wgt / sum : extra / (f32)n;
         }
-    } else {
-        f32 f = restmax > restmin ? (rest - restmin) / (restmax - restmin) : 0;
-        if (f < 0) f = 0;
-        for (i32 k = 0; k < nc; k++) if (G->colpct[k] <= 0) cw[k] = G->colmin[k] + (G->colmax[k] - G->colmin[k]) * f;
+        return;
     }
-    return 1;
 }
 
 static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
@@ -416,8 +424,6 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     f32 *cw = NEW(L->t, nc + 1, f32);
     f32 avail = tw - G.hs * (f32)(nc + 1);
     if (avail < 0) avail = 0;
-    f32 summin = 0, summax = 0;
-    for (i32 k = 0; k < nc; k++) { summin += G.colmin[k]; summax += G.colmax[k]; }
     b32 fixedlayout = x->style->table_layout == GAL_TABLELAYOUT_FIXED && x->style->width.kind != GAL_L_AUTO;
     if (fixedlayout) {
         // widths from the columns and the first row; the rest share equally
@@ -438,26 +444,7 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 rest = avail - used;
         for (i32 k = 0; k < nc; k++) if (cw[k] < 0) cw[k] = nfree ? (rest > 0 ? rest / (f32)nfree : 0) : 0;
         if (!nfree && rest > 0 && nc) for (i32 k = 0; k < nc; k++) cw[k] += used > 0 ? rest * cw[k] / used : rest / (f32)nc;
-    } else if (gal_tablepctdist_(&G, cw, avail)) {
-        // percentage columns: done
-    } else if (avail >= summax) {
-        // extra space: to the columns without a fixed width first, in
-        // proportion to their max widths
-        f32 extra = avail - summax, sumauto = 0;
-        i32 nauto = 0;
-        for (i32 k = 0; k < nc; k++) if (G.colfix[k] < 0) { sumauto += G.colmax[k]; nauto++; }
-        for (i32 k = 0; k < nc; k++) {
-            cw[k] = G.colmax[k];
-            if (nauto) {
-                if (G.colfix[k] < 0) cw[k] += sumauto > 0 ? extra * G.colmax[k] / sumauto : extra / (f32)nauto;
-            } else cw[k] += summax > 0 ? extra * G.colmax[k] / summax : extra / (f32)(nc ? nc : 1);
-        }
-    } else if (avail > summin) {
-        f32 f = summax > summin ? (avail - summin) / (summax - summin) : 0;
-        for (i32 k = 0; k < nc; k++) cw[k] = G.colmin[k] + (G.colmax[k] - G.colmin[k]) * f;
-    } else {
-        for (i32 k = 0; k < nc; k++) cw[k] = G.colmin[k];
-    }
+    } else gal_tableautodist_(&G, cw, avail);
     f32 *colx = NEW(L->t, nc + 2, f32);
     f32 cl = x->border[3] + x->padding[3];
     f32 px = cl + G.hs;
@@ -485,11 +472,12 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
     f32 gridtop = y;
     // rows: lay out the cells at their widths; row heights
     i32 nr = G.nrows;
-    f32 *rh = NEW(L->t, nr + 1, f32), *rbase = NEW(L->t, nr + 1, f32);
+    f32 *rh = NEW(L->t, nr + 1, f32), *rbase = NEW(L->t, nr + 1, f32), *rfix = NEW(L->t, nr + 1, f32);
     for (i32 r = 0; r < nr; r++) {
         gal_box *rb = &L->B[G.rows[r]];
         f32 hs = gal_boxsize_(rb, &rb->style->height, -1, 0);
         rh[r] = hs > 0 ? hs : 0;
+        rfix[r] = hs;
     }
     for (i32 q = 0; q < G.ncells; q++) {
         gal_tcell *tc = &G.cells[q];
@@ -522,7 +510,21 @@ static void gal_ltable_(gal_L *L, i32 b, gal_lc const *c, f32 *contenth)
         f32 have = G.vs * (f32)(tc->rs - 1);
         for (i32 r = tc->row; r < tc->row + tc->rs; r++) have += rh[r];
         f32 need = L->B[tc->box].h;
-        if (need > have) rh[tc->row + tc->rs - 1] += need - have;
+        if (need <= have) continue;
+        // as Blink: the excess goes to the spanned rows with a height and
+        // no specified height, in proportion to their heights; failing
+        // those, to the rows with a height; failing those, the last row
+        f32 ex = need - have;
+        for (i32 pass = 0; pass < 2 && ex > 0; pass++) {
+            f32 sum = 0;
+            for (i32 r = tc->row; r < tc->row + tc->rs; r++)
+                if (rh[r] > 0 && (pass || rfix[r] < 0)) sum += rh[r];
+            if (sum <= 0) continue;
+            for (i32 r = tc->row; r < tc->row + tc->rs; r++)
+                if (rh[r] > 0 && (pass || rfix[r] < 0)) rh[r] += ex * rh[r] / sum;
+            ex = 0;
+        }
+        if (ex > 0) rh[tc->row + tc->rs - 1] += ex;
     }
     // a table taller than its rows: extra height to the rows
     f32 rowsum = G.vs * (f32)(nr + 1);
